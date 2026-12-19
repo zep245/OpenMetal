@@ -1,0 +1,39 @@
+name: Metal samples
+
+# Compiles every shader in samples/ with Apple's Metal compiler and saves the
+# .metallib files and their readable code, so we can study real shaders.
+# Runs only when you start it by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Metal toolchain (newer Xcode needs this)
+        continue-on-error: true
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Compile samples
+        run: |
+          mkdir -p out
+          for f in samples/*.metal; do
+            n=$(basename "$f" .metal)
+            echo "== $n"
+            if ! xcrun -sdk macosx metal -c "$f" -o "out/$n.air"; then
+              echo "FAILED to compile $n" | tee -a out/failures.txt
+              continue
+            fi
+            xcrun -sdk macosx metallib "out/$n.air" -o "out/$n.metallib"
+            xcrun -sdk macosx metal-objdump -d "out/$n.metallib" > "out/$n.disasm.txt" 2>&1 || true
+            rm "out/$n.air"
+          done
+          ls -l out
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-samples
+          path: out

@@ -10,20 +10,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install SPIR-V tools (validator and disassembler)
+        run: sudo apt-get update && sudo apt-get install -y spirv-tools
+
       - name: Test
         run: cargo test --release
 
       - name: Build
         run: cargo build --release
 
-      - name: Run on the test shader
+      - name: Read the test shader library
         run: |
           mkdir -p out/bc
-          ./target/release/metallib-info tests/data/triangle.metallib --extract out/bc | tee out/result.txt
-          cp target/release/metallib-info out/metallib-info-linux
+          ./target/release/metallib-info tests/data/triangle.metallib --extract out/bc | tee out/metallib-info.txt
+
+      - name: Translate to SPIR-V and validate
+        run: |
+          mkdir -p out/spirv
+          ./target/release/air2spirv tests/data/triangle.metallib -o out/spirv | tee out/air2spirv.txt
+          ./target/release/air2spirv tests/data/ops.bc -o out/spirv | tee -a out/air2spirv.txt
+          for f in out/spirv/*.spv; do
+            spirv-val "$f" && echo "valid: $f" | tee -a out/air2spirv.txt
+            spirv-dis "$f" > "${f%.spv}.spvasm"
+          done
+          cp target/release/metallib-info target/release/air2spirv target/release/air-dump out/
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: openmetal-step1
+          name: openmetal-step2
           path: out

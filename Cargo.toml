@@ -11,3 +11,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "metallib-info"
 path = "src/bin/metallib-info.rs"
+
+[[bin]]
+name = "air-dump"
+path = "src/bin/air-dump.rs"
+
+[[bin]]
+name = "air2spirv"
+path = "src/bin/air2spirv.rs"
