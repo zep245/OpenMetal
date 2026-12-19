@@ -1,0 +1,29 @@
+name: OpenMetal build
+
+# Runs only when you start it by hand (Actions tab -> OpenMetal build -> Run workflow)
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Run on the test shader
+        run: |
+          mkdir -p out/bc
+          ./target/release/metallib-info tests/data/triangle.metallib --extract out/bc | tee out/result.txt
+          cp target/release/metallib-info out/metallib-info-linux
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmetal-step1
+          path: out
