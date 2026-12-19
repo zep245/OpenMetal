@@ -1,0 +1,13 @@
+[package]
+name = "openmetal"
+version = "0.1.0"
+edition = "2021"
+description = "OpenMetal step 1: read Apple .metallib shader libraries"
+
+[lib]
+name = "openmetal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "metallib-info"
+path = "src/bin/metallib-info.rs"
