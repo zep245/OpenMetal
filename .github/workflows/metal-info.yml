@@ -1,0 +1,92 @@
+name: Metal info
+
+# Runs only when you start it by hand (Actions tab -> Metal info -> Run workflow)
+on:
+  workflow_dispatch:
+
+jobs:
+  collect:
+    runs-on: macos-latest
+    steps:
+      - name: Prepare folders
+        run: mkdir -p out/headers out/tbd out/shader
+
+      - name: Tool and SDK versions
+        run: |
+          {
+            echo "== macOS =="; sw_vers
+            echo; echo "== Xcode =="; xcodebuild -version
+            echo; echo "== SDK =="; xcrun --sdk macosx --show-sdk-path
+            xcrun --sdk macosx --show-sdk-version
+          } | tee out/versions.txt
+
+      - name: Copy public headers
+        run: |
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          FW="$SDK/System/Library/Frameworks"
+          for name in Metal MetalKit MetalPerformanceShaders MetalFX QuartzCore; do
+            if [ -d "$FW/$name.framework/Headers" ]; then
+              mkdir -p "out/headers/$name"
+              cp -R "$FW/$name.framework/Headers/." "out/headers/$name/"
+            fi
+          done
+          # Metal C++ and shader-side headers, if present
+          find "$SDK/usr" -iname "*metal*" -maxdepth 3 > out/other-metal-paths.txt || true
+
+      - name: Exported symbol lists (.tbd stubs)
+        run: |
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          FW="$SDK/System/Library/Frameworks"
+          for name in Metal MetalKit MetalPerformanceShaders MetalFX; do
+            f=$(find "$FW/$name.framework" -name "*.tbd" | head -1)
+            [ -n "$f" ] && cp "$f" "out/tbd/$name.tbd"
+          done
+          # Objective-C class names exported by Metal
+          grep -o '_OBJC_CLASS_\$_[A-Za-z0-9_]*' out/tbd/Metal.tbd 2>/dev/null \
+            | sort -u > out/metal-objc-classes.txt || true
+
+      - name: Method and protocol overview
+        run: |
+          cd out/headers/Metal
+          grep -h -E '^@protocol|^@interface' *.h | sort -u > ../../metal-protocols-and-classes.txt || true
+          ls | sort > ../../metal-header-list.txt
+
+      - name: Install Metal toolchain (newer Xcode needs this)
+        continue-on-error: true
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Compile a test shader
+        continue-on-error: true
+        run: |
+          cat > out/shader/triangle.metal <<'EOF'
+          #include <metal_stdlib>
+          using namespace metal;
+          struct VOut { float4 pos [[position]]; float4 color; };
+          vertex VOut vs(uint vid [[vertex_id]]) {
+            float2 p[3] = { float2(0,0.5), float2(-0.5,-0.5), float2(0.5,-0.5) };
+            VOut o; o.pos = float4(p[vid],0,1); o.color = float4(1,0,0,1); return o;
+          }
+          fragment float4 fs(VOut in [[stage_in]]) { return in.color; }
+          EOF
+          xcrun -sdk macosx metal --version | tee out/shader/metal-version.txt
+          xcrun -sdk macosx metal -c out/shader/triangle.metal -o out/shader/triangle.air
+          xcrun -sdk macosx metallib out/shader/triangle.air -o out/shader/triangle.metallib
+          xcrun -sdk macosx metal-objdump --help > out/shader/objdump-help.txt 2>&1 || true
+          xcrun -sdk macosx metal-objdump -d out/shader/triangle.metallib > out/shader/triangle-disasm.txt 2>&1 || true
+          ls -l out/shader
+
+      - name: Framework dependency list
+        run: |
+          # The runtime Metal binary lives inside the dyld shared cache; list what is visible
+          ls /System/Library/Frameworks | grep -i metal > out/runtime-metal-frameworks.txt || true
+          ls /System/Library/PrivateFrameworks | grep -i -E 'metal|gpu|agx|mtl' > out/runtime-private-gpu-frameworks.txt || true
+          ls /System/Library/Extensions | grep -i -E 'gpu|agx|intel|graphics' > out/runtime-gpu-kexts.txt || true
+
+      - name: Zip results
+        run: cd out && zip -r ../metal-info.zip . && cd .. && ls -lh metal-info.zip
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-info
+          path: metal-info.zip
