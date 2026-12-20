@@ -22,10 +22,12 @@ jobs:
           for f in samples/*.metal; do
             n=$(basename "$f" .metal)
             echo "== $n"
-            if ! xcrun -sdk macosx metal -c "$f" -o "out/$n.air"; then
+            if ! xcrun -sdk macosx metal -c "$f" -o "out/$n.air" 2> "out/$n.compile-output.txt"; then
               echo "FAILED to compile $n" | tee -a out/failures.txt
+              cat "out/$n.compile-output.txt"
               continue
             fi
+            [ -s "out/$n.compile-output.txt" ] || rm -f "out/$n.compile-output.txt"
             xcrun -sdk macosx metallib "out/$n.air" -o "out/$n.metallib"
             xcrun -sdk macosx metal-objdump -d "out/$n.metallib" > "out/$n.disasm.txt" 2>&1 || true
             rm "out/$n.air"

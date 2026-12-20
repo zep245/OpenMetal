@@ -533,7 +533,7 @@ impl<'a> Tr<'a> {
         if let Some(s) = item.int_after("air.arg_type_size") {
             if s as u64 != size {
                 return bail(format!(
-                    "buffer {slot}: our layout is {size} bytes per element but Metal says {s} (packed types are not supported yet)"
+                    "buffer {slot}: our layout is {size} bytes per element but Metal says {s}"
                 ));
             }
         }

@@ -206,3 +206,70 @@ fn real_loop_and_branch_from_apples_compiler() {
         assert_eq!([out[1], out[2], out[3]], [0.0, 0.0, 1.0]);
     }
 }
+
+#[test]
+fn nested_struct_buffers_from_apples_compiler() {
+    // 08_buffer_layouts: Params (64 bytes), Particle (32 bytes), float3 (16 bytes) elements
+    let (m, e) = load(include_bytes!("data/samples/08_buffer_layouts.metallib"), "k_layouts");
+    let put = |buf: &mut Vec<u8>, off: usize, vals: &[f32]| {
+        for (i, v) in vals.iter().enumerate() {
+            buf[off + i * 4..off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    // struct Params { float3 dir; float scale; Inner { float2 a; float b; } inner; float weights[3]; uint count; }
+    let mut params = vec![0u8; 64];
+    put(&mut params, 0, &[1.0, 2.0, 3.0]); // dir
+    put(&mut params, 16, &[2.0]); // scale
+    put(&mut params, 24, &[0.5, 9.0]); // inner.a
+    put(&mut params, 32, &[10.0]); // inner.b
+    put(&mut params, 40, &[100.0, 200.0, 300.0]); // weights
+    // struct Particle { float3 pos; float3 vel; }
+    let mut ps = vec![0u8; 64];
+    let particles = [([1.0f32, 1.0, 1.0], [1.0f32, 2.0, 3.0]), ([5.0, 6.0, 7.0], [0.0, 0.5, 1.0])];
+    for (i, (p, v)) in particles.iter().enumerate() {
+        put(&mut ps, i * 32, p);
+        put(&mut ps, i * 32 + 16, v);
+    }
+    let dirs = vec![0u8; 3 * 16];
+    let idx: Vec<u8> = [2u32, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut bufs = BufferSpace { data: vec![params, ps, dirs, idx], slots: HashMap::from([(0, 0), (1, 1), (2, 2), (3, 3)]) };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [2, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+
+    let rd = |buf: usize, off: usize| f32::from_le_bytes(bufs.data[buf][off..off + 4].try_into().unwrap());
+    let weights = [100.0f32, 200.0, 300.0];
+    for (gid, (p, v)) in particles.iter().enumerate() {
+        let want: Vec<f32> = (0..3)
+            .map(|k| p[k] + v[k] * 2.0 + [1.0f32, 2.0, 3.0][k] * 10.0 + 0.5 * weights[gid % 3])
+            .collect();
+        for k in 0..3 {
+            assert!(close(rd(1, gid * 32 + k * 4), want[k]), "particle {gid}.{k}");
+        }
+        // dirs[idx[gid]] = new position; idx = [2, 0]
+        let slot = [2usize, 0][gid];
+        for k in 0..3 {
+            assert!(close(rd(2, slot * 16 + k * 4), want[k]), "dirs[{slot}].{k}");
+        }
+    }
+    // the velocity must not change, and dirs[1] was never written
+    assert_eq!(rd(1, 16), 1.0);
+    assert_eq!(rd(2, 16), 0.0);
+}
+
+#[test]
+fn packed_positions_and_instancing_from_apples_compiler() {
+    // 10_packed_and_instances: packed_float3 positions (12 bytes each), float4 offsets,
+    // instance id, a flat colour and a point size
+    let (m, e) = load(include_bytes!("data/samples/10_packed_and_instances.metallib"), "vs_inst");
+    let fl = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let offsets = fl(&[0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 30.0, 0.5, -1.0, -2.0, -3.0, 0.0]);
+    let positions = fl(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]); // two vertices, 12 bytes each
+    let mut bufs = BufferSpace { data: vec![offsets, positions], slots: HashMap::from([(0, 0), (1, 1)]) };
+    let ctx = ThreadCtx { vertex_id: 1, instance_id: 1, ..Default::default() };
+    let out = run_function(&m, &e, &mut bufs, &ctx).unwrap().unwrap();
+    let parts = out.components().unwrap(); // { position, color, pointSize }
+    assert_eq!(f4(&parts[0]), [4.0 + 10.0, 5.0 + 20.0, 6.0 + 30.0, 1.0 + 0.5]);
+    let color = f4(&parts[1]);
+    assert!(close(color[0], 0.1) && color[1] == 0.5 && color[2] == 0.25 && color[3] == 1.0);
+    assert_eq!(parts[2].as_f32(), Some(4.0));
+}

@@ -94,3 +94,18 @@ fn compute() {
     let slots: Vec<(u32, bool)> = t.bindings.iter().map(|b| (b.binding, b.read_only)).collect();
     assert_eq!(slots, vec![(0, true), (1, true), (2, false)]);
 }
+
+#[test]
+fn nested_struct_layouts() {
+    // 08: float3 members, nested struct, array, uint: sizes and alignments match what Apple reports
+    let data = include_bytes!("data/samples/08_buffer_layouts.metallib");
+    must_translate(data, &["k_layouts"]);
+    let t = load(data).remove(0).1.unwrap();
+    let slots: Vec<(u32, bool)> = t.bindings.iter().map(|b| (b.binding, b.read_only)).collect();
+    assert_eq!(slots, vec![(0, true), (1, false), (2, false), (3, true)]);
+}
+
+#[test]
+fn packed_vectors_instances_and_point_size() {
+    must_translate(include_bytes!("data/samples/10_packed_and_instances.metallib"), &["vs_inst"]);
+}

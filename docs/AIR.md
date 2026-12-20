@@ -104,7 +104,7 @@ function. The first `air.*` word that is not `air.arg_type_name` or
 | Kind | Stage | Rest of the node (observed unless noted) |
 | --- | --- | --- |
 | `air.vertex_id` | vertex | `air.arg_type_name "uint"`, `air.arg_name` |
-| `air.instance_id` | vertex | assumed, same shape as `air.vertex_id` |
+| `air.instance_id` | vertex | observed, same shape as `air.vertex_id` |
 | `air.vertex_input` | vertex | `air.location_index`, attribute location, `1`, type and name. `[[stage_in]]` structs are **flattened**: one argument per attribute |
 | `air.position` | fragment | `air.center`, `air.no_perspective` |
 | `air.fragment_input` | fragment | a `generated(...)` type name, interpolation words (`air.center`, `air.perspective`), type and name. Flattened like vertex input |
@@ -138,7 +138,7 @@ means the buffer is `const`.
 | --- | --- | --- |
 | `air.position` | vertex | type and name |
 | `air.vertex_output` | vertex | a `generated(...)` type name, type, name |
-| `air.point_size` | vertex | assumed |
+| `air.point_size` | vertex | observed: type `float`, name |
 | `air.render_target` | fragment | `i32 <render target index>`, `i32 <dual source index>` (observed) |
 
 An unused argument gets the extra word `air.arg_unused` (seen on a `[[position]]` input).
@@ -162,7 +162,7 @@ A shader that returns a single value has one node.
 | `llvm.lifetime.start.p0i8`, `llvm.lifetime.end.p0i8` | marks the life of a local variable; ignorable |
 | `air.fast_sqrt.f32`, `air.fast_rsqrt.f32`, `air.fast_fabs.f32`, `air.fast_floor.f32`, `air.fast_fract.f32`, `air.fast_sin.f32`, `air.fast_cos.f32`, `air.fast_exp.f32`, `air.fast_log.f32`, `air.fast_pow.f32`, `air.fast_fmin.f32`, `air.fast_fmax.f32`, `air.fast_clamp.f32`, `air.fast_saturate.f32` | math with fast-math precision; `.f32` is the element type; vector forms add `v2`, `v3` or `v4` |
 | `air.mix.f32`, `air.dot.v3f32` | mix and dot product |
-| `air.convert.<dst kind>.<dst type>.<src kind>.<src type>` | numeric conversion. Kinds: `f` float, `s` signed, `u` unsigned. Seen: `f.f32.s.i32`, `f.f32.u.i1`, `s.i32.f.f32` |
+| `air.convert.<dst kind>.<dst type>.<src kind>.<src type>` | numeric conversion. Kinds: `f` float, `s` signed, `u` unsigned. Seen: `f.f32.s.i32`, `f.f32.u.i1`, `f.f32.u.i32`, `s.i32.f.f32` |
 | `air.sample_texture_2d.v4f32` | texture sample. Seen signature: `{<4 x float>, i8} (texture*, sampler*, <2 x float> coordinate, i1, <2 x i32> offset, i1, float, float, i32)`; textures are pointers to opaque structs in address space 1, samplers in address space 2 |
 
 `smoothstep`, `step` and `normalize` did not appear as calls: the compiler
@@ -182,11 +182,24 @@ Metal's rules, as OpenMetal computes them (`src/layout.rs`):
 
 Every buffer argument carries `air.arg_type_size` and `air.arg_type_align_size`.
 OpenMetal compares them with its own result and refuses a buffer when they
-disagree (for example for `packed_float3`, which has a different layout).
-Checked: a struct of a `float4x4` and a `float4` is 80 bytes, alignment 16,
-members at 0 and 64, matching Apple's numbers.
+disagree, so a layout mistake is reported instead of silently reading wrong data.
 
-## 10. Not yet known
+Checked against real Apple output (size, alignment): a struct of a `float4x4`
+and a `float4` (80, 16, members at 0 and 64); a struct of `float3`, `float`,
+a nested `{float2, float}` struct, `float[3]` and `uint` (64, 16); a struct of
+two `float3` (32, 16); `float3` (16, 16); `float4` (16, 16); `uint` and
+`float` (4, 4). `packed_float3` needs no special case: AIR writes it as
+`[3 x float]` (12 bytes, alignment 4).
+
+## 10. Other things seen in real code
+
+- Instructions carry fast-math flags (`fadd fast`). OpenMetal ignores them.
+- Calls and loads carry alias metadata (`!alias.scope`, `!noalias`, `!tbaa`)
+  and arguments carry attributes (`"air-buffer-no-alias"`). All of it is ignored.
+- The compiler turns small constant arrays and `smoothstep`/`step`/`normalize`
+  into ordinary instructions, so they are not calls.
+
+## 11. Not yet known
 
 - The six unknown header bytes.
 - The public and private metadata sections (empty so far).
