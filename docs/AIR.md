@@ -112,8 +112,18 @@ function. The first `air.*` word that is not `air.arg_type_name` or
 | `air.buffer` | all | see below |
 | `air.texture` | all | observed: `air.location_index`, slot, `1`, `air.sample` (access), type name such as `texture2d<float, sample>`, name |
 | `air.sampler` | all | observed: `air.location_index`, slot, `1`, type name `sampler`, name |
-| `air.thread_position_in_grid` | kernel | observed (type `uint`) |
-| `air.thread_position_in_threadgroup`, `air.threadgroup_position_in_grid`, `air.threadgroups_per_grid`, `air.threads_per_threadgroup`, `air.threads_per_grid`, `air.thread_index_in_threadgroup` | kernel | assumed from the naming; to be confirmed with sample `09_compute_builtins` |
+| `air.thread_position_in_grid`, `air.thread_position_in_threadgroup`, `air.threadgroup_position_in_grid`, `air.threads_per_threadgroup`, `air.threadgroups_per_grid` | kernel | observed: type name `uint`, `uint2` or `uint3`, then the argument name |
+| `air.thread_index_in_threadgroup` | kernel | observed: type `uint` |
+| `air.threads_per_grid` | kernel | assumed from the naming, not seen yet |
+
+A kernel that mixed `uint2` and `uint3` for these built-ins did not compile
+(the error text was not saved); the same kernel with one size throughout did.
+Use the same vector size for all of them.
+
+For `dispatchThreads` with a grid that is not a multiple of the threadgroup
+size, `threads_per_threadgroup` is taken to be the real size of the (smaller)
+edge threadgroup. That follows Apple's public description of non-uniform
+threadgroups; it has not been checked on hardware.
 
 **Buffer inputs** (observed, in this order, with optional parts):
 

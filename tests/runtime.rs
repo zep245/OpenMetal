@@ -169,3 +169,24 @@ fn main_types_can_be_shared_between_threads() {
     ok::<CommandQueue>();
     ok::<CommandBuffer>();
 }
+
+#[test]
+fn compute_builtins_through_the_api() {
+    // dispatchThreads with a grid that is not a multiple of the threadgroup size
+    let device = Device::system_default();
+    let lib = device.new_library_with_data(include_bytes!("data/samples/09_compute_builtins.metallib")).unwrap();
+    let pipeline = device.new_compute_pipeline_state(&lib.new_function("k_builtins").unwrap()).unwrap();
+    let out = device.new_buffer(10 * 4, StorageMode::Shared).unwrap();
+    let queue = device.new_command_queue();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&pipeline);
+    enc.set_buffer(Some(&out), 0, 0).unwrap();
+    enc.dispatch_threads(Size::d1(10), Size::d1(4)).unwrap();
+    enc.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    let got: Vec<u32> = out.read().unwrap();
+    let want: Vec<u32> = (0..10u32).map(|g| g + g / 4 + g % 4 + 1 + 3).collect();
+    assert_eq!(got, want);
+}

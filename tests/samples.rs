@@ -109,3 +109,9 @@ fn nested_struct_layouts() {
 fn packed_vectors_instances_and_point_size() {
     must_translate(include_bytes!("data/samples/10_packed_and_instances.metallib"), &["vs_inst"]);
 }
+
+#[test]
+fn compute_builtins() {
+    must_translate(include_bytes!("data/samples/09_compute_builtins.metallib"), &["k_builtins"]);
+    must_translate(include_bytes!("data/samples/11_compute_builtins_2d.metallib"), &["k_builtins_2d"]);
+}

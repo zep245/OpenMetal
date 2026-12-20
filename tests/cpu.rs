@@ -273,3 +273,38 @@ fn packed_positions_and_instancing_from_apples_compiler() {
     assert!(close(color[0], 0.1) && color[1] == 0.5 && color[2] == 0.25 && color[3] == 1.0);
     assert_eq!(parts[2].as_f32(), Some(4.0));
 }
+
+fn uints(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+#[test]
+fn compute_builtins_on_an_uneven_1d_grid() {
+    // 09: out[gid.x] = gid.x + tid.y + tg.x + idx + tpg.z + ng.x
+    let (m, e) = load(include_bytes!("data/samples/09_compute_builtins.metallib"), "k_builtins");
+    let n = 10u32;
+    let mut bufs = BufferSpace { data: vec![vec![0u8; n as usize * 4]], slots: HashMap::from([(0, 0)]) };
+    // 10 threads in groups of 4: three groups, the last has 2 threads
+    let d = Dispatch { threadgroups: [3, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: Some([n, 1, 1]) };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = uints(&bufs.data[0]);
+    for g in 0..n {
+        assert_eq!(out[g as usize], g + 0 + g / 4 + g % 4 + 1 + 3, "thread {g}");
+    }
+}
+
+#[test]
+fn compute_builtins_on_a_2d_grid() {
+    // 11: out[gid.y * 8 + gid.x] = gid.x + tid.y + tg.x + tpg.y + ng.x
+    let (m, e) = load(include_bytes!("data/samples/11_compute_builtins_2d.metallib"), "k_builtins_2d");
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 32 * 4]], slots: HashMap::from([(0, 0)]) };
+    // an 8 x 4 grid in groups of 4 x 2: 2 x 2 groups
+    let d = Dispatch { threadgroups: [2, 2, 1], threads_per_threadgroup: [4, 2, 1], grid_threads: Some([8, 4, 1]) };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = uints(&bufs.data[0]);
+    for y in 0..4u32 {
+        for x in 0..8u32 {
+            assert_eq!(out[(y * 8 + x) as usize], x + y % 2 + x / 4 + 2 + 2, "thread ({x}, {y})");
+        }
+    }
+}

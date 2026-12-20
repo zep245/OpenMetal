@@ -26,6 +26,25 @@ llvm-as-14 tests/data/k_loop.ll -o tests/data/k_loop.bc
 
 The `.bc` files are committed, so building the project never needs LLVM.
 
+## The sample shaders
+
+| Sample | What it contains | Used by |
+| --- | --- | --- |
+| `01_triangle` | vertex id, array in a local variable, struct return, varying | all backends' tests |
+| `02_stage_in` | vertex attributes (`[[stage_in]]`), flattened inputs | translator |
+| `03_math` | many math functions, `air.convert` | CPU backend (against a Rust formula) |
+| `04_branch` | a loop and an if/else (phi nodes) | CPU backend |
+| `05_buffers` | `constant` struct with a matrix, `device` array, vertex attributes | CPU backend, translator |
+| `06_texture` | `texture2d` sample with a sampler | error message only (not supported yet) |
+| `07_compute` | the simplest kernel, two inputs and one output | everything |
+| `08_buffer_layouts` | nested structs, `float3`, arrays | layout checks, CPU backend |
+| `09_compute_builtins` | all compute built-ins, `uint3` | CPU backend, translator |
+| `10_packed_and_instances` | `packed_float3`, instance id, flat varying, point size | CPU backend, translator |
+| `11_compute_builtins_2d` | the same built-ins with `uint2` | CPU backend, translator |
+| `12_threadgroup_reduce` | threadgroup memory (argument and static) and barriers | not yet used: to learn the real AIR |
+| `13_atomics` | atomic add, min, max, exchange, compare-exchange | not yet used: to learn the real AIR |
+| `14_simd` | SIMD-group functions and built-ins | not yet used: to learn the real AIR |
+
 ## Test files
 
 | File | What it checks |
