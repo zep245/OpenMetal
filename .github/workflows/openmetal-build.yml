@@ -10,33 +10,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install SPIR-V tools (validator and disassembler)
+      - name: Install SPIR-V tools (used by some tests and the optional translator)
         run: sudo apt-get update && sudo apt-get install -y spirv-tools
 
       - name: Test
         run: cargo test --release
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --examples
 
-      - name: Read the test shader library
-        run: |
-          mkdir -p out/bc
-          ./target/release/metallib-info tests/data/triangle.metallib --extract out/bc | tee out/metallib-info.txt
+      - name: Rust docs build without warnings
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
-      - name: Translate to SPIR-V and validate
+      - name: The generated API page is up to date
         run: |
-          mkdir -p out/spirv
-          ./target/release/air2spirv tests/data/triangle.metallib -o out/spirv | tee out/air2spirv.txt
-          ./target/release/air2spirv tests/data/ops.bc -o out/spirv | tee -a out/air2spirv.txt
-          for f in out/spirv/*.spv; do
-            spirv-val "$f" && echo "valid: $f" | tee -a out/air2spirv.txt
-            spirv-dis "$f" > "${f%.spv}.spvasm"
+          python3 tools/gen_api_status.py
+          git diff --exit-code docs/API-STATUS.md
+
+      - name: Run the examples and the tools
+        run: |
+          mkdir -p out
+          cargo run --release --example add_arrays | tee out/example-add-arrays.txt
+          cargo run --release --example triangle_vertices | tee out/example-triangle-vertices.txt
+          ./target/release/metallib-info tests/data/samples/07_compute.metallib | tee out/metallib-info.txt
+          for f in tests/data/samples/*.metallib tests/data/ops.bc; do
+            ./target/release/air2spirv "$f" -o out/spirv >> out/air2spirv.txt || true
           done
+          cat out/air2spirv.txt
+          for f in out/spirv/*.spv; do spirv-val "$f" && echo "valid: $f" >> out/air2spirv.txt; done
           cp target/release/metallib-info target/release/air2spirv target/release/air-dump out/
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: openmetal-step2
+          name: openmetal-build
           path: out

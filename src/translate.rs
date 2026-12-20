@@ -26,9 +26,20 @@ fn bail<T>(s: impl Into<String>) -> Res<T> {
     Err(TranslateError(s.into()))
 }
 
+/// A resource the Vulkan pipeline must provide for this shader.
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub set: u32,
+    pub binding: u32,
+    pub kind: &'static str,
+    pub name: String,
+    pub read_only: bool,
+}
+
 pub struct Translation {
     pub words: Vec<u32>,
     pub warnings: Vec<String>,
+    pub bindings: Vec<Binding>,
 }
 
 enum L {
@@ -37,6 +48,8 @@ enum L {
     Widened { src: u32, signed: bool, ty: TypeId },
     /// pointer-to-pointer bitcast (only lifetime markers use these)
     PtrCast,
+    /// a buffer argument: element 0 of a runtime array in a storage buffer
+    BufferBase { var: u32, elem: TypeId },
 }
 
 struct Tr<'a> {
@@ -44,12 +57,16 @@ struct Tr<'a> {
     f: &'a Function,
     b: Builder,
     types: HashMap<TypeId, u32>,
+    laid: HashMap<TypeId, u32>,
+    blocks: HashMap<TypeId, u32>,
     vals: HashMap<ValueId, L>,
     consts: HashMap<ValueId, u32>,
     glsl: Option<u32>,
+    wg_size: Option<u32>,
     vars: Vec<Vec<u32>>,
     code: Vec<Vec<u32>>,
     warnings: Vec<String>,
+    bindings: Vec<Binding>,
     lowering: Vec<TypeId>,
 }
 
@@ -57,11 +74,29 @@ struct OutVar {
     var: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Adapt {
+    None,
+    Extract0,
+    Shuffle2,
+}
+
+/// A shader input that is read from an Input variable at the start.
+struct InputLoad {
+    arg: ValueId,
+    /// the Input variable, or None when `value` is a ready constant
+    var: Option<u32>,
+    var_ty: u32,
+    value: u32,
+    adapt: Adapt,
+    arg_ty: u32,
+}
+
 pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     let model = match entry.stage {
         Stage::Vertex => EXEC_VERTEX,
         Stage::Fragment => EXEC_FRAGMENT,
-        Stage::Kernel => return bail("compute kernels are not supported yet (planned for a later step)"),
+        Stage::Kernel => EXEC_GLCOMPUTE,
     };
     let f = &m.functions[entry.function];
     if f.is_decl || f.blocks.is_empty() {
@@ -75,12 +110,16 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         f,
         b: Builder::new(),
         types: HashMap::new(),
+        laid: HashMap::new(),
+        blocks: HashMap::new(),
         vals: HashMap::new(),
         consts: HashMap::new(),
         glsl: None,
+        wg_size: None,
         vars: Vec::new(),
         code: Vec::new(),
         warnings: Vec::new(),
+        bindings: Vec::new(),
         lowering: Vec::new(),
     };
     t.b.capability(CAP_SHADER);
@@ -90,9 +129,18 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     let fn_id = t.b.id();
     let mut interface: Vec<u32> = Vec::new();
 
+    if entry.stage == Stage::Kernel {
+        // Vulkan needs the threadgroup size at pipeline creation: spec constants 0, 1, 2
+        t.workgroup_size();
+        t.warnings.push(
+            "compute: set specialization constants 0, 1, 2 to the threadgroup size (Metal's threadsPerThreadgroup)".into(),
+        );
+    }
+
     // ---- inputs
     let mut in_loc = 0u32;
-    let mut input_loads: Vec<(ValueId, u32, u32)> = Vec::new(); // (arg value, variable, type)
+    let mut input_loads: Vec<InputLoad> = Vec::new();
+    let mut used_slots: Vec<u32> = Vec::new();
     let mut covered = vec![false; f.args.len()];
     for item in &entry.inputs {
         let idx = item.first_int().ok_or_else(|| TranslateError("input without an argument index".into()))? as usize;
@@ -100,6 +148,30 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         covered[idx] = true;
         let llty = f.values[idx].ty;
         let kind = item.kind().unwrap_or("").to_string();
+
+        if kind == "air.buffer" {
+            let slot = t.buffer_input(item, llty, arg)?;
+            if used_slots.contains(&slot) {
+                return bail(format!("two buffers use slot {slot}"));
+            }
+            used_slots.push(slot);
+            continue;
+        }
+        if kind == "air.texture" || kind == "air.sampler" {
+            return bail("textures and samplers are not supported yet (planned for a later step)");
+        }
+        if entry.stage == Stage::Kernel {
+            let load = t.compute_input(&kind, llty, arg)?;
+            if let Some(v) = load.var {
+                if let Some(n) = item.after("air.arg_name") {
+                    t.b.name(v, n);
+                }
+                interface.push(v);
+            }
+            input_loads.push(load);
+            continue;
+        }
+
         let ty = t.lower_type(llty)?;
         let ptr = t.b.type_decl(OP_TYPE_POINTER, &[SC_INPUT, ty]);
         let var = t.b.global_variable(ptr, SC_INPUT);
@@ -118,10 +190,9 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
                 t.warn("instance_id maps to Vulkan InstanceIndex, which also includes the draw's first instance; Metal's instance_id does not");
             }
             (Stage::Vertex, "air.vertex_input") => {
-                // ints are [argument index, location, ...]; not yet checked against a real sample
+                // ints are [argument index, attribute location, 1] (checked on real Apple output)
                 let loc = item.ints().get(1).copied().unwrap_or(0) as u32;
                 t.b.decorate(var, DEC_LOCATION, &[loc]);
-                t.warn("vertex attributes (air.vertex_input) are untested: no sample shader has been checked yet");
             }
             (Stage::Fragment, "air.position") => {
                 t.b.decorate(var, DEC_BUILTIN, &[BI_FRAG_COORD]);
@@ -148,7 +219,7 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
             (_, k) => return bail(format!("unsupported shader input '{k}' (not implemented yet)")),
         }
         interface.push(var);
-        input_loads.push((arg, var, ty));
+        input_loads.push(InputLoad { arg, var: Some(var), var_ty: ty, value: 0, adapt: Adapt::None, arg_ty: ty });
     }
     if let Some(i) = covered.iter().position(|c| !c) {
         return bail(format!("argument {i} is not described by the shader metadata"));
@@ -204,11 +275,30 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
 
     // ---- body
     let label = t.b.id();
-    let mut loads = Vec::new();
-    for (arg, var, ty) in &input_loads {
-        let r = t.b.id();
-        loads.push(enc(OP_LOAD, &[*ty, r, *var]));
-        t.vals.insert(*arg, L::Id(r));
+    let mut loads: Vec<Vec<u32>> = Vec::new();
+    for il in &input_loads {
+        let mut v = match il.var {
+            Some(var) => {
+                let r = t.b.id();
+                loads.push(enc(OP_LOAD, &[il.var_ty, r, var]));
+                r
+            }
+            None => il.value,
+        };
+        match il.adapt {
+            Adapt::None => {}
+            Adapt::Extract0 => {
+                let r = t.b.id();
+                loads.push(enc(OP_COMPOSITE_EXTRACT, &[il.arg_ty, r, v, 0]));
+                v = r;
+            }
+            Adapt::Shuffle2 => {
+                let r = t.b.id();
+                loads.push(enc(OP_VECTOR_SHUFFLE, &[il.arg_ty, r, v, v, 0, 1]));
+                v = r;
+            }
+        }
+        t.vals.insert(il.arg, L::Id(v));
     }
     let mut returned = false;
     for inst in &f.blocks[0] {
@@ -243,7 +333,8 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         t.b.execution_mode(fn_id, MODE_ORIGIN_UPPER_LEFT, &[]);
     }
     let warnings = std::mem::take(&mut t.warnings);
-    Ok(Translation { words: t.b.finish(), warnings })
+    let bindings = std::mem::take(&mut t.bindings);
+    Ok(Translation { words: t.b.finish(), warnings, bindings })
 }
 
 impl<'a> Tr<'a> {
@@ -329,13 +420,18 @@ impl<'a> Tr<'a> {
                 }
                 self.b.type_decl(OP_TYPE_STRUCT, &ids)
             }
-            Type::Ptr { elem, addrspace } => {
-                if addrspace != 0 {
-                    return bail(format!("address space {addrspace} (buffers, threadgroup memory) is not supported yet"));
+            Type::Ptr { elem, addrspace } => match addrspace {
+                0 => {
+                    let e = self.lower_type(elem)?;
+                    self.b.type_decl(OP_TYPE_POINTER, &[SC_FUNCTION, e])
                 }
-                let e = self.lower_type(elem)?;
-                self.b.type_decl(OP_TYPE_POINTER, &[SC_FUNCTION, e])
-            }
+                1 | 2 => {
+                    let e = self.lower_laid(elem)?;
+                    self.b.type_decl(OP_TYPE_POINTER, &[SC_STORAGE_BUFFER, e])
+                }
+                3 => return bail("threadgroup memory is not supported yet"),
+                n => return bail(format!("address space {n} is not supported")),
+            },
             other => return bail(format!("unsupported type {other:?}")),
         };
         Ok(id)
@@ -344,6 +440,195 @@ impl<'a> Tr<'a> {
     fn const_u32(&mut self, v: u32) -> u32 {
         let t = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
         self.b.constant(OP_CONSTANT, t, &[v])
+    }
+
+    // -------------------------------------------------------- buffers
+
+    /// The type as it is stored in a buffer: structs get member offsets and
+    /// arrays get strides. Scalars and vectors need nothing extra. These are
+    /// separate type ids, so the plain types used in registers stay undecorated.
+    fn lower_laid(&mut self, ty: TypeId) -> Res<u32> {
+        if let Some(&i) = self.laid.get(&ty) {
+            return Ok(i);
+        }
+        if !matches!(self.m.ty(ty), Type::Array { .. } | Type::Struct { .. } | Type::Ptr { .. }) {
+            // scalars and vectors have no layout decorations
+            return self.lower_type(ty);
+        }
+        if self.lowering.contains(&ty) {
+            return bail("a type contains itself");
+        }
+        self.lowering.push(ty);
+        let r = self.lower_laid_inner(ty);
+        self.lowering.pop();
+        let id = r?;
+        self.laid.insert(ty, id);
+        Ok(id)
+    }
+
+    fn lower_laid_inner(&mut self, ty: TypeId) -> Res<u32> {
+        let m = self.m;
+        match m.ty(ty).clone() {
+            Type::Array { n, elem } => {
+                let e = self.lower_laid(elem)?;
+                let stride = crate::layout::size_of(m, elem).ok_or_else(|| TranslateError("cannot lay out array element".into()))?;
+                let len = self.const_u32(n as u32);
+                let id = self.b.type_decl_unique(OP_TYPE_ARRAY, &[e, len]);
+                self.b.decorate(id, DEC_ARRAY_STRIDE, &[stride as u32]);
+                Ok(id)
+            }
+            Type::Struct { elems, packed, .. } => {
+                let offsets = crate::layout::struct_offsets(m, &elems, packed)
+                    .ok_or_else(|| TranslateError("cannot lay out struct".into()))?;
+                let mut members = Vec::new();
+                for e in &elems {
+                    members.push(self.lower_laid(*e)?);
+                }
+                let id = self.b.type_decl_unique(OP_TYPE_STRUCT, &members);
+                for (k, off) in offsets.iter().enumerate() {
+                    self.b.member_decorate(id, k as u32, DEC_OFFSET, &[*off as u32]);
+                }
+                Ok(id)
+            }
+            Type::Ptr { .. } => bail("pointers inside buffers are not supported"),
+            _ => self.lower_type(ty),
+        }
+    }
+
+    /// `struct Block { T data[]; }` for a buffer whose elements are `elem`.
+    fn buffer_block(&mut self, elem: TypeId) -> Res<u32> {
+        if let Some(&b) = self.blocks.get(&elem) {
+            return Ok(b);
+        }
+        let stride = crate::layout::size_of(self.m, elem)
+            .filter(|s| *s > 0)
+            .ok_or_else(|| TranslateError("cannot lay out the buffer's element type".into()))?;
+        let e = self.lower_laid(elem)?;
+        let rt = self.b.type_decl_unique(OP_TYPE_RUNTIME_ARRAY, &[e]);
+        self.b.decorate(rt, DEC_ARRAY_STRIDE, &[stride as u32]);
+        let block = self.b.type_decl_unique(OP_TYPE_STRUCT, &[rt]);
+        self.b.decorate(block, DEC_BLOCK, &[]);
+        self.b.member_decorate(block, 0, DEC_OFFSET, &[0]);
+        self.b.extension("SPV_KHR_storage_buffer_storage_class");
+        self.blocks.insert(elem, block);
+        Ok(block)
+    }
+
+    /// Set up a `device` or `constant` buffer argument. Returns its slot.
+    fn buffer_input(&mut self, item: &IoItem, llty: TypeId, arg: ValueId) -> Res<u32> {
+        let m = self.m;
+        let (elem, aspace) = match m.ty(llty) {
+            Type::Ptr { elem, addrspace } => (*elem, *addrspace),
+            _ => return bail("a buffer argument is not a pointer"),
+        };
+        if aspace != 1 && aspace != 2 {
+            return bail(format!("buffers in address space {aspace} are not supported yet"));
+        }
+        let slot = item
+            .int_after("air.location_index")
+            .ok_or_else(|| TranslateError("buffer without a slot number".into()))? as u32;
+        let (size, align) = crate::layout::layout_of(m, elem)
+            .ok_or_else(|| TranslateError("cannot work out the buffer's memory layout".into()))?;
+        // The layout must agree with what Apple's compiler says, or data would be misread.
+        if let Some(s) = item.int_after("air.arg_type_size") {
+            if s as u64 != size {
+                return bail(format!(
+                    "buffer {slot}: our layout is {size} bytes per element but Metal says {s} (packed types are not supported yet)"
+                ));
+            }
+        }
+        if let Some(a) = item.int_after("air.arg_type_align_size") {
+            if a as u64 != align {
+                return bail(format!("buffer {slot}: our alignment is {align} but Metal says {a}"));
+            }
+        }
+        let block = self.buffer_block(elem)?;
+        let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_STORAGE_BUFFER, block]);
+        let var = self.b.global_variable(ptr, SC_STORAGE_BUFFER);
+        self.b.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
+        self.b.decorate(var, DEC_BINDING, &[slot]);
+        let read_only = item.has("air.read");
+        if read_only {
+            self.b.decorate(var, DEC_NON_WRITABLE, &[]);
+        } else if item.has("air.write") {
+            self.b.decorate(var, DEC_NON_READABLE, &[]);
+        }
+        let name = item.after("air.arg_name").unwrap_or("buffer").to_string();
+        self.b.name(var, &name);
+        self.bindings.push(Binding { set: 0, binding: slot, kind: "storage buffer", name, read_only });
+        self.vals.insert(arg, L::BufferBase { var, elem });
+        Ok(slot)
+    }
+
+    fn buffer_ptr_type(&mut self, elem: TypeId) -> Res<u32> {
+        let e = self.lower_laid(elem)?;
+        Ok(self.b.type_decl(OP_TYPE_POINTER, &[SC_STORAGE_BUFFER, e]))
+    }
+
+    // --------------------------------------------------------- compute
+
+    /// The threadgroup size as three specialization constants (ids 0, 1, 2).
+    fn workgroup_size(&mut self) -> u32 {
+        if let Some(w) = self.wg_size {
+            return w;
+        }
+        let u = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
+        let v3 = self.b.type_decl(OP_TYPE_VECTOR, &[u, 3]);
+        let mut parts = Vec::new();
+        for i in 0..3 {
+            let c = self.b.constant_unique(OP_SPEC_CONSTANT, u, &[1]);
+            self.b.decorate(c, DEC_SPEC_ID, &[i]);
+            parts.push(c);
+        }
+        let c = self.b.constant_unique(OP_SPEC_CONSTANT_COMPOSITE, v3, &parts);
+        self.b.decorate(c, DEC_BUILTIN, &[BI_WORKGROUP_SIZE]);
+        self.wg_size = Some(c);
+        c
+    }
+
+    fn compute_input(&mut self, kind: &str, llty: TypeId, arg: ValueId) -> Res<InputLoad> {
+        let m = self.m;
+        let u = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
+        let v3 = self.b.type_decl(OP_TYPE_VECTOR, &[u, 3]);
+        let (builtin, scalar_source) = match kind {
+            "air.thread_position_in_grid" => (Some(BI_GLOBAL_INVOCATION_ID), false),
+            "air.thread_position_in_threadgroup" => (Some(BI_LOCAL_INVOCATION_ID), false),
+            "air.threadgroup_position_in_grid" => (Some(BI_WORKGROUP_ID), false),
+            "air.threadgroups_per_grid" => (Some(BI_NUM_WORKGROUPS), false),
+            "air.thread_index_in_threadgroup" => (Some(BI_LOCAL_INVOCATION_INDEX), true),
+            "air.threads_per_threadgroup" => (None, false),
+            k => return bail(format!("unsupported compute input '{k}' (not implemented yet)")),
+        };
+        // how to get the argument's type out of the 3-component source
+        let (adapt, arg_spv) = if scalar_source {
+            if !matches!(m.ty(llty), Type::Int(32)) {
+                return bail(format!("{kind} must be a 32-bit integer"));
+            }
+            (Adapt::None, u)
+        } else {
+            match m.ty(llty) {
+                Type::Int(32) => (Adapt::Extract0, u),
+                Type::Vector { n: 2, elem } if matches!(m.ty(*elem), Type::Int(32)) => {
+                    (Adapt::Shuffle2, self.lower_type(llty)?)
+                }
+                Type::Vector { n: 3, elem } if matches!(m.ty(*elem), Type::Int(32)) => (Adapt::None, v3),
+                _ => return bail(format!("{kind} must be uint, uint2 or uint3")),
+            }
+        };
+        match builtin {
+            Some(b) => {
+                let (var_ty, source_ty) = if scalar_source { (u, u) } else { (v3, v3) };
+                let _ = source_ty;
+                let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_INPUT, var_ty]);
+                let var = self.b.global_variable(ptr, SC_INPUT);
+                self.b.decorate(var, DEC_BUILTIN, &[b]);
+                Ok(InputLoad { arg, var: Some(var), var_ty, value: 0, adapt, arg_ty: arg_spv })
+            }
+            None => {
+                let c = self.workgroup_size();
+                Ok(InputLoad { arg, var: None, var_ty: v3, value: c, adapt, arg_ty: arg_spv })
+            }
+        }
     }
 
     fn scalar_const(&mut self, ty: TypeId, raw: u64) -> Res<u32> {
@@ -419,6 +704,13 @@ impl<'a> Tr<'a> {
                 return Ok(r);
             }
             Some(L::PtrCast) => return bail("a pointer cast is used by something other than lifetime markers"),
+            Some(L::BufferBase { var, elem }) => {
+                // used as a plain pointer: element 0 of the buffer
+                let (var, elem) = (*var, *elem);
+                let pty = self.buffer_ptr_type(elem)?;
+                let z = self.const_u32(0);
+                return Ok(self.emit(OP_ACCESS_CHAIN, pty, &[var, z, z]));
+            }
             None => {}
         }
         self.lower_const(vid)
@@ -479,18 +771,37 @@ impl<'a> Tr<'a> {
                 put(self, id);
             }
             Op::Load { ptr } => {
+                self.check_buffer_access(*ptr, inst.ty)?;
                 let p = self.val(*ptr)?;
                 let ty = self.lower_type(inst.ty)?;
                 let r = self.emit(OP_LOAD, ty, &[p]);
                 put(self, r);
             }
             Op::Store { ptr, val } => {
+                if let Some(vt) = m.type_of(Some(self.f), *val) {
+                    self.check_buffer_access(*ptr, vt)?;
+                }
                 let p = self.val(*ptr)?;
                 let v = self.val(*val)?;
                 self.code.push(enc(OP_STORE, &[p, v]));
             }
             Op::Gep { base, indices } => {
-                if indices.is_empty() || self.m.int_const(self.f, indices[0]) != Some(0) {
+                if indices.is_empty() {
+                    return bail("empty address calculation");
+                }
+                // an address inside a buffer argument: the first index picks the element
+                if let Some(L::BufferBase { var, .. }) = self.vals.get(base) {
+                    let var = *var;
+                    let mut w = vec![var, self.const_u32(0)];
+                    for ix in indices {
+                        w.push(self.index(*ix)?);
+                    }
+                    let ty = self.lower_type(inst.ty)?;
+                    let r = self.emit(OP_ACCESS_CHAIN, ty, &w);
+                    put(self, r);
+                    return Ok(false);
+                }
+                if self.m.int_const(self.f, indices[0]) != Some(0) {
                     return bail("pointer arithmetic (a non-zero first GEP index) is not supported");
                 }
                 let b = self.val(*base)?;
@@ -668,6 +979,18 @@ impl<'a> Tr<'a> {
         Ok(false)
     }
 
+    /// Whole structs and arrays cannot be copied to or from a buffer yet.
+    fn check_buffer_access(&self, ptr: ValueId, value_ty: TypeId) -> Res<()> {
+        let in_buffer = match self.m.type_of(Some(self.f), ptr).map(|t| self.m.ty(t)) {
+            Some(Type::Ptr { addrspace, .. }) => *addrspace != 0,
+            _ => false,
+        };
+        if in_buffer && matches!(self.m.ty(value_ty), Type::Struct { .. } | Type::Array { .. }) {
+            return bail("copying a whole struct or array to or from a buffer is not supported yet");
+        }
+        Ok(())
+    }
+
     fn mask_components(&self, mask: ValueId) -> Res<Vec<u32>> {
         let v = self.m.value(self.f, mask).ok_or_else(|| TranslateError("shuffle mask is unknown".into()))?;
         let n = match self.m.ty(v.ty) {
@@ -766,7 +1089,56 @@ impl<'a> Tr<'a> {
         }
     }
 
+    /// `air.convert.<dst kind>.<dst type>.<src kind>.<src type>`, kinds: f, s, u.
+    fn convert_call(&mut self, name: &str, args: &[ValueId], inst: &Inst) -> Res<u32> {
+        let rest = &name["air.convert.".len()..];
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() != 4 || args.len() != 1 {
+            return bail(format!("unsupported function call '{name}'"));
+        }
+        let (dk, sk) = (parts[0], parts[2]);
+        let src_ty = self
+            .m
+            .type_of(Some(self.f), args[0])
+            .ok_or_else(|| TranslateError("conversion operand has no type".into()))?;
+        let x = self.val(args[0])?;
+        let ty = self.lower_type(inst.ty)?;
+        // boolean source: pick 1 or 0 (all ones for signed integers)
+        if self.is_bool(src_ty) {
+            let (one, zero) = match (dk, self.m.ty(inst.ty).clone()) {
+                ("f", _) => (self.float_const_like(inst.ty, 1.0)?, self.float_const_like(inst.ty, 0.0)?),
+                (_, Type::Int(_)) => {
+                    let ones = if dk == "s" { u64::MAX } else { 1 };
+                    (self.scalar_const(inst.ty, ones)?, self.scalar_const(inst.ty, 0)?)
+                }
+                _ => return bail("converting boolean vectors to integers is not supported yet"),
+            };
+            return Ok(self.emit(OP_SELECT, ty, &[x, one, zero]));
+        }
+        let opc = match (dk, sk) {
+            ("f", "s") => OP_CONVERT_S_TO_F,
+            ("f", "u") => OP_CONVERT_U_TO_F,
+            ("s", "f") => OP_CONVERT_F_TO_S,
+            ("u", "f") => OP_CONVERT_F_TO_U,
+            ("f", "f") => OP_F_CONVERT,
+            ("s" | "u", "s" | "u") => {
+                if self.lower_type(src_ty)? == ty {
+                    return Ok(x);
+                }
+                if sk == "s" { OP_S_CONVERT } else { OP_U_CONVERT }
+            }
+            _ => return bail(format!("unsupported function call '{name}'")),
+        };
+        if opc == OP_F_CONVERT && self.lower_type(src_ty)? == ty {
+            return Ok(x);
+        }
+        Ok(self.emit(opc, ty, &[x]))
+    }
+
     fn math_call(&mut self, name: &str, args: &[ValueId], inst: &Inst) -> Res<u32> {
+        if name.starts_with("air.convert.") {
+            return self.convert_call(name, args, inst);
+        }
         let base = name.strip_prefix("llvm.").or_else(|| name.strip_prefix("air.")).unwrap_or(name);
         let base = base.strip_prefix("fast_").unwrap_or(base);
         let base = base.split('.').next().unwrap_or(base);

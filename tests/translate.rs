@@ -72,12 +72,20 @@ fn translates_fragment_shader() {
 }
 
 #[test]
-fn compute_kernels_are_refused_clearly() {
+fn compute_kernel_with_graphics_inputs_is_refused() {
     let m = module(0);
     let mut e: EntryPoint = m.entry_points().remove(0);
     e.stage = Stage::Kernel;
     let err = translate(&m, &e).err().unwrap();
-    assert!(err.to_string().contains("compute"));
+    assert!(err.to_string().contains("compute input"), "{err}");
+}
+
+#[test]
+fn buffer_layout_disagreement_is_reported() {
+    let m = Module::from_bitcode(include_bytes!("data/buffer_mismatch.bc")).unwrap();
+    let e = &m.entry_points()[0];
+    let err = translate(&m, e).err().unwrap();
+    assert!(err.to_string().contains("Metal says 8"), "{err}");
 }
 
 #[test]

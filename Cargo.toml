@@ -1,8 +1,8 @@
 [package]
 name = "openmetal"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
-description = "OpenMetal step 1: read Apple .metallib shader libraries"
+description = "OpenMetal: an open, clean-room implementation of the Metal API (runtime, shader reader, CPU reference backend)"
 
 [lib]
 name = "openmetal"

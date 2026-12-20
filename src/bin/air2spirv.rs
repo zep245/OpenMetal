@@ -49,6 +49,10 @@ fn run() -> Result<bool, String> {
                     let path = Path::new(&outdir).join(format!("{}.spv", e.name));
                     fs::write(&path, to_bytes(&t.words)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
                     println!("{}: {:?} -> {} ({} words)", e.name, e.stage, path.display(), t.words.len());
+                    for b in &t.bindings {
+                        let access = if b.read_only { "read only" } else { "read/write" };
+                        println!("  needs: descriptor set {} binding {} ({}, {}) '{}'", b.set, b.binding, b.kind, access, b.name);
+                    }
                     for w in &t.warnings {
                         println!("  note: {w}");
                     }

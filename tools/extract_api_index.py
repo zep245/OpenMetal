@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Make docs/data/metal-api-index.txt from the public Metal headers.
+
+Usage: extract_api_index.py <folder with the Metal headers> [output file]
+
+The headers come from the `Metal info` workflow (headers/Metal). Only the
+NAMES of protocols, classes, methods and properties are written. They are
+facts needed to stay compatible; no text or comments from the headers are copied.
+"""
+import re
+import sys
+from pathlib import Path
+
+
+def strip_comments(t):
+    t = re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", t)
+
+
+def skip_parens(s, i):
+    """s[i] == '(' -> index after the matching ')'."""
+    depth = 0
+    while i < len(s):
+        if s[i] == "(":
+            depth += 1
+        elif s[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return i
+
+
+def strip_macros(s):
+    """Remove availability macros such as API_AVAILABLE(macos(10.11), ios(8.0))."""
+    pat = re.compile(r"\b(?:API|NS|MTL)_[A-Z0-9_]+\b")
+    while True:
+        m = pat.search(s)
+        if not m:
+            return s
+        end = m.end()
+        j = end
+        while j < len(s) and s[j] in " \t\n":
+            j += 1
+        if j < len(s) and s[j] == "(":
+            end = skip_parens(s, j)
+        s = s[: m.start()] + " " + s[end:]
+
+
+def selector(stmt):
+    """Selector of an Objective-C method declaration ("- (T)a:(T)x b:(T)y")."""
+    s = stmt.strip()
+    s = s[1:].lstrip()  # drop - or +
+    if not s.startswith("("):
+        return None
+    i = skip_parens(s, 0)
+    parts = []
+    while i < len(s):
+        m = re.compile(r"\s*([A-Za-z_]\w*)").match(s, i)
+        if not m:
+            break
+        name = m.group(1)
+        if name.startswith("API_") or name in ("NS_SWIFT_NAME", "NS_REFINED_FOR_SWIFT"):
+            break
+        i = m.end()
+        j = i
+        while j < len(s) and s[j] in " \t\n":
+            j += 1
+        if j < len(s) and s[j] == ":":
+            parts.append(name + ":")
+            j += 1
+            while j < len(s) and s[j] in " \t\n":
+                j += 1
+            if j < len(s) and s[j] == "(":
+                j = skip_parens(s, j)
+            m2 = re.compile(r"\s*[A-Za-z_]\w*").match(s, j)
+            i = m2.end() if m2 else j
+        else:
+            if not parts:
+                parts.append(name)
+            break
+    return "".join(parts) or None
+
+
+def prop_name(stmt):
+    s = stmt.strip()[len("@property"):].strip()
+    ro = False
+    getter = None
+    if s.startswith("("):
+        end = skip_parens(s, 0)
+        attrs = s[:end]
+        ro = "readonly" in attrs
+        g = re.search(r"getter\s*=\s*(\w+)", attrs)
+        getter = g.group(1) if g else None
+        s = s[end:]
+    s = strip_macros(s)
+    ids = re.findall(r"[A-Za-z_]\w*", s)
+    if not ids:
+        return None
+    return ids[-1], ro, getter
+
+
+def main():
+    src = Path(sys.argv[1])
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("docs/data/metal-api-index.txt")
+    items = {}  # name -> dict(kind, super, members)
+    order = []
+    for h in sorted(src.glob("*.h")):
+        text = strip_comments(h.read_text(errors="ignore"))
+        for m in re.finditer(r"@(protocol|interface)\s+(\w+)\s*(\([^)]*\))?\s*(?::\s*(\w+))?[^;{]*?(?=\n)", text):
+            pass
+        pos = 0
+        for m in re.finditer(r"@(protocol|interface)\s+(\w+)([^\n]*)", text):
+            kind, name, rest = m.group(1), m.group(2), m.group(3)
+            if rest.strip().startswith(";") or rest.strip().endswith(";") and "{" not in rest and kind == "protocol" and "<" not in rest and ":" not in rest:
+                continue  # forward declaration
+            end = text.find("@end", m.end())
+            if end < 0:
+                continue
+            body = text[m.end():end]
+            sup = re.search(r":\s*(\w+)", rest)
+            sup = sup.group(1) if sup else ""
+            if name not in items:
+                items[name] = {"kind": kind, "super": sup, "members": [], "header": h.name}
+                order.append(name)
+            elif sup and not items[name]["super"]:
+                items[name]["super"] = sup
+            # drop instance variable blocks
+            body = re.sub(r"\{[^{}]*\}", " ", body)
+            for stmt in strip_macros(body).split(";"):
+                st = stmt.strip()
+                if not st:
+                    continue
+                if st.startswith("@property"):
+                    r = prop_name(st)
+                    if r:
+                        n, ro, g = r
+                        items[name]["members"].append(("property-ro" if ro else "property", n))
+                elif st[0] in "-+" and "(" in st[:6]:
+                    sel = selector(st)
+                    if sel:
+                        items[name]["members"].append(("method" if st[0] == "-" else "class-method", sel))
+    lines = ["# Names of the public Metal API: kind name [: superclass] [header]", "# Generated by tools/extract_api_index.py"]
+    for n in order:
+        it = items[n]
+        sup = f" : {it['super']}" if it["super"] else ""
+        lines.append(f"{it['kind']} {n}{sup} [{it['header']}]")
+        seen = set()
+        for kind, mem in it["members"]:
+            if (kind, mem) in seen:
+                continue
+            seen.add((kind, mem))
+            lines.append(f"  {kind} {mem}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n")
+    total = sum(len(set(i['members'])) for i in items.values())
+    print(f"{len(items)} protocols/classes, {total} members -> {out}")
+
+
+main()

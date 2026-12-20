@@ -1,82 +1,132 @@
 # OpenMetal
 
-A hobby project: our own, clean-room version of Metal. No Apple code is used.
-Everything here was worked out from public headers and from real files.
+An open-source, clean-room implementation of Apple's **Metal** API, written in Rust.
 
-## What works now
+OpenMetal is not a wrapper around Vulkan and not a GPU driver. It is the Metal
+programming model itself, written from scratch: devices, buffers, libraries,
+pipelines, command queues and encoders, and the shader format that Metal uses.
+Work is done by a *backend*. The backend that exists today runs Apple-compiled
+shaders directly on the CPU, so the whole stack works and can be tested without
+a GPU. GPU backends are a separate, later layer (see `docs/ROADMAP.md`).
 
-**Step 1: read `.metallib` files** (`metallib-info`)
-shows every shader in a library, and can save its LLVM code (AIR) with `--extract`.
+No Apple code is used. See `docs/CLEAN-ROOM.md`.
 
-**Step 2: turn shaders into SPIR-V** (`air2spirv`)
-reads a `.metallib` (or a plain `.bc`) and writes one `.spv` file per shader.
-The output is checked with `spirv-val` and works for Vulkan.
+## Status
+
+This is early work. It is honest to say what is and is not there:
+
+| Area | State |
+| --- | --- |
+| `.metallib` files (read and inspect) | works |
+| AIR, Apple's LLVM based shader code (read and decode) | works |
+| Metal-style API: device, buffer, library, function, compute pipeline, command queue, command buffer, compute encoder | works |
+| Compute kernels (CPU backend), including loops, branches, structs, vectors, math functions (a real loop-and-branch shader from Apple's compiler is tested) | works |
+| Single vertex or fragment function runs (CPU backend) | works |
+| Render pipelines, draw calls, rasterizer | not yet |
+| Textures and samplers | not yet |
+| Threadgroup memory, barriers, atomics | not yet |
+| Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
+| Real GPU backends | not planned in this repository |
+
+Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
+implements 37 of them (2.0%). The exact list is in `docs/API-STATUS.md`.
+
+## A first program
+
+```rust
+use openmetal::runtime::*;
+
+fn main() -> Result<()> {
+    let device = Device::system_default();
+    let library = device.new_library_with_data(&std::fs::read("add.metallib").unwrap())?;
+    let pipeline = device.new_compute_pipeline_state(&library.new_function("k_add").unwrap())?;
+
+    let a = device.new_buffer(16, StorageMode::Shared)?;
+    let b = device.new_buffer(16, StorageMode::Shared)?;
+    let out = device.new_buffer(16, StorageMode::Shared)?;
+    a.write(&[1.0f32, 2.0, 3.0, 4.0])?;
+    b.write(&[10.0f32, 20.0, 30.0, 40.0])?;
+
+    let queue = device.new_command_queue();
+    let command_buffer = queue.new_command_buffer();
+    let mut encoder = command_buffer.new_compute_command_encoder()?;
+    encoder.set_compute_pipeline_state(&pipeline);
+    encoder.set_buffer(Some(&a), 0, 0)?;
+    encoder.set_buffer(Some(&b), 0, 1)?;
+    encoder.set_buffer(Some(&out), 0, 2)?;
+    encoder.dispatch_threads(Size::d1(4), Size::d1(4))?;
+    encoder.end_encoding();
+    command_buffer.commit();
+    command_buffer.wait_until_completed();
+
+    println!("{:?}", out.read::<f32>()?); // [11.0, 22.0, 33.0, 44.0]
+    Ok(())
+}
+```
+
+The names follow Metal (`newBufferWithLength:options:` is `Device::new_buffer`).
+The same code is tested in `src/runtime.rs`.
+
+Two runnable examples are in `examples/`:
+
+```
+cargo run --release --example add_arrays
+cargo run --release --example triangle_vertices
+```
+
+## Build and test
+
+You need Rust (stable, 1.75 or newer). Nothing else.
 
 ```
 cargo build --release
-./target/release/metallib-info tests/data/triangle.metallib
-./target/release/air2spirv tests/data/triangle.metallib -o out
-cargo test
+cargo test --release
 ```
 
-`air-dump` is a debug tool: `air-dump file.bc` shows the raw bitcode records,
-`air-dump --ir file.bc` shows the decoded instructions and shader interface.
+Some tests also run `spirv-val` when it is installed (package `spirv-tools`).
+They skip that check when it is not.
 
-## How it works
+## Tools
 
-```
-.metallib --metallib.rs--> LLVM bitcode (AIR) --bitstream.rs--> blocks/records
-          --ir.rs--> types, constants, instructions, shader metadata
-          --translate.rs + spirv.rs--> SPIR-V
-```
-
-No LLVM library is needed. We read the bitcode ourselves.
-
-## What the translator supports (step 2)
-
-- Vertex and fragment shaders with one block of code (no branches yet)
-- Inputs: `vertex_id`, `instance_id`, fragment position, front facing,
-  interpolated varyings (flat / no-perspective / centroid / sample)
-- Outputs: position, point size, varyings, render targets
-- Arithmetic, comparisons, select, conversions, vectors (extract, insert,
-  shuffle), structs, local arrays, and the common math functions
-  (sin, cos, sqrt, pow, mix, clamp, saturate, dot, normalize, ...)
-
-Anything else stops with a clear message, for example
-`control flow is not supported yet`.
-
-## Not done yet (next steps)
-
-1. Branches and loops (SPIR-V needs structured control flow)
-2. Buffers (`device`, `constant`), textures and samplers
-3. Compute kernels
-4. Vertex attributes (`[[stage_in]]`): written but **untested**, because we have
-   no real sample yet. Run the `Metal samples` workflow to get real ones.
-5. The Metal API layer on top of Vulkan, then drawing a triangle
-
-## Things to remember for later
-
-- Metal and Vulkan clip space differ in Y: use a negative-height viewport
-  (or flip Y in the vertex shader) when drawing.
-- Metal's `vertex_id` does not include the first vertex of a draw; Vulkan's
-  `VertexIndex` does. Fix when we write the draw code.
-- Varying locations are numbered in the order they appear. When we build
-  pipelines we must match vertex outputs and fragment inputs by name.
-
-## GitHub workflows (all manual: Actions tab, then Run workflow)
-
-| Workflow | What it does |
+| Tool | What it does |
 | --- | --- |
-| `OpenMetal build` | tests, builds, runs both tools, validates the SPIR-V (Linux) |
-| `Metal samples` | compiles `samples/*.metal` on a macOS runner and saves the `.metallib` files and their readable code |
-| `Metal info` | collects the public Metal headers and the compiler version (macOS runner) |
+| `metallib-info file.metallib` | lists the shaders in a library, with hashes and versions; `--extract dir` saves each shader's LLVM bitcode |
+| `air-dump file.bc` | shows the raw bitcode records; `--ir` shows decoded instructions and the shader interface |
+| `air2spirv file.metallib -o dir` | optional: translates shaders to SPIR-V (see `docs/SPIRV-TOOL.md`) |
 
-## Files
+## Documentation
 
-- `src/bitstream.rs` LLVM bitstream reader
-- `src/ir.rs` LLVM IR reader (types, constants, instructions, metadata)
-- `src/metallib.rs` `.metallib` container reader
-- `src/spirv.rs` SPIR-V writer
-- `src/translate.rs` AIR to SPIR-V
-- `tests/data/` real and hand-made test shaders
-- `samples/` Metal shaders for the `Metal samples` workflow
+| File | Contents |
+| --- | --- |
+| `docs/ARCHITECTURE.md` | how the pieces fit together and why |
+| `docs/API.md` | the Rust API, type by type, with the Metal name of every call |
+| `docs/API-STATUS.md` | generated: every Metal protocol and how much of it exists here |
+| `docs/AIR.md` | the `.metallib` and AIR formats, as observed in real files |
+| `docs/CPU-BACKEND.md` | what the interpreter runs, and its limits |
+| `docs/TESTING.md` | how tests work, where test shaders come from |
+| `docs/ROADMAP.md` | what comes next, in order |
+| `docs/CLEAN-ROOM.md` | what we may and may not use |
+| `docs/SPIRV-TOOL.md` | the optional SPIR-V translator |
+
+## Layout
+
+```
+src/bitstream.rs   LLVM bitstream reader
+src/ir.rs          LLVM IR reader (types, constants, instructions, shader metadata)
+src/metallib.rs    .metallib container reader
+src/layout.rs      Metal memory layout rules
+src/cpu.rs         CPU reference backend (AIR interpreter)
+src/runtime.rs     the Metal-style API
+src/spirv.rs       optional: SPIR-V writer
+src/translate.rs   optional: AIR to SPIR-V
+src/bin/           command line tools
+tests/             tests and test shaders (tests/data)
+samples/           Metal source files used to make real test shaders
+tools/             scripts that make docs/API-STATUS.md
+.github/workflows/ manual workflows (tests, real shader samples)
+```
+
+## License
+
+Not chosen yet. Pick one before publishing. A permissive license (MIT or
+Apache-2.0) fits an open implementation of an API best.

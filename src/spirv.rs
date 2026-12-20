@@ -5,6 +5,7 @@ use std::collections::HashMap;
 // Opcodes
 pub const OP_UNDEF: u16 = 1;
 pub const OP_NAME: u16 = 5;
+pub const OP_EXTENSION: u16 = 10;
 pub const OP_EXT_INST: u16 = 12;
 pub const OP_EXT_INST_IMPORT: u16 = 11;
 pub const OP_MEMORY_MODEL: u16 = 14;
@@ -17,6 +18,7 @@ pub const OP_TYPE_INT: u16 = 21;
 pub const OP_TYPE_FLOAT: u16 = 22;
 pub const OP_TYPE_VECTOR: u16 = 23;
 pub const OP_TYPE_ARRAY: u16 = 28;
+pub const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 pub const OP_TYPE_STRUCT: u16 = 30;
 pub const OP_TYPE_POINTER: u16 = 32;
 pub const OP_TYPE_FUNCTION: u16 = 33;
@@ -32,6 +34,9 @@ pub const OP_LOAD: u16 = 61;
 pub const OP_STORE: u16 = 62;
 pub const OP_ACCESS_CHAIN: u16 = 65;
 pub const OP_DECORATE: u16 = 71;
+pub const OP_MEMBER_DECORATE: u16 = 72;
+pub const OP_SPEC_CONSTANT: u16 = 50;
+pub const OP_SPEC_CONSTANT_COMPOSITE: u16 = 51;
 pub const OP_VECTOR_EXTRACT_DYNAMIC: u16 = 77;
 pub const OP_VECTOR_INSERT_DYNAMIC: u16 = 78;
 pub const OP_VECTOR_SHUFFLE: u16 = 79;
@@ -107,26 +112,42 @@ pub const CAP_INT8: u32 = 39;
 // Storage classes
 pub const SC_INPUT: u32 = 1;
 pub const SC_OUTPUT: u32 = 3;
+pub const SC_STORAGE_BUFFER: u32 = 12;
 pub const SC_FUNCTION: u32 = 7;
 
 // Decorations
+pub const DEC_SPEC_ID: u32 = 1;
+pub const DEC_BLOCK: u32 = 2;
+pub const DEC_ARRAY_STRIDE: u32 = 6;
 pub const DEC_BUILTIN: u32 = 11;
 pub const DEC_NO_PERSPECTIVE: u32 = 13;
 pub const DEC_FLAT: u32 = 14;
 pub const DEC_CENTROID: u32 = 16;
 pub const DEC_SAMPLE: u32 = 17;
 pub const DEC_LOCATION: u32 = 30;
+pub const DEC_BINDING: u32 = 33;
+pub const DEC_DESCRIPTOR_SET: u32 = 34;
+pub const DEC_OFFSET: u32 = 35;
+pub const DEC_NON_WRITABLE: u32 = 24;
+pub const DEC_NON_READABLE: u32 = 25;
 
 // Built-ins
 pub const BI_POSITION: u32 = 0;
 pub const BI_POINT_SIZE: u32 = 1;
 pub const BI_FRAG_COORD: u32 = 15;
 pub const BI_FRONT_FACING: u32 = 17;
+pub const BI_NUM_WORKGROUPS: u32 = 24;
+pub const BI_WORKGROUP_SIZE: u32 = 25;
+pub const BI_WORKGROUP_ID: u32 = 26;
+pub const BI_LOCAL_INVOCATION_ID: u32 = 27;
+pub const BI_GLOBAL_INVOCATION_ID: u32 = 28;
+pub const BI_LOCAL_INVOCATION_INDEX: u32 = 29;
 pub const BI_VERTEX_INDEX: u32 = 42;
 pub const BI_INSTANCE_INDEX: u32 = 43;
 
 pub const EXEC_VERTEX: u32 = 0;
 pub const EXEC_FRAGMENT: u32 = 4;
+pub const EXEC_GLCOMPUTE: u32 = 5;
 pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
 
 pub fn enc(op: u16, words: &[u32]) -> Vec<u32> {
@@ -149,6 +170,7 @@ pub fn string_words(s: &str) -> Vec<u32> {
 pub struct Builder {
     next: u32,
     caps: Vec<u32>,
+    exts: Vec<String>,
     ext_imports: Vec<Vec<u32>>,
     entry_points: Vec<Vec<u32>>,
     exec_modes: Vec<Vec<u32>>,
@@ -174,6 +196,36 @@ impl Builder {
         if !self.caps.contains(&c) {
             self.caps.push(c);
         }
+    }
+
+    pub fn extension(&mut self, name: &str) {
+        if !self.exts.iter().any(|e| e == name) {
+            self.exts.push(name.to_string());
+        }
+    }
+
+    /// A type declaration that never shares its id (for types we decorate).
+    pub fn type_decl_unique(&mut self, op: u16, operands: &[u32]) -> u32 {
+        let id = self.id();
+        let mut w = vec![id];
+        w.extend_from_slice(operands);
+        self.globals.push(enc(op, &w));
+        id
+    }
+
+    /// A constant that never shares its id (for specialization constants).
+    pub fn constant_unique(&mut self, op: u16, ty: u32, operands: &[u32]) -> u32 {
+        let id = self.id();
+        let mut w = vec![ty, id];
+        w.extend_from_slice(operands);
+        self.globals.push(enc(op, &w));
+        id
+    }
+
+    pub fn member_decorate(&mut self, st: u32, member: u32, decoration: u32, extra: &[u32]) {
+        let mut w = vec![st, member, decoration];
+        w.extend_from_slice(extra);
+        self.annotations.push(enc(OP_MEMBER_DECORATE, &w));
     }
 
     pub fn ext_import(&mut self, name: &str) -> u32 {
@@ -253,6 +305,9 @@ impl Builder {
         let mut out = vec![0x0723_0203, 0x0001_0000, 0, self.next, 0];
         for c in &self.caps {
             out.extend(enc(OP_CAPABILITY, &[*c]));
+        }
+        for e in &self.exts {
+            out.extend(enc(OP_EXTENSION, &string_words(e)));
         }
         for e in &self.ext_imports {
             out.extend(e);

@@ -1,10 +1,23 @@
-//! OpenMetal, step 1: a reader for Apple `.metallib` shader libraries.
-//! No Apple code is used. The format was worked out from real files.
+//! OpenMetal: an open, clean-room implementation of the Metal API.
+//!
+//! - [`runtime`]: the Metal-style API (devices, buffers, libraries, compute
+//!   pipelines, command queues and encoders).
+//! - [`cpu`]: the CPU reference backend that runs shaders directly.
+//! - [`ir`], [`bitstream`], [`metallib`]: readers for `.metallib` files and the
+//!   LLVM based shader code (AIR) inside them.
+//! - [`layout`]: Metal's memory layout rules for buffers.
+//! - [`spirv`], [`translate`]: an optional AIR to SPIR-V translator.
+//!
+//! Start with the example in [`runtime`]. The `docs/` folder explains the
+//! design and the file formats.
 
 pub mod bitstream;
+pub mod cpu;
 pub mod ir;
+pub mod layout;
+pub mod metallib;
+pub mod runtime;
 pub mod spirv;
 pub mod translate;
-pub mod metallib;
 
 pub use metallib::{Error, Function, FunctionType, Header, Library, Section};

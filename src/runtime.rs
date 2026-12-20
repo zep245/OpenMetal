@@ -1,0 +1,772 @@
+//! A Metal-style API, written from scratch.
+//!
+//! The names follow Metal so that code reads the same way:
+//!
+//! | Metal | OpenMetal |
+//! | --- | --- |
+//! | `MTLDevice` | [`Device`] |
+//! | `MTLBuffer` | [`Buffer`] |
+//! | `MTLLibrary`, `MTLFunction` | [`Library`], [`Function`] |
+//! | `MTLComputePipelineState` | [`ComputePipelineState`] |
+//! | `MTLCommandQueue`, `MTLCommandBuffer` | [`CommandQueue`], [`CommandBuffer`] |
+//! | `MTLComputeCommandEncoder` | [`ComputeCommandEncoder`] |
+//! | `MTLSize` | [`Size`] |
+//!
+//! Rust methods use snake case (`newBufferWithLength:options:` becomes
+//! [`Device::new_buffer`]). Where Metal reports a mistake through an assertion
+//! or an `NSError`, these methods return a [`Result`].
+//!
+//! The work is done by a backend. The only backend today is the CPU reference
+//! backend in [`crate::cpu`], which runs the shader's AIR directly. Commands
+//! run when the command buffer is committed.
+//!
+//! # Example
+//!
+//! Add two arrays with a compute kernel that Apple's compiler made:
+//!
+//! ```
+//! use openmetal::runtime::*;
+//!
+//! # fn main() -> Result<()> {
+//! let device = Device::system_default();
+//! let data = std::fs::read("tests/data/samples/07_compute.metallib").unwrap();
+//! let library = device.new_library_with_data(&data)?;
+//! let function = library.new_function("k_add").unwrap();
+//! let pipeline = device.new_compute_pipeline_state(&function)?;
+//!
+//! let a = device.new_buffer(16, StorageMode::Shared)?;
+//! let b = device.new_buffer(16, StorageMode::Shared)?;
+//! let out = device.new_buffer(16, StorageMode::Shared)?;
+//! a.write(&[1.0f32, 2.0, 3.0, 4.0])?;
+//! b.write(&[10.0f32, 20.0, 30.0, 40.0])?;
+//!
+//! let queue = device.new_command_queue();
+//! let command_buffer = queue.new_command_buffer();
+//! let mut encoder = command_buffer.new_compute_command_encoder()?;
+//! encoder.set_compute_pipeline_state(&pipeline);
+//! encoder.set_buffer(Some(&a), 0, 0)?;
+//! encoder.set_buffer(Some(&b), 0, 1)?;
+//! encoder.set_buffer(Some(&out), 0, 2)?;
+//! encoder.dispatch_threads(Size::d1(4), Size::d1(4))?;
+//! encoder.end_encoding();
+//! command_buffer.commit();
+//! command_buffer.wait_until_completed();
+//!
+//! assert_eq!(out.read::<f32>()?, vec![11.0, 22.0, 33.0, 44.0]);
+//! # Ok(())
+//! # }
+//! ```
+
+use crate::cpu::{self, BufferSpace, Dispatch};
+use crate::ir::{EntryPoint, Module, Stage};
+use crate::metallib::{FunctionType as RawType, Library as RawLibrary};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+/// Largest buffer index a shader can use (Metal allows 31 argument buffer slots).
+pub const MAX_BUFFER_BINDINGS: u32 = 31;
+/// Largest number of threads in one threadgroup on the CPU device.
+pub const MAX_THREADS_PER_THREADGROUP: u64 = 1024;
+/// `setBytes` data may not be larger than this (as in Metal).
+pub const MAX_SET_BYTES: usize = 4096;
+/// The simulated SIMD width reported by the CPU device.
+pub const THREAD_EXECUTION_WIDTH: u64 = 32;
+
+// ------------------------------------------------------------------ errors
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// A call was made with a bad argument (Metal would assert).
+    InvalidArgument(String),
+    /// A library could not be read.
+    Library(String),
+    /// A pipeline could not be created.
+    Pipeline(String),
+    /// The shader failed while running.
+    Execution(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidArgument(s) => write!(f, "invalid argument: {s}"),
+            Error::Library(s) => write!(f, "library error: {s}"),
+            Error::Pipeline(s) => write!(f, "pipeline error: {s}"),
+            Error::Execution(s) => write!(f, "execution error: {s}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn invalid<T>(s: impl Into<String>) -> Result<T> {
+    Err(Error::InvalidArgument(s.into()))
+}
+
+// -------------------------------------------------------------------- size
+
+/// `MTLSize`: a width, height and depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub width: u64,
+    pub height: u64,
+    pub depth: u64,
+}
+
+impl Size {
+    pub fn new(width: u64, height: u64, depth: u64) -> Size {
+        Size { width, height, depth }
+    }
+    /// A one-dimensional size.
+    pub fn d1(width: u64) -> Size {
+        Size { width, height: 1, depth: 1 }
+    }
+    pub fn volume(&self) -> u64 {
+        self.width.saturating_mul(self.height).saturating_mul(self.depth)
+    }
+    fn to_u32(self) -> Result<[u32; 3]> {
+        let c = |v: u64| u32::try_from(v).map_err(|_| Error::InvalidArgument("size is too large".into()));
+        Ok([c(self.width)?, c(self.height)?, c(self.depth)?])
+    }
+}
+
+// ------------------------------------------------------------------ device
+
+/// `MTLDevice`. The CPU reference device runs shaders on the processor.
+#[derive(Clone)]
+pub struct Device {
+    inner: Arc<DeviceInner>,
+}
+
+struct DeviceInner {
+    name: String,
+}
+
+impl Device {
+    /// `MTLCreateSystemDefaultDevice()`
+    pub fn system_default() -> Device {
+        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
+    }
+
+    /// `MTLCopyAllDevices()`
+    pub fn all() -> Vec<Device> {
+        vec![Device::system_default()]
+    }
+
+    /// `name`
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// `hasUnifiedMemory`: the CPU device shares memory with the host.
+    pub fn has_unified_memory(&self) -> bool {
+        true
+    }
+
+    /// `isLowPower`
+    pub fn is_low_power(&self) -> bool {
+        false
+    }
+
+    /// `maxThreadsPerThreadgroup`
+    pub fn max_threads_per_threadgroup(&self) -> Size {
+        Size::new(1024, 1024, 64)
+    }
+
+    /// `maxBufferLength`
+    pub fn max_buffer_length(&self) -> u64 {
+        1 << 32
+    }
+
+    /// `newBufferWithLength:options:`
+    pub fn new_buffer(&self, length: usize, mode: StorageMode) -> Result<Buffer> {
+        if length == 0 {
+            return invalid("a buffer needs a length greater than zero");
+        }
+        if length as u64 > self.max_buffer_length() {
+            return invalid("buffer is longer than maxBufferLength");
+        }
+        Ok(Buffer::make(vec![0u8; length], mode))
+    }
+
+    /// `newBufferWithBytes:length:options:`
+    pub fn new_buffer_with_bytes(&self, bytes: &[u8], mode: StorageMode) -> Result<Buffer> {
+        if bytes.is_empty() {
+            return invalid("a buffer needs a length greater than zero");
+        }
+        Ok(Buffer::make(bytes.to_vec(), mode))
+    }
+
+    /// `newLibraryWithData:error:` for a `.metallib` file.
+    pub fn new_library_with_data(&self, data: &[u8]) -> Result<Library> {
+        let raw = RawLibrary::parse(data).map_err(|e| Error::Library(e.to_string()))?;
+        let mut functions = Vec::new();
+        for f in &raw.functions {
+            let bitcode = raw.bitcode(f).map_err(|e| Error::Library(format!("{}: {e}", f.name)))?.to_vec();
+            let kind = match f.kind {
+                RawType::Vertex => FunctionType::Vertex,
+                RawType::Fragment => FunctionType::Fragment,
+                RawType::Kernel => FunctionType::Kernel,
+                RawType::Other(n) => return Err(Error::Library(format!("{}: unknown function type {n}", f.name))),
+            };
+            functions.push(FunctionInfo { name: f.name.clone(), kind, bitcode });
+        }
+        Ok(Library { inner: Arc::new(LibraryInner { functions }) })
+    }
+
+    /// `newCommandQueue`
+    pub fn new_command_queue(&self) -> CommandQueue {
+        CommandQueue { device: self.clone() }
+    }
+
+    /// `newComputePipelineStateWithFunction:error:`
+    pub fn new_compute_pipeline_state(&self, function: &Function) -> Result<ComputePipelineState> {
+        let info = function.info();
+        if info.kind != FunctionType::Kernel {
+            return Err(Error::Pipeline(format!("'{}' is not a kernel function", info.name)));
+        }
+        let module = Module::from_bitcode(&info.bitcode).map_err(|e| Error::Pipeline(format!("{}: {e}", info.name)))?;
+        let entry = module
+            .entry_points()
+            .into_iter()
+            .find(|e| e.stage == Stage::Kernel && e.name == info.name)
+            .ok_or_else(|| Error::Pipeline(format!("'{}' has no kernel entry point in its metadata", info.name)))?;
+        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone() }) })
+    }
+}
+
+impl fmt::Debug for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Device({})", self.inner.name)
+    }
+}
+
+// ------------------------------------------------------------------ buffer
+
+/// `MTLStorageMode`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageMode {
+    /// CPU and GPU both see the same memory.
+    Shared,
+    /// Separate copies that must be synchronised on discrete GPUs. Here it behaves like `Shared`.
+    Managed,
+    /// Only the GPU can touch it: the CPU cannot read or write it.
+    Private,
+}
+
+/// Number types that can be copied in and out of a buffer.
+pub trait Pod: Copy {
+    const SIZE: usize;
+    fn read_le(b: &[u8]) -> Self;
+    fn write_le(self, out: &mut [u8]);
+}
+
+macro_rules! pod {
+    ($($t:ty),*) => {$(
+        impl Pod for $t {
+            const SIZE: usize = std::mem::size_of::<$t>();
+            fn read_le(b: &[u8]) -> Self { <$t>::from_le_bytes(b[..Self::SIZE].try_into().unwrap()) }
+            fn write_le(self, out: &mut [u8]) { out[..Self::SIZE].copy_from_slice(&self.to_le_bytes()) }
+        }
+    )*};
+}
+pod!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
+
+/// `MTLBuffer`
+#[derive(Clone)]
+pub struct Buffer {
+    inner: Arc<BufferInner>,
+}
+
+struct BufferInner {
+    data: Mutex<Vec<u8>>,
+    length: usize,
+    mode: StorageMode,
+    label: Mutex<Option<String>>,
+}
+
+impl Buffer {
+    fn make(data: Vec<u8>, mode: StorageMode) -> Buffer {
+        let length = data.len();
+        Buffer { inner: Arc::new(BufferInner { data: Mutex::new(data), length, mode, label: Mutex::new(None) }) }
+    }
+
+    /// `length`
+    pub fn length(&self) -> usize {
+        self.inner.length
+    }
+
+    /// `storageMode`
+    pub fn storage_mode(&self) -> StorageMode {
+        self.inner.mode
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.inner.label.lock().unwrap().clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&self, label: &str) {
+        *self.inner.label.lock().unwrap() = Some(label.to_string());
+    }
+
+    fn check_cpu(&self) -> Result<()> {
+        if self.inner.mode == StorageMode::Private {
+            return invalid("the CPU cannot access a buffer with private storage");
+        }
+        Ok(())
+    }
+
+    /// Read bytes (like reading through `contents`).
+    pub fn read_bytes(&self, offset: usize, len: usize) -> Result<Vec<u8>> {
+        self.check_cpu()?;
+        let d = self.inner.data.lock().unwrap();
+        match offset.checked_add(len) {
+            Some(end) if end <= d.len() => Ok(d[offset..end].to_vec()),
+            _ => invalid("read is outside the buffer"),
+        }
+    }
+
+    /// Write bytes (like writing through `contents`).
+    pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> Result<()> {
+        self.check_cpu()?;
+        let mut d = self.inner.data.lock().unwrap();
+        match offset.checked_add(bytes.len()) {
+            Some(end) if end <= d.len() => {
+                d[offset..end].copy_from_slice(bytes);
+                Ok(())
+            }
+            _ => invalid("write is outside the buffer"),
+        }
+    }
+
+    /// Read the whole buffer as numbers of type `T`.
+    pub fn read<T: Pod>(&self) -> Result<Vec<T>> {
+        let bytes = self.read_bytes(0, self.length() / T::SIZE * T::SIZE)?;
+        Ok(bytes.chunks_exact(T::SIZE).map(T::read_le).collect())
+    }
+
+    /// Write numbers of type `T` from the start of the buffer.
+    pub fn write<T: Pod>(&self, values: &[T]) -> Result<()> {
+        let mut bytes = vec![0u8; values.len() * T::SIZE];
+        for (i, v) in values.iter().enumerate() {
+            v.write_le(&mut bytes[i * T::SIZE..]);
+        }
+        self.write_bytes(0, &bytes)
+    }
+}
+
+// ----------------------------------------------------------------- library
+
+/// `MTLFunctionType`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionType {
+    Vertex,
+    Fragment,
+    Kernel,
+}
+
+struct FunctionInfo {
+    name: String,
+    kind: FunctionType,
+    bitcode: Vec<u8>,
+}
+
+struct LibraryInner {
+    functions: Vec<FunctionInfo>,
+}
+
+/// `MTLLibrary`
+#[derive(Clone)]
+pub struct Library {
+    inner: Arc<LibraryInner>,
+}
+
+impl Library {
+    /// `functionNames`
+    pub fn function_names(&self) -> Vec<String> {
+        self.inner.functions.iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// `newFunctionWithName:`
+    pub fn new_function(&self, name: &str) -> Option<Function> {
+        let index = self.inner.functions.iter().position(|f| f.name == name)?;
+        Some(Function { lib: self.inner.clone(), index })
+    }
+}
+
+/// `MTLFunction`
+#[derive(Clone)]
+pub struct Function {
+    lib: Arc<LibraryInner>,
+    index: usize,
+}
+
+impl Function {
+    fn info(&self) -> &FunctionInfo {
+        &self.lib.functions[self.index]
+    }
+
+    /// `name`
+    pub fn name(&self) -> &str {
+        &self.info().name
+    }
+
+    /// `functionType`
+    pub fn function_type(&self) -> FunctionType {
+        self.info().kind
+    }
+}
+
+// ---------------------------------------------------------------- pipeline
+
+struct PipelineInner {
+    module: Module,
+    entry: EntryPoint,
+    name: String,
+}
+
+/// `MTLComputePipelineState`
+#[derive(Clone)]
+pub struct ComputePipelineState {
+    inner: Arc<PipelineInner>,
+}
+
+impl ComputePipelineState {
+    /// `maxTotalThreadsPerThreadgroup`
+    pub fn max_total_threads_per_threadgroup(&self) -> u64 {
+        MAX_THREADS_PER_THREADGROUP
+    }
+
+    /// `threadExecutionWidth` (simulated on the CPU)
+    pub fn thread_execution_width(&self) -> u64 {
+        THREAD_EXECUTION_WIDTH
+    }
+
+    /// `staticThreadgroupMemoryLength`: threadgroup memory is not supported yet.
+    pub fn static_threadgroup_memory_length(&self) -> u64 {
+        0
+    }
+
+    /// The name of the kernel function.
+    pub fn function_name(&self) -> &str {
+        &self.inner.name
+    }
+}
+
+// ----------------------------------------------------------- command queue
+
+/// `MTLCommandQueue`
+#[derive(Clone)]
+pub struct CommandQueue {
+    device: Device,
+}
+
+impl CommandQueue {
+    /// `device`
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// `commandBuffer`
+    pub fn new_command_buffer(&self) -> CommandBuffer {
+        CommandBuffer {
+            inner: Arc::new(Mutex::new(CbInner {
+                status: CommandBufferStatus::NotEnqueued,
+                error: None,
+                commands: Vec::new(),
+                handlers: Vec::new(),
+                encoder_open: false,
+                label: None,
+            })),
+        }
+    }
+}
+
+/// `MTLCommandBufferStatus`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBufferStatus {
+    NotEnqueued,
+    Enqueued,
+    Committed,
+    Scheduled,
+    Completed,
+    Error,
+}
+
+type Handler = Box<dyn FnOnce(&CommandBuffer) + Send>;
+
+struct CbInner {
+    status: CommandBufferStatus,
+    error: Option<Error>,
+    commands: Vec<ComputeCall>,
+    handlers: Vec<Handler>,
+    encoder_open: bool,
+    label: Option<String>,
+}
+
+/// `MTLCommandBuffer`
+#[derive(Clone)]
+pub struct CommandBuffer {
+    inner: Arc<Mutex<CbInner>>,
+}
+
+impl CommandBuffer {
+    /// `status`
+    pub fn status(&self) -> CommandBufferStatus {
+        self.inner.lock().unwrap().status
+    }
+
+    /// `error`
+    pub fn error(&self) -> Option<Error> {
+        self.inner.lock().unwrap().error.clone()
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.inner.lock().unwrap().label.clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&self, label: &str) {
+        self.inner.lock().unwrap().label = Some(label.to_string());
+    }
+
+    /// `enqueue`
+    pub fn enqueue(&self) {
+        let mut c = self.inner.lock().unwrap();
+        if c.status == CommandBufferStatus::NotEnqueued {
+            c.status = CommandBufferStatus::Enqueued;
+        }
+    }
+
+    /// `addCompletedHandler:` (called after the commands have run)
+    pub fn add_completed_handler(&self, handler: impl FnOnce(&CommandBuffer) + Send + 'static) {
+        self.inner.lock().unwrap().handlers.push(Box::new(handler));
+    }
+
+    /// `computeCommandEncoder`
+    pub fn new_compute_command_encoder(&self) -> Result<ComputeCommandEncoder> {
+        let mut c = self.inner.lock().unwrap();
+        if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
+            return invalid("the command buffer was already committed");
+        }
+        if c.encoder_open {
+            return invalid("another encoder is still open: call end_encoding first");
+        }
+        c.encoder_open = true;
+        drop(c);
+        Ok(ComputeCommandEncoder {
+            cb: self.clone(),
+            pipeline: None,
+            bindings: HashMap::new(),
+            calls: Vec::new(),
+            ended: false,
+        })
+    }
+
+    /// `commit`: runs the recorded commands. Problems are reported through
+    /// [`status`](Self::status) and [`error`](Self::error), as in Metal.
+    pub fn commit(&self) {
+        let calls = {
+            let mut c = self.inner.lock().unwrap();
+            if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
+                c.status = CommandBufferStatus::Error;
+                c.error = Some(Error::InvalidArgument("the command buffer was committed twice".into()));
+                return;
+            }
+            if c.encoder_open {
+                c.status = CommandBufferStatus::Error;
+                c.error = Some(Error::InvalidArgument("an encoder was not ended before commit".into()));
+                return;
+            }
+            c.status = CommandBufferStatus::Committed;
+            std::mem::take(&mut c.commands)
+        };
+        let mut failure = None;
+        for call in &calls {
+            if let Err(e) = call.run() {
+                failure = Some(e);
+                break;
+            }
+        }
+        let handlers = {
+            let mut c = self.inner.lock().unwrap();
+            match failure {
+                Some(e) => {
+                    c.status = CommandBufferStatus::Error;
+                    c.error = Some(e);
+                }
+                None => c.status = CommandBufferStatus::Completed,
+            }
+            std::mem::take(&mut c.handlers)
+        };
+        for h in handlers {
+            h(self);
+        }
+    }
+
+    /// `waitUntilCompleted`. The CPU backend runs commands inside `commit`,
+    /// so there is nothing left to wait for.
+    pub fn wait_until_completed(&self) {}
+}
+
+// ----------------------------------------------------------------- encoder
+
+#[derive(Clone)]
+enum Binding {
+    Buffer { buffer: Buffer, offset: usize },
+    Bytes(Vec<u8>),
+}
+
+struct ComputeCall {
+    pipeline: ComputePipelineState,
+    bindings: HashMap<u32, Binding>,
+    dispatch: Dispatch,
+}
+
+impl ComputeCall {
+    fn run(&self) -> Result<()> {
+        // Take a working copy of every buffer. A buffer bound at several
+        // indices is copied once, so the slots see the same data.
+        let mut space = BufferSpace::default();
+        let mut owners: Vec<Option<Buffer>> = Vec::new();
+        let mut by_ptr: HashMap<*const BufferInner, usize> = HashMap::new();
+        let mut offsets: HashMap<u32, i64> = HashMap::new();
+        for (slot, b) in &self.bindings {
+            match b {
+                Binding::Buffer { buffer, offset } => {
+                    let key = Arc::as_ptr(&buffer.inner);
+                    let idx = match by_ptr.get(&key) {
+                        Some(i) => *i,
+                        None => {
+                            space.data.push(buffer.inner.data.lock().unwrap().clone());
+                            owners.push(Some(buffer.clone()));
+                            by_ptr.insert(key, space.data.len() - 1);
+                            space.data.len() - 1
+                        }
+                    };
+                    space.slots.insert(*slot, idx);
+                    offsets.insert(*slot, *offset as i64);
+                }
+                Binding::Bytes(bytes) => {
+                    space.data.push(bytes.clone());
+                    owners.push(None);
+                    space.slots.insert(*slot, space.data.len() - 1);
+                }
+            }
+        }
+        let inner = &self.pipeline.inner;
+        cpu::dispatch_compute(&inner.module, &inner.entry, &mut space, &offsets, &self.dispatch)
+            .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
+        for (i, owner) in owners.iter().enumerate() {
+            if let Some(buffer) = owner {
+                *buffer.inner.data.lock().unwrap() = std::mem::take(&mut space.data[i]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `MTLComputeCommandEncoder`
+pub struct ComputeCommandEncoder {
+    cb: CommandBuffer,
+    pipeline: Option<ComputePipelineState>,
+    bindings: HashMap<u32, Binding>,
+    calls: Vec<ComputeCall>,
+    ended: bool,
+}
+
+impl ComputeCommandEncoder {
+    /// `setComputePipelineState:`
+    pub fn set_compute_pipeline_state(&mut self, pipeline: &ComputePipelineState) {
+        self.pipeline = Some(pipeline.clone());
+    }
+
+    /// `setBuffer:offset:atIndex:` (pass `None` to clear a slot)
+    pub fn set_buffer(&mut self, buffer: Option<&Buffer>, offset: usize, index: u32) -> Result<()> {
+        if index >= MAX_BUFFER_BINDINGS {
+            return invalid(format!("buffer index {index} is not below {MAX_BUFFER_BINDINGS}"));
+        }
+        match buffer {
+            None => {
+                self.bindings.remove(&index);
+            }
+            Some(b) => {
+                if offset > b.length() {
+                    return invalid("buffer offset is past the end of the buffer");
+                }
+                self.bindings.insert(index, Binding::Buffer { buffer: b.clone(), offset });
+            }
+        }
+        Ok(())
+    }
+
+    /// `setBytes:length:atIndex:`
+    pub fn set_bytes(&mut self, bytes: &[u8], index: u32) -> Result<()> {
+        if index >= MAX_BUFFER_BINDINGS {
+            return invalid(format!("buffer index {index} is not below {MAX_BUFFER_BINDINGS}"));
+        }
+        if bytes.is_empty() || bytes.len() > MAX_SET_BYTES {
+            return invalid(format!("set_bytes takes between 1 and {MAX_SET_BYTES} bytes"));
+        }
+        self.bindings.insert(index, Binding::Bytes(bytes.to_vec()));
+        Ok(())
+    }
+
+    fn check_threads(&self, tpt: Size) -> Result<ComputePipelineState> {
+        let p = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no compute pipeline state is set".into()))?;
+        if tpt.width == 0 || tpt.height == 0 || tpt.depth == 0 {
+            return invalid("threads per threadgroup must not be zero");
+        }
+        if tpt.volume() > p.max_total_threads_per_threadgroup() {
+            return invalid(format!(
+                "{} threads per threadgroup is more than maxTotalThreadsPerThreadgroup ({})",
+                tpt.volume(),
+                p.max_total_threads_per_threadgroup()
+            ));
+        }
+        Ok(p)
+    }
+
+    /// `dispatchThreadgroups:threadsPerThreadgroup:`
+    pub fn dispatch_threadgroups(&mut self, threadgroups_per_grid: Size, threads_per_threadgroup: Size) -> Result<()> {
+        let p = self.check_threads(threads_per_threadgroup)?;
+        let d = Dispatch {
+            threadgroups: threadgroups_per_grid.to_u32()?,
+            threads_per_threadgroup: threads_per_threadgroup.to_u32()?,
+            grid_threads: None,
+        };
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), dispatch: d });
+        Ok(())
+    }
+
+    /// `dispatchThreads:threadsPerThreadgroup:` (the last threadgroups may be smaller)
+    pub fn dispatch_threads(&mut self, threads_per_grid: Size, threads_per_threadgroup: Size) -> Result<()> {
+        let p = self.check_threads(threads_per_threadgroup)?;
+        let grid = threads_per_grid.to_u32()?;
+        let tpt = threads_per_threadgroup.to_u32()?;
+        let groups = [grid[0].div_ceil(tpt[0]), grid[1].div_ceil(tpt[1]), grid[2].div_ceil(tpt[2])];
+        let d = Dispatch { threadgroups: groups, threads_per_threadgroup: tpt, grid_threads: Some(grid) };
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), dispatch: d });
+        Ok(())
+    }
+
+    /// `endEncoding`
+    pub fn end_encoding(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        let mut c = self.cb.inner.lock().unwrap();
+        c.commands.append(&mut self.calls);
+        c.encoder_open = false;
+    }
+}

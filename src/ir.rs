@@ -943,6 +943,18 @@ impl IoItem {
         }
         None
     }
+    /// The number that directly follows `key`, e.g. the slot after "air.location_index".
+    pub fn int_after(&self, key: &str) -> Option<i64> {
+        let mut it = self.atoms.iter();
+        while let Some(a) = it.next() {
+            if matches!(a, Atom::Str(s) if s == key) {
+                if let Some(Atom::Int(v)) = it.next() {
+                    return Some(*v);
+                }
+            }
+        }
+        None
+    }
     /// The first plain number (the argument index for inputs).
     pub fn first_int(&self) -> Option<i64> {
         self.atoms.iter().find_map(|a| if let Atom::Int(i) = a { Some(*i) } else { None })

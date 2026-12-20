@@ -1,0 +1,302 @@
+# Metal API coverage
+
+This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-api-index.txt`
+(the names in Apple's public Metal headers) and `docs/data/implemented.tsv` (what OpenMetal provides).
+Do not edit it by hand.
+
+Metal has **228** protocols and classes with **1835** methods and properties.
+OpenMetal implements **37** of them (2.0%).
+So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
+queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
+
+Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
+
+## What is implemented
+
+| Metal protocol | Metal member | OpenMetal | Status | Note |
+| --- | --- | --- | --- | --- |
+| `MTLDevice` | `name` | `Device::name` | implemented |  |
+| `MTLDevice` | `hasUnifiedMemory` | `Device::has_unified_memory` | implemented |  |
+| `MTLDevice` | `lowPower` | `Device::is_low_power` | implemented |  |
+| `MTLDevice` | `maxThreadsPerThreadgroup` | `Device::max_threads_per_threadgroup` | implemented |  |
+| `MTLDevice` | `maxBufferLength` | `Device::max_buffer_length` | implemented |  |
+| `MTLDevice` | `newBufferWithLength:options:` | `Device::new_buffer` | partial | options are only the storage mode |
+| `MTLDevice` | `newBufferWithBytes:length:options:` | `Device::new_buffer_with_bytes` | partial | options are only the storage mode |
+| `MTLDevice` | `newLibraryWithData:error:` | `Device::new_library_with_data` | implemented | takes the bytes of a .metallib |
+| `MTLDevice` | `newCommandQueue` | `Device::new_command_queue` | implemented |  |
+| `MTLDevice` | `newComputePipelineStateWithFunction:error:` | `Device::new_compute_pipeline_state` | implemented |  |
+| `MTLResource` | `label` | `Buffer::label, Buffer::set_label` | implemented |  |
+| `MTLResource` | `storageMode` | `Buffer::storage_mode` | implemented |  |
+| `MTLBuffer` | `length` | `Buffer::length` | implemented |  |
+| `MTLBuffer` | `contents` | `Buffer::read_bytes, write_bytes, read, write` | partial | safe copies instead of a raw pointer |
+| `MTLLibrary` | `functionNames` | `Library::function_names` | implemented |  |
+| `MTLLibrary` | `newFunctionWithName:` | `Library::new_function` | implemented |  |
+| `MTLFunction` | `name` | `Function::name` | implemented |  |
+| `MTLFunction` | `functionType` | `Function::function_type` | implemented |  |
+| `MTLComputePipelineState` | `maxTotalThreadsPerThreadgroup` | `ComputePipelineState::max_total_threads_per_threadgroup` | implemented |  |
+| `MTLComputePipelineState` | `threadExecutionWidth` | `ComputePipelineState::thread_execution_width` | partial | simulated value (32) |
+| `MTLComputePipelineState` | `staticThreadgroupMemoryLength` | `ComputePipelineState::static_threadgroup_memory_length` | partial | always 0: threadgroup memory is not supported yet |
+| `MTLCommandQueue` | `commandBuffer` | `CommandQueue::new_command_buffer` | implemented |  |
+| `MTLCommandQueue` | `device` | `CommandQueue::device` | implemented |  |
+| `MTLCommandBuffer` | `status` | `CommandBuffer::status` | implemented |  |
+| `MTLCommandBuffer` | `error` | `CommandBuffer::error` | implemented |  |
+| `MTLCommandBuffer` | `label` | `CommandBuffer::label, set_label` | implemented |  |
+| `MTLCommandBuffer` | `enqueue` | `CommandBuffer::enqueue` | implemented |  |
+| `MTLCommandBuffer` | `commit` | `CommandBuffer::commit` | implemented | runs the commands synchronously |
+| `MTLCommandBuffer` | `waitUntilCompleted` | `CommandBuffer::wait_until_completed` | implemented |  |
+| `MTLCommandBuffer` | `addCompletedHandler:` | `CommandBuffer::add_completed_handler` | implemented |  |
+| `MTLCommandBuffer` | `computeCommandEncoder` | `CommandBuffer::new_compute_command_encoder` | implemented |  |
+| `MTLCommandEncoder` | `endEncoding` | `ComputeCommandEncoder::end_encoding` | implemented |  |
+| `MTLComputeCommandEncoder` | `setComputePipelineState:` | `ComputeCommandEncoder::set_compute_pipeline_state` | implemented |  |
+| `MTLComputeCommandEncoder` | `setBuffer:offset:atIndex:` | `ComputeCommandEncoder::set_buffer` | implemented |  |
+| `MTLComputeCommandEncoder` | `setBytes:length:atIndex:` | `ComputeCommandEncoder::set_bytes` | implemented |  |
+| `MTLComputeCommandEncoder` | `dispatchThreadgroups:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threadgroups` | implemented |  |
+| `MTLComputeCommandEncoder` | `dispatchThreads:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threads` | implemented |  |
+
+## Coverage by area
+
+| Area | Protocols and classes | Members | Implemented |
+| --- | ---: | ---: | ---: |
+| Metal 4 (MTL4*) | 57 | 412 | 0 |
+| Render pipelines and render encoding | 22 | 354 | 0 |
+| Device and other | 18 | 212 | 10 |
+| Command queues, buffers and encoders | 23 | 204 | 11 |
+| Textures, samplers and pixel formats | 30 | 166 | 0 |
+| Ray tracing and acceleration structures | 19 | 147 | 0 |
+| Buffers, heaps and resources | 28 | 140 | 4 |
+| Compute pipelines and compute encoding | 9 | 99 | 8 |
+| Libraries, functions and shader linking | 19 | 97 | 4 |
+| Counters, indirect commands and I/O | 3 | 4 | 0 |
+
+## Every protocol and class
+
+| Name | Kind | Members | Implemented | Header |
+| --- | --- | ---: | ---: | --- |
+| `MTL4AccelerationStructureDescriptor` | interface | 0 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureGeometryDescriptor` | interface | 7 | 0 | MTL4AccelerationStructure.h |
+| `MTL4PrimitiveAccelerationStructureDescriptor` | interface | 6 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureTriangleGeometryDescriptor` | interface | 8 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureBoundingBoxGeometryDescriptor` | interface | 3 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureMotionTriangleGeometryDescriptor` | interface | 8 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor` | interface | 3 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureCurveGeometryDescriptor` | interface | 14 | 0 | MTL4AccelerationStructure.h |
+| `MTL4AccelerationStructureMotionCurveGeometryDescriptor` | interface | 14 | 0 | MTL4AccelerationStructure.h |
+| `MTL4InstanceAccelerationStructureDescriptor` | interface | 9 | 0 | MTL4AccelerationStructure.h |
+| `MTL4IndirectInstanceAccelerationStructureDescriptor` | interface | 11 | 0 | MTL4AccelerationStructure.h |
+| `MTL4Archive` | protocol | 6 | 0 | MTL4Archive.h |
+| `MTL4ArgumentTableDescriptor` | interface | 6 | 0 | MTL4ArgumentTable.h |
+| `MTL4ArgumentTable` | protocol | 7 | 0 | MTL4ArgumentTable.h |
+| `MTL4BinaryFunction` | protocol | 2 | 0 | MTL4BinaryFunction.h |
+| `MTL4BinaryFunctionDescriptor` | interface | 3 | 0 | MTL4BinaryFunctionDescriptor.h |
+| `MTL4CommandAllocatorDescriptor` | interface | 1 | 0 | MTL4CommandAllocator.h |
+| `MTL4CommandAllocator` | protocol | 4 | 0 | MTL4CommandAllocator.h |
+| `MTL4CommandBufferOptions` | interface | 1 | 0 | MTL4CommandBuffer.h |
+| `MTL4CommandBuffer` | protocol | 15 | 0 | MTL4CommandBuffer.h |
+| `MTL4CommandEncoder` | protocol | 11 | 0 | MTL4CommandEncoder.h |
+| `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
+| `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
+| `MTL4CommandQueue` | protocol | 16 | 0 | MTL4CommandQueue.h |
+| `MTL4CommitFeedback` | protocol | 3 | 0 | MTL4CommitFeedback.h |
+| `MTL4CompilerDescriptor` | interface | 2 | 0 | MTL4Compiler.h |
+| `MTL4CompilerTaskOptions` | interface | 1 | 0 | MTL4Compiler.h |
+| `MTL4Compiler` | protocol | 23 | 0 | MTL4Compiler.h |
+| `MTL4CompilerTask` | protocol | 3 | 0 | MTL4CompilerTask.h |
+| `MTL4ComputeCommandEncoder` | protocol | 36 | 0 | MTL4ComputeCommandEncoder.h |
+| `MTL4ComputePipelineDescriptor` | interface | 8 | 0 | MTL4ComputePipeline.h |
+| `MTL4CounterHeapDescriptor` | interface | 2 | 0 | MTL4Counters.h |
+| `MTL4CounterHeap` | protocol | 5 | 0 | MTL4Counters.h |
+| `MTL4FunctionDescriptor` | interface | 0 | 0 | MTL4FunctionDescriptor.h |
+| `MTL4LibraryDescriptor` | interface | 3 | 0 | MTL4LibraryDescriptor.h |
+| `MTL4LibraryFunctionDescriptor` | interface | 2 | 0 | MTL4LibraryFunctionDescriptor.h |
+| `MTL4StaticLinkingDescriptor` | interface | 3 | 0 | MTL4LinkingDescriptor.h |
+| `MTL4PipelineStageDynamicLinkingDescriptor` | interface | 3 | 0 | MTL4LinkingDescriptor.h |
+| `MTL4RenderPipelineDynamicLinkingDescriptor` | interface | 5 | 0 | MTL4LinkingDescriptor.h |
+| `MTL4MachineLearningCommandEncoder` | protocol | 3 | 0 | MTL4MachineLearningCommandEncoder.h |
+| `MTL4MachineLearningPipelineDescriptor` | interface | 6 | 0 | MTL4MachineLearningPipeline.h |
+| `MTL4MachineLearningPipelineReflection` | interface | 1 | 0 | MTL4MachineLearningPipeline.h |
+| `MTL4MachineLearningPipelineState` | protocol | 4 | 0 | MTL4MachineLearningPipeline.h |
+| `MTL4MeshRenderPipelineDescriptor` | interface | 26 | 0 | MTL4MeshRenderPipeline.h |
+| `MTL4PipelineDataSetSerializerDescriptor` | interface | 1 | 0 | MTL4PipelineDataSetSerializer.h |
+| `MTL4PipelineDataSetSerializer` | protocol | 2 | 0 | MTL4PipelineDataSetSerializer.h |
+| `MTL4PipelineOptions` | interface | 2 | 0 | MTL4PipelineState.h |
+| `MTL4PipelineDescriptor` | interface | 2 | 0 | MTL4PipelineState.h |
+| `MTL4RenderCommandEncoder` | protocol | 41 | 0 | MTL4RenderCommandEncoder.h |
+| `MTL4RenderPassDescriptor` | interface | 17 | 0 | MTL4RenderPass.h |
+| `MTL4RenderPipelineColorAttachmentDescriptor` | interface | 10 | 0 | MTL4RenderPipeline.h |
+| `MTL4RenderPipelineColorAttachmentDescriptorArray` | interface | 3 | 0 | MTL4RenderPipeline.h |
+| `MTL4RenderPipelineBinaryFunctionsDescriptor` | interface | 6 | 0 | MTL4RenderPipeline.h |
+| `MTL4RenderPipelineDescriptor` | interface | 17 | 0 | MTL4RenderPipeline.h |
+| `MTL4SpecializedFunctionDescriptor` | interface | 3 | 0 | MTL4SpecializedFunctionDescriptor.h |
+| `MTL4StitchedFunctionDescriptor` | interface | 2 | 0 | MTL4StitchedFunctionDescriptor.h |
+| `MTL4TileRenderPipelineDescriptor` | interface | 9 | 0 | MTL4TileRenderPipeline.h |
+| `MTLAccelerationStructureDescriptor` | interface | 1 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureGeometryDescriptor` | interface | 8 | 0 | MTLAccelerationStructure.h |
+| `MTLPrimitiveAccelerationStructureDescriptor` | interface | 7 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureTriangleGeometryDescriptor` | interface | 12 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureBoundingBoxGeometryDescriptor` | interface | 5 | 0 | MTLAccelerationStructure.h |
+| `MTLMotionKeyframeData` | interface | 3 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureMotionTriangleGeometryDescriptor` | interface | 11 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor` | interface | 4 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureCurveGeometryDescriptor` | interface | 18 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureMotionCurveGeometryDescriptor` | interface | 16 | 0 | MTLAccelerationStructure.h |
+| `MTLInstanceAccelerationStructureDescriptor` | interface | 13 | 0 | MTLAccelerationStructure.h |
+| `MTLIndirectInstanceAccelerationStructureDescriptor` | interface | 16 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructure` | protocol | 2 | 0 | MTLAccelerationStructure.h |
+| `MTLAccelerationStructureCommandEncoder` | protocol | 14 | 0 | MTLAccelerationStructureCommandEncoder.h |
+| `MTLAccelerationStructurePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLAccelerationStructureCommandEncoder.h |
+| `MTLAccelerationStructurePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLAccelerationStructureCommandEncoder.h |
+| `MTLAccelerationStructurePassDescriptor` | interface | 2 | 0 | MTLAccelerationStructureCommandEncoder.h |
+| `MTLAllocation` | protocol | 1 | 0 | MTLAllocation.h |
+| `MTLType` | interface | 1 | 0 | MTLArgument.h |
+| `MTLStructMember` | interface | 9 | 0 | MTLArgument.h |
+| `MTLStructType` | interface | 2 | 0 | MTLArgument.h |
+| `MTLArrayType` | interface | 9 | 0 | MTLArgument.h |
+| `MTLPointerType` | interface | 7 | 0 | MTLArgument.h |
+| `MTLTextureReferenceType` | interface | 4 | 0 | MTLArgument.h |
+| `MTLTensorReferenceType` | interface | 4 | 0 | MTLArgument.h |
+| `MTLArgument` | interface | 16 | 0 | MTLArgument.h |
+| `MTLBinding` | protocol | 6 | 0 | MTLArgument.h |
+| `MTLBufferBinding` | protocol | 5 | 0 | MTLArgument.h |
+| `MTLThreadgroupBinding` | protocol | 2 | 0 | MTLArgument.h |
+| `MTLTextureBinding` | protocol | 4 | 0 | MTLArgument.h |
+| `MTLObjectPayloadBinding` | protocol | 2 | 0 | MTLArgument.h |
+| `MTLTensorBinding` | protocol | 3 | 0 | MTLArgument.h |
+| `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
+| `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
+| `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 0 | MTLBlitCommandEncoder.h |
+| `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
+| `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
+| `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
+| `MTLBuffer` | protocol | 11 | 2 | MTLBuffer.h |
+| `MTLCaptureDescriptor` | interface | 3 | 0 | MTLCaptureManager.h |
+| `MTLCaptureManager` | interface | 13 | 0 | MTLCaptureManager.h |
+| `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
+| `MTLCommandBufferDescriptor` | interface | 3 | 0 | MTLCommandBuffer.h |
+| `MTLCommandBufferEncoderInfo` | protocol | 3 | 0 | MTLCommandBuffer.h |
+| `MTLCommandBuffer` | protocol | 38 | 8 | MTLCommandBuffer.h |
+| `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
+| `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
+| `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 5 | MTLComputeCommandEncoder.h |
+| `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
+| `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
+| `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
+| `MTLComputePipelineReflection` | interface | 2 | 0 | MTLComputePipeline.h |
+| `MTLComputePipelineDescriptor` | interface | 16 | 0 | MTLComputePipeline.h |
+| `MTLComputePipelineState` | protocol | 18 | 3 | MTLComputePipeline.h |
+| `MTLCounter` | protocol | 1 | 0 | MTLCounters.h |
+| `MTLCounterSet` | protocol | 2 | 0 | MTLCounters.h |
+| `MTLCounterSampleBufferDescriptor` | interface | 4 | 0 | MTLCounters.h |
+| `MTLCounterSampleBuffer` | protocol | 4 | 0 | MTLCounters.h |
+| `MTLStencilDescriptor` | interface | 6 | 0 | MTLDepthStencil.h |
+| `MTLDepthStencilDescriptor` | interface | 5 | 0 | MTLDepthStencil.h |
+| `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
+| `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
+| `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 10 | MTLDevice.h |
+| `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
+| `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
+| `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
+| `MTLEvent` | protocol | 2 | 0 | MTLEvent.h |
+| `MTLSharedEventListener` | interface | 4 | 0 | MTLEvent.h |
+| `MTLSharedEvent` | protocol | 4 | 0 | MTLEvent.h |
+| `MTLSharedEventHandle` | interface | 1 | 0 | MTLEvent.h |
+| `MTLFence` | protocol | 2 | 0 | MTLFence.h |
+| `MTLFunctionConstantValues` | interface | 4 | 0 | MTLFunctionConstantValues.h |
+| `MTLFunctionDescriptor` | interface | 6 | 0 | MTLFunctionDescriptor.h |
+| `MTLIntersectionFunctionDescriptor` | interface | 0 | 0 | MTLFunctionDescriptor.h |
+| `MTLFunctionHandle` | protocol | 4 | 0 | MTLFunctionHandle.h |
+| `MTLLogContainer` | protocol | 0 | 0 | MTLFunctionLog.h |
+| `MTLFunctionLogDebugLocation` | protocol | 4 | 0 | MTLFunctionLog.h |
+| `MTLFunctionLog` | protocol | 4 | 0 | MTLFunctionLog.h |
+| `MTLFunctionStitchingAttribute` | protocol | 0 | 0 | MTLFunctionStitching.h |
+| `MTLFunctionStitchingAttributeAlwaysInline` | interface | 0 | 0 | MTLFunctionStitching.h |
+| `MTLFunctionStitchingNode` | protocol | 0 | 0 | MTLFunctionStitching.h |
+| `MTLFunctionStitchingInputNode` | interface | 2 | 0 | MTLFunctionStitching.h |
+| `MTLFunctionStitchingFunctionNode` | interface | 4 | 0 | MTLFunctionStitching.h |
+| `MTLFunctionStitchingGraph` | interface | 5 | 0 | MTLFunctionStitching.h |
+| `MTLStitchedLibraryDescriptor` | interface | 4 | 0 | MTLFunctionStitching.h |
+| `MTLHeapDescriptor` | interface | 8 | 0 | MTLHeap.h |
+| `MTLHeap` | protocol | 20 | 0 | MTLHeap.h |
+| `MTLIOCommandBuffer` | protocol | 17 | 0 | MTLIOCommandBuffer.h |
+| `MTLIOCommandQueue` | protocol | 4 | 0 | MTLIOCommandQueue.h |
+| `MTLIOScratchBuffer` | protocol | 1 | 0 | MTLIOCommandQueue.h |
+| `MTLIOScratchBufferAllocator` | protocol | 1 | 0 | MTLIOCommandQueue.h |
+| `MTLIOCommandQueueDescriptor` | interface | 5 | 0 | MTLIOCommandQueue.h |
+| `MTLIOFileHandle` | protocol | 1 | 0 | MTLIOCommandQueue.h |
+| `MTLIndirectCommandBufferDescriptor` | interface | 19 | 0 | MTLIndirectCommandBuffer.h |
+| `MTLIndirectCommandBuffer` | protocol | 5 | 0 | MTLIndirectCommandBuffer.h |
+| `MTLIndirectRenderCommand` | protocol | 22 | 0 | MTLIndirectCommandEncoder.h |
+| `MTLIndirectComputeCommand` | protocol | 11 | 0 | MTLIndirectCommandEncoder.h |
+| `MTLIntersectionFunctionTableDescriptor` | interface | 2 | 0 | MTLIntersectionFunctionTable.h |
+| `MTLIntersectionFunctionTable` | protocol | 11 | 0 | MTLIntersectionFunctionTable.h |
+| `MTLVertexAttribute` | interface | 6 | 0 | MTLLibrary.h |
+| `MTLAttribute` | interface | 6 | 0 | MTLLibrary.h |
+| `MTLFunctionConstant` | interface | 4 | 0 | MTLLibrary.h |
+| `MTLFunction` | protocol | 12 | 2 | MTLLibrary.h |
+| `MTLCompileOptions` | interface | 15 | 0 | MTLLibrary.h |
+| `MTLFunctionReflection` | interface | 2 | 0 | MTLLibrary.h |
+| `MTLLibrary` | protocol | 13 | 2 | MTLLibrary.h |
+| `MTLLinkedFunctions` | interface | 5 | 0 | MTLLinkedFunctions.h |
+| `MTLLogState` | protocol | 1 | 0 | MTLLogState.h |
+| `MTLLogStateDescriptor` | interface | 2 | 0 | MTLLogState.h |
+| `MTLParallelRenderCommandEncoder` | protocol | 7 | 0 | MTLParallelRenderCommandEncoder.h |
+| `MTLPipelineBufferDescriptor` | interface | 1 | 0 | MTLPipeline.h |
+| `MTLPipelineBufferDescriptorArray` | interface | 2 | 0 | MTLPipeline.h |
+| `MTLRasterizationRateSampleArray` | interface | 2 | 0 | MTLRasterizationRate.h |
+| `MTLRasterizationRateLayerDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
+| `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
+| `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
+| `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 0 | MTLRenderCommandEncoder.h |
+| `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
+| `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
+| `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
+| `MTLRenderPassStencilAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
+| `MTLRenderPassColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
+| `MTLRenderPassSampleBufferAttachmentDescriptor` | interface | 5 | 0 | MTLRenderPass.h |
+| `MTLRenderPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
+| `MTLRenderPassDescriptor` | interface | 19 | 0 | MTLRenderPass.h |
+| `MTLRenderPipelineColorAttachmentDescriptor` | interface | 9 | 0 | MTLRenderPipeline.h |
+| `MTLLogicalToPhysicalColorAttachmentMap` | interface | 3 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineReflection` | interface | 8 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineDescriptor` | interface | 35 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineFunctionsDescriptor` | interface | 3 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineState` | protocol | 26 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPipeline.h |
+| `MTLTileRenderPipelineColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPipeline.h |
+| `MTLTileRenderPipelineColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPipeline.h |
+| `MTLTileRenderPipelineDescriptor` | interface | 15 | 0 | MTLRenderPipeline.h |
+| `MTLMeshRenderPipelineDescriptor` | interface | 30 | 0 | MTLRenderPipeline.h |
+| `MTLResidencySetDescriptor` | interface | 2 | 0 | MTLResidencySet.h |
+| `MTLResidencySet` | protocol | 14 | 0 | MTLResidencySet.h |
+| `MTLResource` | protocol | 13 | 2 | MTLResource.h |
+| `MTLResourceStateCommandEncoder` | protocol | 5 | 0 | MTLResourceStateCommandEncoder.h |
+| `MTLResourceStatePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLResourceStatePass.h |
+| `MTLResourceStatePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLResourceStatePass.h |
+| `MTLResourceStatePassDescriptor` | interface | 2 | 0 | MTLResourceStatePass.h |
+| `MTLResourceViewPoolDescriptor` | interface | 2 | 0 | MTLResourceViewPool.h |
+| `MTLResourceViewPool` | protocol | 5 | 0 | MTLResourceViewPool.h |
+| `MTLSamplerDescriptor` | interface | 17 | 0 | MTLSampler.h |
+| `MTLSamplerState` | protocol | 3 | 0 | MTLSampler.h |
+| `MTLBufferLayoutDescriptor` | interface | 3 | 0 | MTLStageInputOutputDescriptor.h |
+| `MTLBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLStageInputOutputDescriptor.h |
+| `MTLAttributeDescriptor` | interface | 3 | 0 | MTLStageInputOutputDescriptor.h |
+| `MTLAttributeDescriptorArray` | interface | 2 | 0 | MTLStageInputOutputDescriptor.h |
+| `MTLStageInputOutputDescriptor` | interface | 6 | 0 | MTLStageInputOutputDescriptor.h |
+| `MTLTensorExtents` | interface | 3 | 0 | MTLTensor.h |
+| `MTLTensorDescriptor` | interface | 8 | 0 | MTLTensor.h |
+| `MTLTensor` | protocol | 9 | 0 | MTLTensor.h |
+| `MTLSharedTextureHandle` | interface | 2 | 0 | MTLTexture.h |
+| `MTLTextureDescriptor` | interface | 20 | 0 | MTLTexture.h |
+| `MTLTextureViewDescriptor` | interface | 5 | 0 | MTLTexture.h |
+| `MTLTexture` | protocol | 37 | 0 | MTLTexture.h |
+| `MTLTextureViewPool` | protocol | 3 | 0 | MTLTextureViewPool.h |
+| `MTLVertexBufferLayoutDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexAttributeDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexAttributeDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexDescriptor` | interface | 4 | 0 | MTLVertexDescriptor.h |
+| `MTLVisibleFunctionTableDescriptor` | interface | 2 | 0 | MTLVisibleFunctionTable.h |
+| `MTLVisibleFunctionTable` | protocol | 3 | 0 | MTLVisibleFunctionTable.h |

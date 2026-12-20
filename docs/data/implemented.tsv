@@ -1,0 +1,38 @@
+# protocol	member	OpenMetal API	status	note
+MTLDevice	name	Device::name	implemented
+MTLDevice	hasUnifiedMemory	Device::has_unified_memory	implemented
+MTLDevice	lowPower	Device::is_low_power	implemented
+MTLDevice	maxThreadsPerThreadgroup	Device::max_threads_per_threadgroup	implemented
+MTLDevice	maxBufferLength	Device::max_buffer_length	implemented
+MTLDevice	newBufferWithLength:options:	Device::new_buffer	partial	options are only the storage mode
+MTLDevice	newBufferWithBytes:length:options:	Device::new_buffer_with_bytes	partial	options are only the storage mode
+MTLDevice	newLibraryWithData:error:	Device::new_library_with_data	implemented	takes the bytes of a .metallib
+MTLDevice	newCommandQueue	Device::new_command_queue	implemented
+MTLDevice	newComputePipelineStateWithFunction:error:	Device::new_compute_pipeline_state	implemented
+MTLResource	label	Buffer::label, Buffer::set_label	implemented
+MTLResource	storageMode	Buffer::storage_mode	implemented
+MTLBuffer	length	Buffer::length	implemented
+MTLBuffer	contents	Buffer::read_bytes, write_bytes, read, write	partial	safe copies instead of a raw pointer
+MTLLibrary	functionNames	Library::function_names	implemented
+MTLLibrary	newFunctionWithName:	Library::new_function	implemented
+MTLFunction	name	Function::name	implemented
+MTLFunction	functionType	Function::function_type	implemented
+MTLComputePipelineState	maxTotalThreadsPerThreadgroup	ComputePipelineState::max_total_threads_per_threadgroup	implemented
+MTLComputePipelineState	threadExecutionWidth	ComputePipelineState::thread_execution_width	partial	simulated value (32)
+MTLComputePipelineState	staticThreadgroupMemoryLength	ComputePipelineState::static_threadgroup_memory_length	partial	always 0: threadgroup memory is not supported yet
+MTLCommandQueue	commandBuffer	CommandQueue::new_command_buffer	implemented
+MTLCommandQueue	device	CommandQueue::device	implemented
+MTLCommandBuffer	status	CommandBuffer::status	implemented
+MTLCommandBuffer	error	CommandBuffer::error	implemented
+MTLCommandBuffer	label	CommandBuffer::label, set_label	implemented
+MTLCommandBuffer	enqueue	CommandBuffer::enqueue	implemented
+MTLCommandBuffer	commit	CommandBuffer::commit	implemented	runs the commands synchronously
+MTLCommandBuffer	waitUntilCompleted	CommandBuffer::wait_until_completed	implemented
+MTLCommandBuffer	addCompletedHandler:	CommandBuffer::add_completed_handler	implemented
+MTLCommandBuffer	computeCommandEncoder	CommandBuffer::new_compute_command_encoder	implemented
+MTLCommandEncoder	endEncoding	ComputeCommandEncoder::end_encoding	implemented
+MTLComputeCommandEncoder	setComputePipelineState:	ComputeCommandEncoder::set_compute_pipeline_state	implemented
+MTLComputeCommandEncoder	setBuffer:offset:atIndex:	ComputeCommandEncoder::set_buffer	implemented
+MTLComputeCommandEncoder	setBytes:length:atIndex:	ComputeCommandEncoder::set_bytes	implemented
+MTLComputeCommandEncoder	dispatchThreadgroups:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threadgroups	implemented
+MTLComputeCommandEncoder	dispatchThreads:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threads	implemented
