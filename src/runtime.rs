@@ -57,7 +57,7 @@
 //! # }
 //! ```
 
-use crate::cpu::{self, BufferSpace, Dispatch};
+use crate::cpu::{self, BufferSpace, Dispatch, TextureData};
 use crate::ir::{EntryPoint, Module, Stage};
 use crate::metallib::{FunctionType as RawType, Library as RawLibrary};
 use std::collections::HashMap;
@@ -68,6 +68,11 @@ use std::sync::{Arc, Mutex};
 pub const MAX_BUFFER_BINDINGS: u32 = 31;
 /// Largest number of threads in one threadgroup on the CPU device.
 pub const MAX_THREADS_PER_THREADGROUP: u64 = 1024;
+/// Texture indices a shader can use.
+pub const MAX_TEXTURE_BINDINGS: u32 = 128;
+/// Largest width or height of a 2D texture.
+pub const MAX_TEXTURE_SIZE: u32 = 16384;
+pub use crate::cpu::TexelFormat as PixelFormat;
 /// `setBytes` data may not be larger than this (as in Metal).
 pub const MAX_SET_BYTES: usize = 4096;
 /// The simulated SIMD width reported by the CPU device.
@@ -199,6 +204,16 @@ impl Device {
             return invalid("a buffer needs a length greater than zero");
         }
         Ok(Buffer::make(bytes.to_vec(), mode))
+    }
+
+    /// `newTextureWithDescriptor:` for a 2D texture with one mip level.
+    pub fn new_texture_2d(&self, format: PixelFormat, width: u32, height: u32) -> Result<Texture> {
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
+            return invalid(format!("texture width and height must be between 1 and {MAX_TEXTURE_SIZE}"));
+        }
+        let len = width as usize * height as usize * format.bytes_per_pixel();
+        let data = TextureData { format, width, height, data: vec![0u8; len] };
+        Ok(Texture { inner: Arc::new(Mutex::new(data)) })
     }
 
     /// `newLibraryWithData:error:` for a `.metallib` file.
@@ -359,6 +374,46 @@ impl Buffer {
             v.write_le(&mut bytes[i * T::SIZE..]);
         }
         self.write_bytes(0, &bytes)
+    }
+}
+
+// ----------------------------------------------------------------- texture
+
+/// `MTLTexture` (2D, one mip level).
+#[derive(Clone)]
+pub struct Texture {
+    inner: Arc<Mutex<TextureData>>,
+}
+
+impl Texture {
+    /// `width`
+    pub fn width(&self) -> u32 {
+        self.inner.lock().unwrap().width
+    }
+
+    /// `height`
+    pub fn height(&self) -> u32 {
+        self.inner.lock().unwrap().height
+    }
+
+    /// `pixelFormat`
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.inner.lock().unwrap().format
+    }
+
+    /// Like `replaceRegion:...` for the whole texture, rows tightly packed.
+    pub fn replace(&self, bytes: &[u8]) -> Result<()> {
+        let mut t = self.inner.lock().unwrap();
+        if bytes.len() != t.data.len() {
+            return invalid(format!("the texture holds exactly {} bytes", t.data.len()));
+        }
+        t.data.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Like `getBytes:...` for the whole texture, rows tightly packed.
+    pub fn get_bytes(&self) -> Vec<u8> {
+        self.inner.lock().unwrap().data.clone()
     }
 }
 
@@ -567,6 +622,7 @@ impl CommandBuffer {
             cb: self.clone(),
             pipeline: None,
             bindings: HashMap::new(),
+            textures: HashMap::new(),
             tg_memory: HashMap::new(),
             calls: Vec::new(),
             ended: false,
@@ -630,6 +686,7 @@ enum Binding {
 struct ComputeCall {
     pipeline: ComputePipelineState,
     bindings: HashMap<u32, Binding>,
+    textures: HashMap<u32, Texture>,
     tg_memory: HashMap<u32, usize>,
     dispatch: Dispatch,
 }
@@ -665,6 +722,19 @@ impl ComputeCall {
                 }
             }
         }
+        // As for buffers: a texture bound at several indices is copied once.
+        let mut texture_owners: Vec<Texture> = Vec::new();
+        for (slot, t) in &self.textures {
+            let idx = match texture_owners.iter().position(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
+                Some(i) => i,
+                None => {
+                    space.textures.push(t.inner.lock().unwrap().clone());
+                    texture_owners.push(t.clone());
+                    space.textures.len() - 1
+                }
+            };
+            space.texture_slots.insert(*slot, idx);
+        }
         space.group.arg_sizes = self.tg_memory.clone();
         let inner = &self.pipeline.inner;
         cpu::dispatch_compute(&inner.module, &inner.entry, &mut space, &offsets, &self.dispatch)
@@ -673,6 +743,9 @@ impl ComputeCall {
             if let Some(buffer) = owner {
                 *buffer.inner.data.lock().unwrap() = std::mem::take(&mut space.data[i]);
             }
+        }
+        for (owner, data) in texture_owners.iter().zip(space.textures) {
+            *owner.inner.lock().unwrap() = data;
         }
         Ok(())
     }
@@ -683,6 +756,7 @@ pub struct ComputeCommandEncoder {
     cb: CommandBuffer,
     pipeline: Option<ComputePipelineState>,
     bindings: HashMap<u32, Binding>,
+    textures: HashMap<u32, Texture>,
     tg_memory: HashMap<u32, usize>,
     calls: Vec<ComputeCall>,
     ended: bool,
@@ -710,6 +784,18 @@ impl ComputeCommandEncoder {
                 self.bindings.insert(index, Binding::Buffer { buffer: b.clone(), offset });
             }
         }
+        Ok(())
+    }
+
+    /// `setTexture:atIndex:` (pass `None` to clear a slot)
+    pub fn set_texture(&mut self, texture: Option<&Texture>, index: u32) -> Result<()> {
+        if index >= MAX_TEXTURE_BINDINGS {
+            return invalid(format!("texture index {index} is not below {MAX_TEXTURE_BINDINGS}"));
+        }
+        match texture {
+            None => self.textures.remove(&index),
+            Some(t) => self.textures.insert(index, t.clone()),
+        };
         Ok(())
     }
 
@@ -769,7 +855,7 @@ impl ComputeCommandEncoder {
             threads_per_threadgroup: threads_per_threadgroup.to_u32()?,
             grid_threads: None,
         };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
         Ok(())
     }
 
@@ -780,7 +866,7 @@ impl ComputeCommandEncoder {
         let tpt = threads_per_threadgroup.to_u32()?;
         let groups = [grid[0].div_ceil(tpt[0]), grid[1].div_ceil(tpt[1]), grid[2].div_ceil(tpt[2])];
         let d = Dispatch { threadgroups: groups, threads_per_threadgroup: tpt, grid_threads: Some(grid) };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
         Ok(())
     }
 

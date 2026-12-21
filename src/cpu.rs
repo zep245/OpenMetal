@@ -41,6 +41,8 @@ pub enum Space {
     Buffer,
     /// threadgroup memory shared by the threads of one group; `id` is the region number
     Threadgroup,
+    /// a handle to a bound texture; `id` is the Metal texture index
+    Texture,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +175,70 @@ pub struct BufferSpace {
     pub slots: HashMap<u32, usize>,
     /// threadgroup memory (see [`GroupMem`])
     pub group: GroupMem,
+    pub textures: Vec<TextureData>,
+    /// Metal texture index -> position in `textures`
+    pub texture_slots: HashMap<u32, usize>,
+}
+
+/// Pixel layouts the CPU backend can read and write. Bytes are stored R, G, B, A.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TexelFormat {
+    Rgba8Unorm,
+    Rgba32Float,
+}
+
+impl TexelFormat {
+    pub fn bytes_per_pixel(self) -> usize {
+        match self {
+            TexelFormat::Rgba8Unorm => 4,
+            TexelFormat::Rgba32Float => 16,
+        }
+    }
+}
+
+/// A 2D texture with one mip level, rows tightly packed.
+#[derive(Debug, Clone)]
+pub struct TextureData {
+    pub format: TexelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+impl TextureData {
+    fn offset(&self, x: i64, y: i64) -> Res<usize> {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return bail(format!("pixel ({x}, {y}) is outside the {}x{} texture", self.width, self.height));
+        }
+        Ok((y as usize * self.width as usize + x as usize) * self.format.bytes_per_pixel())
+    }
+
+    fn read(&self, x: i64, y: i64) -> Res<[f32; 4]> {
+        let o = self.offset(x, y)?;
+        let mut px = [0.0f32; 4];
+        for (i, c) in px.iter_mut().enumerate() {
+            *c = match self.format {
+                TexelFormat::Rgba8Unorm => f32::from(self.data[o + i]) / 255.0,
+                TexelFormat::Rgba32Float => {
+                    let mut b = [0u8; 4];
+                    b.copy_from_slice(&self.data[o + i * 4..o + i * 4 + 4]);
+                    f32::from_le_bytes(b)
+                }
+            };
+        }
+        Ok(px)
+    }
+
+    fn write(&mut self, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
+        let o = self.offset(x, y)?;
+        for (i, c) in px.iter().enumerate() {
+            match self.format {
+                TexelFormat::Rgba8Unorm => self.data[o + i] = round_even(f64::from(c.clamp(0.0, 1.0)) * 255.0) as u8,
+                TexelFormat::Rgba32Float => self.data[o + i * 4..o + i * 4 + 4].copy_from_slice(&c.to_le_bytes()),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Memory shared by the threads of one threadgroup.
@@ -268,6 +334,10 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
                     let off = ctx.buffer_offsets.get(&slot).copied().unwrap_or(0);
                     Val::Ptr(Ptr { space: Space::Buffer, id: slot, off })
                 }
+            }
+            "air.texture" => {
+                let slot = item.int_after("air.location_index").ok_or_else(|| ExecError("texture without a slot".into()))? as u32;
+                Val::Ptr(Ptr { space: Space::Texture, id: slot, off: 0 })
             }
             "air.thread_position_in_grid" => shape_uint(m, ty, ctx.thread_position_in_grid, kind)?,
             "air.thread_position_in_threadgroup" => shape_uint(m, ty, ctx.thread_position_in_threadgroup, kind)?,
@@ -665,6 +735,7 @@ impl<'a> Exec<'a> {
 
     fn mem_slice<'b>(&'b self, bufs: &'b BufferSpace, p: Ptr, n: usize) -> Res<&'b [u8]> {
         match p.space {
+            Space::Texture => return bail("a texture cannot be accessed as memory"),
             Space::Buffer => {
                 let (idx, a, b) = bufs.range(p.id, p.off, n)?;
                 Ok(&bufs.data[idx][a..b])
@@ -688,6 +759,7 @@ impl<'a> Exec<'a> {
 
     fn mem_write(&mut self, bufs: &mut BufferSpace, p: Ptr, data: &[u8]) -> Res<()> {
         match p.space {
+            Space::Texture => return bail("a texture cannot be accessed as memory"),
             Space::Buffer => {
                 let (idx, a, b) = bufs.range(p.id, p.off, data.len())?;
                 bufs.data[idx][a..b].copy_from_slice(data);
@@ -1036,10 +1108,74 @@ impl<'a> Exec<'a> {
             return self.atomic_call(bufs, rest, &a);
         }
         let _ = arg_ids;
+        if name.contains("_texture_") || name == "air.get_read_sampler" {
+            return self.texture_call(bufs, name, &a);
+        }
         if let Some(rest) = name.strip_prefix("air.convert.") {
             return Ok(Some(self.convert_call(rest, &a, ret_ty)?));
         }
         intrinsic(name, &a).map(Some)
+    }
+
+    /// Texture reads, writes and size queries (2D, mip level 0, float4 colours).
+    fn texture_call(&mut self, bufs: &mut BufferSpace, name: &str, a: &[Val]) -> Res<Option<Val>> {
+        // `read()` passes a sampler that the CPU backend has no use for
+        if name == "air.get_read_sampler" {
+            return Ok(Some(Val::Ptr(Ptr { space: Space::Local, id: u32::MAX, off: 0 })));
+        }
+        let unsupported = || ExecError(format!("texture function '{name}' is not implemented yet"));
+        // number of arguments, and where the mip level is
+        let (argc, lod) = match name {
+            "air.get_width_texture_2d" | "air.get_height_texture_2d" => (2, 1),
+            "air.read_texture_2d.v4f32" => (6, 4),
+            "air.write_texture_2d.v4f32" => (5, 3),
+            _ => return Err(unsupported()),
+        };
+        if a.len() != argc {
+            return Err(unsupported());
+        }
+        if a[lod].as_u64() != Some(0) {
+            return bail("only mip level 0 is supported");
+        }
+        let slot = match &a[0] {
+            Val::Ptr(p) if p.space == Space::Texture => p.id,
+            _ => return bail(format!("'{name}' needs a texture")),
+        };
+        let idx = *bufs.texture_slots.get(&slot).ok_or_else(|| ExecError(format!("no texture is bound at index {slot}")))?;
+        let xy = |v: &Val| -> Res<(i64, i64)> {
+            match v.components() {
+                Some([x, y]) => match (x.as_u64(), y.as_u64()) {
+                    (Some(x), Some(y)) => Ok((i64::from(x as u32 as i32), i64::from(y as u32 as i32))),
+                    _ => bail("texture coordinates must be integers"),
+                },
+                _ => bail("texture coordinates must have two components"),
+            }
+        };
+        let tex = &mut bufs.textures[idx];
+        Ok(match name {
+            "air.get_width_texture_2d" => Some(Val::uint(tex.width)),
+            "air.get_height_texture_2d" => Some(Val::uint(tex.height)),
+            "air.read_texture_2d.v4f32" => {
+                let ((x, y), (dx, dy)) = (xy(&a[2])?, xy(&a[3])?);
+                let px = tex.read(x + dx, y + dy)?;
+                // the second member is the "residency" flag of sparse textures
+                Some(Val::Agg(vec![Val::float4(px), Val::Int { bits: 8, v: 1 }]))
+            }
+            _ => {
+                let (x, y) = xy(&a[1])?;
+                let mut px = [0.0f32; 4];
+                match a[2].components() {
+                    Some(c) if c.len() == 4 => {
+                        for (o, v) in px.iter_mut().zip(c) {
+                            *o = v.as_f32().ok_or_else(|| ExecError("colour must be float4".into()))?;
+                        }
+                    }
+                    _ => return bail("colour must be float4"),
+                }
+                tex.write(x, y, px)?;
+                None
+            }
+        })
     }
 
     /// `air.atomic.<global|local>.<op>[.<s|u>].<type>(pointer, value, ordering, scope, flag)`.

@@ -37,3 +37,10 @@ MTLComputeCommandEncoder	setBytes:length:atIndex:	ComputeCommandEncoder::set_byt
 MTLComputeCommandEncoder	dispatchThreadgroups:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threadgroups	implemented
 MTLComputeCommandEncoder	dispatchThreads:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threads	implemented
 MTLComputeCommandEncoder	setThreadgroupMemoryLength:atIndex:	ComputeCommandEncoder::set_threadgroup_memory_length	implemented
+MTLDevice	newTextureWithDescriptor:	Device::new_texture_2d	partial	2D, one mip level, two formats; no descriptor object
+MTLTexture	width	Texture::width	implemented	
+MTLTexture	height	Texture::height	implemented	
+MTLTexture	pixelFormat	Texture::pixel_format	implemented	
+MTLTexture	replaceRegion:mipmapLevel:withBytes:bytesPerRow:	Texture::replace	partial	whole texture only
+MTLTexture	getBytes:bytesPerRow:fromRegion:mipmapLevel:	Texture::get_bytes	partial	whole texture only
+MTLComputeCommandEncoder	setTexture:atIndex:	ComputeCommandEncoder::set_texture	implemented	

@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **38** of them (2.1%).
+OpenMetal implements **45** of them (2.5%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -53,6 +53,13 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLComputeCommandEncoder` | `dispatchThreadgroups:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threadgroups` | implemented |  |
 | `MTLComputeCommandEncoder` | `dispatchThreads:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threads` | implemented |  |
 | `MTLComputeCommandEncoder` | `setThreadgroupMemoryLength:atIndex:` | `ComputeCommandEncoder::set_threadgroup_memory_length` | implemented |  |
+| `MTLDevice` | `newTextureWithDescriptor:` | `Device::new_texture_2d` | partial | 2D, one mip level, two formats; no descriptor object |
+| `MTLTexture` | `width` | `Texture::width` | implemented |  |
+| `MTLTexture` | `height` | `Texture::height` | implemented |  |
+| `MTLTexture` | `pixelFormat` | `Texture::pixel_format` | implemented |  |
+| `MTLTexture` | `replaceRegion:mipmapLevel:withBytes:bytesPerRow:` | `Texture::replace` | partial | whole texture only |
+| `MTLTexture` | `getBytes:bytesPerRow:fromRegion:mipmapLevel:` | `Texture::get_bytes` | partial | whole texture only |
+| `MTLComputeCommandEncoder` | `setTexture:atIndex:` | `ComputeCommandEncoder::set_texture` | implemented |  |
 
 ## Coverage by area
 
@@ -60,12 +67,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 0 |
-| Device and other | 18 | 212 | 10 |
+| Device and other | 18 | 212 | 11 |
 | Command queues, buffers and encoders | 23 | 204 | 11 |
-| Textures, samplers and pixel formats | 30 | 166 | 0 |
+| Textures, samplers and pixel formats | 30 | 166 | 5 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 4 |
-| Compute pipelines and compute encoding | 9 | 99 | 9 |
+| Compute pipelines and compute encoding | 9 | 99 | 10 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -179,7 +186,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 6 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 7 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
@@ -195,7 +202,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 10 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 11 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -292,7 +299,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLSharedTextureHandle` | interface | 2 | 0 | MTLTexture.h |
 | `MTLTextureDescriptor` | interface | 20 | 0 | MTLTexture.h |
 | `MTLTextureViewDescriptor` | interface | 5 | 0 | MTLTexture.h |
-| `MTLTexture` | protocol | 37 | 0 | MTLTexture.h |
+| `MTLTexture` | protocol | 37 | 5 | MTLTexture.h |
 | `MTLTextureViewPool` | protocol | 3 | 0 | MTLTextureViewPool.h |
 | `MTLVertexBufferLayoutDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
 | `MTLVertexBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
