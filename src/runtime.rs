@@ -58,6 +58,7 @@
 //! ```
 
 use crate::cpu::{self, BufferSpace, Dispatch, TextureData};
+use crate::raster;
 use crate::ir::{EntryPoint, Module, Stage};
 use crate::metallib::{FunctionType as RawType, Library as RawLibrary};
 use std::collections::HashMap;
@@ -254,6 +255,13 @@ impl Device {
     /// `newCommandQueue`
     pub fn new_command_queue(&self) -> CommandQueue {
         CommandQueue { device: self.clone() }
+    }
+
+    /// `newRenderPipelineStateWithDescriptor:error:` for a vertex and a fragment function.
+    pub fn new_render_pipeline_state(&self, vertex: &Function, fragment: &Function) -> Result<RenderPipelineState> {
+        let vertex = load_stage(vertex, Stage::Vertex)?;
+        let fragment = load_stage(fragment, Stage::Fragment)?;
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex, fragment }) })
     }
 
     /// `newComputePipelineStateWithFunction:error:`
@@ -589,7 +597,7 @@ type Handler = Box<dyn FnOnce(&CommandBuffer) + Send>;
 struct CbInner {
     status: CommandBufferStatus,
     error: Option<Error>,
-    commands: Vec<ComputeCall>,
+    commands: Vec<Command>,
     handlers: Vec<Handler>,
     encoder_open: bool,
     label: Option<String>,
@@ -635,6 +643,33 @@ impl CommandBuffer {
         self.inner.lock().unwrap().handlers.push(Box::new(handler));
     }
 
+    /// `renderCommandEncoderWithDescriptor:` with one colour attachment that is
+    /// cleared to `clear` and stored.
+    pub fn new_render_command_encoder(&self, target: &Texture, clear: [f32; 4]) -> Result<RenderCommandEncoder> {
+        let mut c = self.inner.lock().unwrap();
+        if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
+            return invalid("the command buffer was already committed");
+        }
+        if c.encoder_open {
+            return invalid("another encoder is still open: call end_encoding first");
+        }
+        {
+            let t = target.inner.lock().unwrap();
+            if t.format == PixelFormat::Depth32Float {
+                return invalid("a depth texture cannot be a colour target");
+            }
+        }
+        c.encoder_open = true;
+        drop(c);
+        Ok(RenderCommandEncoder {
+            cb: self.clone(),
+            pipeline: None,
+            vertex: StageBindings::default(),
+            fragment: StageBindings::default(),
+            pass: Some(RenderPass { target: target.clone(), clear, draws: Vec::new() }),
+        })
+    }
+
     /// `computeCommandEncoder`
     pub fn new_compute_command_encoder(&self) -> Result<ComputeCommandEncoder> {
         let mut c = self.inner.lock().unwrap();
@@ -677,7 +712,11 @@ impl CommandBuffer {
         };
         let mut failure = None;
         for call in &calls {
-            if let Err(e) = call.run() {
+            let result = match call {
+                Command::Compute(c) => c.run(),
+                Command::Render(r) => r.run(),
+            };
+            if let Err(e) = result {
                 failure = Some(e);
                 break;
             }
@@ -711,23 +750,22 @@ enum Binding {
     Bytes(Vec<u8>),
 }
 
-struct ComputeCall {
-    pipeline: ComputePipelineState,
-    bindings: HashMap<u32, Binding>,
-    textures: HashMap<u32, Texture>,
-    tg_memory: HashMap<u32, usize>,
-    dispatch: Dispatch,
+/// Working copies of the buffers and textures one shader stage can touch.
+struct Resources {
+    space: BufferSpace,
+    offsets: HashMap<u32, i64>,
+    owners: Vec<Option<Buffer>>,
+    texture_owners: Vec<Texture>,
 }
 
-impl ComputeCall {
-    fn run(&self) -> Result<()> {
-        // Take a working copy of every buffer. A buffer bound at several
-        // indices is copied once, so the slots see the same data.
+impl Resources {
+    /// A resource bound at several indices is copied once, so the slots see the same data.
+    fn load(bindings: &HashMap<u32, Binding>, textures: &HashMap<u32, Texture>) -> Resources {
         let mut space = BufferSpace::default();
         let mut owners: Vec<Option<Buffer>> = Vec::new();
         let mut by_ptr: HashMap<*const BufferInner, usize> = HashMap::new();
         let mut offsets: HashMap<u32, i64> = HashMap::new();
-        for (slot, b) in &self.bindings {
+        for (slot, b) in bindings {
             match b {
                 Binding::Buffer { buffer, offset } => {
                     let key = Arc::as_ptr(&buffer.inner);
@@ -750,9 +788,8 @@ impl ComputeCall {
                 }
             }
         }
-        // As for buffers: a texture bound at several indices is copied once.
         let mut texture_owners: Vec<Texture> = Vec::new();
-        for (slot, t) in &self.textures {
+        for (slot, t) in textures {
             let idx = match texture_owners.iter().position(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
                 Some(i) => i,
                 None => {
@@ -763,18 +800,49 @@ impl ComputeCall {
             };
             space.texture_slots.insert(*slot, idx);
         }
-        space.group.arg_sizes = self.tg_memory.clone();
-        let inner = &self.pipeline.inner;
-        cpu::dispatch_compute(&inner.module, &inner.entry, &mut space, &offsets, &self.dispatch)
-            .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
-        for (i, owner) in owners.iter().enumerate() {
+        Resources { space, offsets, owners, texture_owners }
+    }
+
+    /// Whether a shader has written to any buffer.
+    fn changed(&self) -> bool {
+        self.owners.iter().zip(&self.space.data).any(|(owner, data)| owner.as_ref().is_some_and(|b| *b.inner.data.lock().unwrap() != *data))
+    }
+
+    /// Copy what the shaders wrote back into the real resources.
+    fn store(mut self) {
+        for (i, owner) in self.owners.iter().enumerate() {
             if let Some(buffer) = owner {
-                *buffer.inner.data.lock().unwrap() = std::mem::take(&mut space.data[i]);
+                *buffer.inner.data.lock().unwrap() = std::mem::take(&mut self.space.data[i]);
             }
         }
-        for (owner, data) in texture_owners.iter().zip(space.textures) {
+        for (owner, data) in self.texture_owners.iter().zip(self.space.textures) {
             *owner.inner.lock().unwrap() = data;
         }
+    }
+}
+
+enum Command {
+    Compute(ComputeCall),
+    Render(RenderPass),
+}
+
+struct ComputeCall {
+    pipeline: ComputePipelineState,
+    bindings: HashMap<u32, Binding>,
+    textures: HashMap<u32, Texture>,
+    tg_memory: HashMap<u32, usize>,
+    dispatch: Dispatch,
+}
+
+impl ComputeCall {
+    fn run(&self) -> Result<()> {
+        let mut res = Resources::load(&self.bindings, &self.textures);
+        let space = &mut res.space;
+        space.group.arg_sizes = self.tg_memory.clone();
+        let inner = &self.pipeline.inner;
+        cpu::dispatch_compute(&inner.module, &inner.entry, space, &res.offsets, &self.dispatch)
+            .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
+        res.store();
         Ok(())
     }
 }
@@ -909,7 +977,147 @@ impl ComputeCommandEncoder {
         }
         self.ended = true;
         let mut c = self.cb.inner.lock().unwrap();
-        c.commands.append(&mut self.calls);
+        c.commands.extend(std::mem::take(&mut self.calls).into_iter().map(Command::Compute));
         c.encoder_open = false;
+    }
+}
+
+// ------------------------------------------------------------------ render
+
+struct RenderInner {
+    vertex: (Module, EntryPoint),
+    fragment: (Module, EntryPoint),
+}
+
+/// `MTLRenderPipelineState`
+#[derive(Clone)]
+pub struct RenderPipelineState {
+    inner: Arc<RenderInner>,
+}
+
+fn load_stage(function: &Function, stage: Stage) -> Result<(Module, EntryPoint)> {
+    let info = function.info();
+    let module = Module::from_bitcode(&info.bitcode).map_err(|e| Error::Pipeline(format!("{}: {e}", info.name)))?;
+    let entry = module
+        .entry_points()
+        .into_iter()
+        .find(|e| e.stage == stage && e.name == info.name)
+        .ok_or_else(|| Error::Pipeline(format!("'{}' is not a {stage:?} function", info.name)))?;
+    Ok((module, entry))
+}
+
+#[derive(Clone, Default)]
+struct StageBindings {
+    buffers: HashMap<u32, Binding>,
+    textures: HashMap<u32, Texture>,
+}
+
+struct DrawCall {
+    pipeline: RenderPipelineState,
+    vertex: StageBindings,
+    fragment: StageBindings,
+    start: u32,
+    count: u32,
+}
+
+struct RenderPass {
+    target: Texture,
+    clear: [f32; 4],
+    draws: Vec<DrawCall>,
+}
+
+impl RenderPass {
+    fn run(&self) -> Result<()> {
+        // load action clear
+        let mut target = self.target.inner.lock().unwrap().clone();
+        for y in 0..target.height {
+            for x in 0..target.width {
+                target.write(i64::from(x), i64::from(y), self.clear).map_err(|e| Error::Execution(e.to_string()))?;
+            }
+        }
+        for draw in &self.draws {
+            let mut vertex = Resources::load(&draw.vertex.buffers, &draw.vertex.textures);
+            let mut fragment = Resources::load(&draw.fragment.buffers, &draw.fragment.textures);
+            let inner = &draw.pipeline.inner;
+            let mut vs = raster::StageInput { module: &inner.vertex.0, entry: &inner.vertex.1, bufs: &mut vertex.space, offsets: &vertex.offsets };
+            let mut fs = raster::StageInput { module: &inner.fragment.0, entry: &inner.fragment.1, bufs: &mut fragment.space, offsets: &fragment.offsets };
+            raster::draw_triangles(&mut vs, &mut fs, &mut target, draw.start, draw.count).map_err(|e| Error::Execution(e.to_string()))?;
+            // the two stages have separate copies, so vertex writes would be lost
+            if vertex.changed() {
+                return Err(Error::Execution("vertex functions that write buffers are not supported yet".into()));
+            }
+            fragment.store();
+        }
+        *self.target.inner.lock().unwrap() = target;
+        Ok(())
+    }
+}
+
+/// `MTLRenderCommandEncoder` for one colour target.
+pub struct RenderCommandEncoder {
+    cb: CommandBuffer,
+    pipeline: Option<RenderPipelineState>,
+    vertex: StageBindings,
+    fragment: StageBindings,
+    pass: Option<RenderPass>,
+}
+
+impl RenderCommandEncoder {
+    /// `setRenderPipelineState:`
+    pub fn set_render_pipeline_state(&mut self, pipeline: &RenderPipelineState) {
+        self.pipeline = Some(pipeline.clone());
+    }
+
+    fn set_buffer(stage: &mut StageBindings, buffer: &Buffer, offset: usize, index: u32) -> Result<()> {
+        if index >= MAX_BUFFER_BINDINGS || offset > buffer.length() {
+            return invalid("buffer index or offset is out of range");
+        }
+        stage.buffers.insert(index, Binding::Buffer { buffer: buffer.clone(), offset });
+        Ok(())
+    }
+
+    /// `setVertexBuffer:offset:atIndex:`
+    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: usize, index: u32) -> Result<()> {
+        Self::set_buffer(&mut self.vertex, buffer, offset, index)
+    }
+
+    /// `setFragmentBuffer:offset:atIndex:`
+    pub fn set_fragment_buffer(&mut self, buffer: &Buffer, offset: usize, index: u32) -> Result<()> {
+        Self::set_buffer(&mut self.fragment, buffer, offset, index)
+    }
+
+    /// `setFragmentTexture:atIndex:`
+    pub fn set_fragment_texture(&mut self, texture: &Texture, index: u32) -> Result<()> {
+        if index >= MAX_TEXTURE_BINDINGS {
+            return invalid("texture index is out of range");
+        }
+        if self.pass.as_ref().is_some_and(|p| Arc::ptr_eq(&p.target.inner, &texture.inner)) {
+            return invalid("the render target cannot also be read by the pass");
+        }
+        self.fragment.textures.insert(index, texture.clone());
+        Ok(())
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:` for `MTLPrimitiveTypeTriangle`.
+    pub fn draw_triangles(&mut self, vertex_start: u32, vertex_count: u32) -> Result<()> {
+        let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), start: vertex_start, count: vertex_count };
+        if let Some(pass) = &mut self.pass {
+            pass.draws.push(draw);
+        }
+        Ok(())
+    }
+
+    /// `endEncoding`
+    pub fn end_encoding(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        if let Some(pass) = self.pass.take() {
+            let mut c = self.cb.inner.lock().unwrap();
+            c.commands.push(Command::Render(pass));
+            c.encoder_open = false;
+        }
     }
 }

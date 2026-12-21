@@ -5,6 +5,7 @@
 //! - [`cpu`]: the CPU reference backend that runs shaders directly.
 //! - [`ir`], [`bitstream`], [`metallib`]: readers for `.metallib` files and the
 //!   LLVM based shader code (AIR) inside them.
+//! - [`raster`]: the software rasterizer used for draw calls.
 //! - [`layout`]: Metal's memory layout rules for buffers.
 //! - [`spirv`], [`translate`]: an optional AIR to SPIR-V translator.
 //!
@@ -16,6 +17,7 @@ pub mod cpu;
 pub mod ir;
 pub mod layout;
 pub mod metallib;
+pub mod raster;
 pub mod runtime;
 pub mod spirv;
 pub mod translate;

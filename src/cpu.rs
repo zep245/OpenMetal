@@ -394,7 +394,7 @@ impl TextureData {
         px
     }
 
-    fn write(&mut self, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
+    pub(crate) fn write(&mut self, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
         let o = self.offset(x, y)?;
         if self.format == TexelFormat::Depth32Float {
             self.data[o..o + 4].copy_from_slice(&px[0].to_le_bytes());
@@ -463,6 +463,9 @@ pub struct ThreadCtx {
     pub front_facing: bool,
     /// `[[primitive_id]]`
     pub primitive_id: u32,
+    /// a pixel outside the triangle, run only so its quad has derivatives:
+    /// it writes nothing and has no result
+    pub helper: bool,
     /// interpolated fragment inputs, in the order the shader declares them
     pub varyings: Vec<Val>,
     /// byte offset each buffer was bound with (`setBuffer:offset:atIndex:`)
@@ -2253,7 +2256,9 @@ pub fn run_quad(m: &Module, entry: &EntryPoint, bufs: &mut BufferSpace, ctxs: &[
     let mut exec = Exec::new(m, entry.function)?;
     let mut states = Vec::new();
     for ctx in ctxs {
-        states.push(exec.new_state(bind_args(m, entry, ctx)?));
+        let mut state = exec.new_state(bind_args(m, entry, ctx)?);
+        state.discarded = ctx.helper;
+        states.push(state);
     }
     loop {
         let mut events = Vec::new();

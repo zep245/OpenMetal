@@ -45,3 +45,10 @@ MTLTexture	replaceRegion:mipmapLevel:withBytes:bytesPerRow:	Texture::replace	par
 MTLTexture	getBytes:bytesPerRow:fromRegion:mipmapLevel:	Texture::get_bytes	partial	whole texture only
 MTLComputeCommandEncoder	setTexture:atIndex:	ComputeCommandEncoder::set_texture	implemented	
 MTLTexture	replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:	Texture::replace_image	partial	whole images only
+MTLDevice	newRenderPipelineStateWithDescriptor:error:	Device::new_render_pipeline_state	partial	one vertex and one fragment function; no descriptor object
+MTLCommandBuffer	renderCommandEncoderWithDescriptor:	CommandBuffer::new_render_command_encoder	partial	one colour attachment, cleared and stored
+MTLRenderCommandEncoder	setRenderPipelineState:	RenderCommandEncoder::set_render_pipeline_state	implemented	
+MTLRenderCommandEncoder	setVertexBuffer:offset:atIndex:	RenderCommandEncoder::set_vertex_buffer	implemented	
+MTLRenderCommandEncoder	setFragmentBuffer:offset:atIndex:	RenderCommandEncoder::set_fragment_buffer	implemented	
+MTLRenderCommandEncoder	setFragmentTexture:atIndex:	RenderCommandEncoder::set_fragment_texture	implemented	
+MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:	RenderCommandEncoder::draw_triangles	partial	triangle lists only
