@@ -10,16 +10,16 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
 - Metal-style API for the compute path (38 Metal members).
 - Threadgroup memory (argument and static) and barriers, with a cooperative
-  scheduler; `add`, `min`, `max`, `xchg` atomics; `simd_sum`.
+  scheduler; the common atomics including compare-exchange (global and
+  threadgroup); SIMD-group functions (sum, min, max, prefix sums, broadcast,
+  shuffles, all, any, ballot).
 - Optional AIR to SPIR-V translator.
 
 ## Next: make the compute path complete
 
-1. **The rest of atomics and SIMD-group functions.** Compare-exchange, `sub`, `and`,
-   `or`, `xor`, load, store, atomics in threadgroup memory; `simd_min/max`,
-   prefix sums, broadcast, shuffles, votes. Each one waits for a real sample
-   (`samples/15` to `19`) so the names and the meaning of results are confirmed
-   first.
+1. **The remaining odd corners of atomics and SIMD-groups**: the strong
+   compare-exchange, float atomics, integer SIMD min and max, quad-group
+   functions. Each waits for a real sample.
 2. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
    views, events and fences, `MTLCommandBuffer` timing and error details.
 3. **Blit command encoder**: copy, fill and synchronise buffers.

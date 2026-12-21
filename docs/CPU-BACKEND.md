@@ -90,8 +90,9 @@ Vector arguments are handled lane by lane.
 | Conversion | `air.convert.*` (float, signed, unsigned, and from `i1`) |
 | Memory | `llvm.memcpy`, `llvm.memmove`, `llvm.memset` |
 | Synchronisation | `air.wg.barrier` (compute dispatches only) |
-| Atomics | `air.atomic.global.<op>.<s\|u>.<i32\|i64>` for `add`, `min`, `max`, `xchg` on any memory space. Not yet: `cmpxchg`, `sub`, `and`, `or`, `xor`, load, store |
-| SIMD-group | `air.simd_sum.*` on scalars (float, half, double, integer) |
+| Atomics | `air.atomic.<global\|local>.<op>` for `add`, `sub`, `and`, `or`, `xor`, `min`, `max` (signed and unsigned), `xchg`, `load`, `store` and `cmpxchg.weak`, on 32 and 64 bits, in buffers and threadgroup memory. `cmpxchg` returns the old value and stores it into `expected` when the exchange fails |
+| SIMD-group | `air.simd_` `sum`, `min`, `max`, `prefix_inclusive_sum`, `prefix_exclusive_sum`, `broadcast_first`, `shuffle`, `shuffle_down`, `shuffle_up`, `all`, `any`, `ballot`, on scalar values (`min` and `max` only on floats). A lane that shuffles from a lane that does not exist gets its own value |
+| Constants | constant address expressions (`getelementptr` on a variable) |
 | Ignored | `llvm.lifetime.*`, `llvm.assume`, `llvm.dbg.*` |
 
 Anything else fails with `function '<name>' is not implemented in the CPU backend yet`.
@@ -106,9 +107,10 @@ tolerance of `1e-4`.
 
 ## Limits
 
-- **Atomics and SIMD-group functions are partial.** Only the operations seen in
-  real samples are implemented (see the tables above); the rest fail with a
-  clear message. `docs/ROADMAP.md` lists what is next.
+- **Only what real samples showed.** Operations are implemented from names
+  seen in Apple's real output. Not seen yet, so not implemented: the strong
+  compare-exchange, integer `simd_min`/`simd_max`, other SIMD forms (such as
+  `simd_xor` or quad-group functions), and float atomics. They fail with a clear message.
 - **Single OS thread.** Threads of a group are interleaved only at barriers and
   SIMD functions, so data races are not modelled.
 - **No textures or samplers.**

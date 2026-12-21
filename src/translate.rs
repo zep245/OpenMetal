@@ -688,6 +688,7 @@ impl<'a> Tr<'a> {
                 }
                 self.b.constant(OP_CONSTANT_COMPOSITE, spv, &ids)
             }
+            Const::Gep { .. } => return bail("constant address expressions (for example of threadgroup variables) are not supported yet"),
             Const::Other(code) => return bail(format!("unsupported constant expression (record {code})")),
         };
         self.consts.insert(vid, id);

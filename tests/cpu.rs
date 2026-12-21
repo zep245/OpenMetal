@@ -383,15 +383,6 @@ fn atomics_count_add_min_and_max() {
 }
 
 #[test]
-fn compare_exchange_is_reported_as_not_implemented() {
-    let (m, e) = load(include_bytes!("data/samples/13_atomics.metallib"), "k_exchange");
-    let mut bufs = BufferSpace { data: vec![vec![0u8; 4], vec![0u8; 16]], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
-    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
-    let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
-    assert!(err.to_string().contains("compare-exchange"), "{err}");
-}
-
-#[test]
 fn simd_sum_adds_across_the_lanes_of_a_simdgroup() {
     // 14: out[gid] = simd_sum(float(gid)) + lane + simd_size
     let (m, e) = load(include_bytes!("data/samples/14_simd.metallib"), "k_simd");
@@ -424,4 +415,124 @@ fn a_barrier_cannot_run_outside_a_dispatch() {
     let mut bufs = BufferSpace { data: vec![vec![0u8; 256]], slots: HashMap::from([(0, 0)]), ..Default::default() };
     let err = run_function(&m, &e, &mut bufs, &ThreadCtx::default()).err().unwrap();
     assert!(err.to_string().contains("threadgroup memory outside"), "{err}");
+}
+
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+fn u32_bytes(v: &[u32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[test]
+fn compare_exchange_and_exchange() {
+    // 13: expected = 0; won = cas(slot, &expected, gid + 1); old = xchg(slot, 7); out = won ? old : expected
+    let (m, e) = load(include_bytes!("data/samples/13_atomics.metallib"), "k_exchange");
+    let mut bufs = BufferSpace { data: vec![u32_bytes(&[0]), vec![0u8; 16]], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    // thread 0 wins (slot 0 -> 1) and its exchange returns 1; the others fail and see 7
+    assert_eq!(words(&bufs.data[1]), vec![1, 7, 7, 7]);
+    assert_eq!(words(&bufs.data[0]), vec![7]);
+}
+
+#[test]
+fn compare_exchange_loop_keeps_the_maximum() {
+    // 15: value = max(value, gid * 3) with a compare-exchange loop
+    let (m, e) = load(include_bytes!("data/samples/15_cas.metallib"), "k_cas_loop");
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [20, 1, 1], grid_threads: None };
+    let mut bufs = BufferSpace { data: vec![u32_bytes(&[0])], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(words(&bufs.data[0]), vec![57]);
+    // a larger starting value is never lowered
+    let mut bufs = BufferSpace { data: vec![u32_bytes(&[100])], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(words(&bufs.data[0]), vec![100]);
+}
+
+#[test]
+fn compare_exchange_result_is_the_old_value() {
+    // 15: expected = 5; ok = cas(slot, &expected, 9); out = ok ? 1000 : expected
+    let (m, e) = load(include_bytes!("data/samples/15_cas.metallib"), "k_cas_nonzero");
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
+    // the slot holds 5: the first thread succeeds, later ones find 9 and get it back in `expected`
+    let mut bufs = BufferSpace { data: vec![u32_bytes(&[5]), vec![0u8; 16]], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(words(&bufs.data[1]), vec![1000, 9, 9, 9]);
+    assert_eq!(words(&bufs.data[0]), vec![9]);
+    // the slot holds 0: every thread fails and `expected` becomes 0
+    let mut bufs = BufferSpace { data: vec![u32_bytes(&[0]), u32_bytes(&[77; 4])], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(words(&bufs.data[1]), vec![0, 0, 0, 0]);
+    assert_eq!(words(&bufs.data[0]), vec![0]);
+}
+
+#[test]
+fn every_other_atomic_operation() {
+    // 16: sub, and, or, xor, unsigned max and min, store, load, signed add
+    let (m, e) = load(include_bytes!("data/samples/16_more_atomics.metallib"), "k_more_atomics");
+    let n = 40u32;
+    let u = u32_bytes(&[100, u32::MAX, 0, 0, 0, u32::MAX]);
+    let i: Vec<u8> = [0i32, 7, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut bufs = BufferSpace { data: vec![u, i], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [2, 1, 1], threads_per_threadgroup: [20, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let u = words(&bufs.data[0]);
+    let xor_all = (0..n).fold(0, |a, g| a ^ g);
+    assert_eq!(u, vec![100 - n, 0, u32::MAX, xor_all, n - 1, 0]);
+    let i: Vec<i32> = bufs.data[1].chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
+    // the last thread stored 39; every thread added the 7 that it loaded
+    assert_eq!(i, vec![39, 7, 7 * n as i32]);
+}
+
+#[test]
+fn atomic_in_threadgroup_memory_through_a_constant_address() {
+    // 17: an `atomic_uint` threadgroup variable, reached through a constant getelementptr
+    let (m, e) = load(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), "k_threadgroup_atomics");
+    assert_eq!(static_threadgroup_bytes(&m), 4);
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 12]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [3, 1, 1], threads_per_threadgroup: [8, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    // each group counted its own 8 threads: the counter is private to a group
+    assert_eq!(words(&bufs.data[0]), vec![8, 8, 8]);
+}
+
+#[test]
+fn more_simd_group_functions() {
+    // 18: min, max, prefix sums, broadcast, shuffles, all, any (40 threads: a group of 32 and one of 8)
+    let (m, e) = load(include_bytes!("data/samples/18_simd_more.metallib"), "k_simd_more");
+    let n = 40usize;
+    let mut bufs = BufferSpace { data: vec![vec![0u8; n * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [n as u32, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = floats(&bufs.data[0]);
+    for (base, count) in [(0usize, 32usize), (32, 8)] {
+        let v: Vec<f32> = (0..count).map(|k| (base + k) as f32).collect();
+        let (mn, mx) = (v[0], v[count - 1]);
+        for i in 1..count - 1 {
+            // lanes at the edge ask a shuffle for a lane that does not exist (undefined in Metal): skipped
+            let inclusive: f32 = v[..=i].iter().sum();
+            let exclusive: f32 = v[..i].iter().sum();
+            let c = v[0] + v[i ^ 1] + v[i + 1] + v[i - 1];
+            let want = (mn + mx) + (inclusive + exclusive) + c + (1.0 + 0.0);
+            assert_eq!(out[base + i], want, "lane {i} of the group starting at {base}");
+        }
+    }
+}
+
+#[test]
+fn simd_ballot_gives_a_lane_mask() {
+    // 19: out[gid] = ballot(gid > 3) truncated to 32 bits
+    let (m, e) = load(include_bytes!("data/samples/19_simd_ballot.metallib"), "k_ballot");
+    let n = 40usize;
+    let mut bufs = BufferSpace { data: vec![vec![0u8; n * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [n as u32, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = words(&bufs.data[0]);
+    for g in 0..n {
+        // the first group has gids 0..31 (lanes 4..31 vote true), the second has gids 32..39 (all vote true)
+        let want = if g < 32 { 0xFFFF_FFF0 } else { 0xFF };
+        assert_eq!(out[g], want, "thread {g}");
+    }
 }

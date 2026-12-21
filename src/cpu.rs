@@ -341,7 +341,27 @@ pub enum Event {
     /// the thread reached a threadgroup barrier and waits for the others
     Barrier,
     /// the thread reached a SIMD-group function and waits for the other lanes
-    Simd { name: String, arg: Val, result: Option<ValueId> },
+    Simd { name: String, args: Vec<Val>, result: Option<ValueId> },
+}
+
+/// SIMD-group operations the CPU backend knows (the part of the name after `air.simd_` and before the type).
+const SIMD_OPS: &[(&str, usize)] = &[
+    ("sum", 1),
+    ("min", 1),
+    ("max", 1),
+    ("prefix_inclusive_sum", 1),
+    ("prefix_exclusive_sum", 1),
+    ("broadcast_first", 1),
+    ("shuffle", 2),
+    ("shuffle_down", 2),
+    ("shuffle_up", 2),
+    ("all", 1),
+    ("any", 1),
+    ("ballot", 1),
+];
+
+fn simd_op(name: &str) -> Option<&str> {
+    name.strip_prefix("air.simd_")?.split('.').next()
 }
 
 /// Bytes of static threadgroup memory (variables in address space 3) the module declares.
@@ -495,6 +515,18 @@ impl<'a> Exec<'a> {
                     out.push(self.scalar_from_raw(elem, r)?);
                 }
                 if matches!(m.ty(ty), Type::Vector { .. }) { Val::Vec(out) } else { Val::Agg(out) }
+            }
+            Const::Gep { src_ty, ops } => {
+                let Some(((_, base), rest)) = ops.split_first() else { return bail("empty constant address expression") };
+                let Val::Ptr(p) = self.eval_const(*base)? else { return bail("a constant address expression does not start from a pointer") };
+                let mut idx = Vec::new();
+                for (_, i) in rest {
+                    match self.eval_const(*i)? {
+                        Val::Int { bits, v } => idx.push(sext(v, bits)),
+                        _ => return bail("constant address index is not an integer"),
+                    }
+                }
+                Val::Ptr(self.gep_walk(p, *src_ty, &idx)?)
             }
             Const::Other(code) => return bail(format!("unsupported constant expression (record {code})")),
         };
@@ -691,6 +723,41 @@ impl<'a> Exec<'a> {
         self.mem_write(bufs, p, &tmp)
     }
 
+    /// Move a pointer to `elem` by `getelementptr` indices.
+    fn gep_walk(&self, mut p: Ptr, elem: TypeId, indices: &[i64]) -> Res<Ptr> {
+        let m = self.m;
+        let mut cur = elem;
+        for (n, &k) in indices.iter().enumerate() {
+            if n == 0 {
+                let s = layout::size_of(m, cur).ok_or_else(|| ExecError("cannot lay out type".into()))? as i64;
+                p.off = p.off.wrapping_add(k.wrapping_mul(s));
+                continue;
+            }
+            match m.ty(cur).clone() {
+                Type::Struct { elems, packed, .. } => {
+                    let offs = layout::struct_offsets(m, &elems, packed).ok_or_else(|| ExecError("cannot lay out struct".into()))?;
+                    let k = k as usize;
+                    if k >= elems.len() {
+                        return bail("struct index out of range");
+                    }
+                    p.off = p.off.wrapping_add(offs[k] as i64);
+                    cur = elems[k];
+                }
+                Type::Array { elem, .. } => {
+                    let s = layout::size_of(m, elem).ok_or_else(|| ExecError("cannot lay out type".into()))? as i64;
+                    p.off = p.off.wrapping_add(k.wrapping_mul(s));
+                    cur = elem;
+                }
+                Type::Vector { elem, .. } => {
+                    p.off = p.off.wrapping_add(k.wrapping_mul(scalar_bytes(m, elem)? as i64));
+                    cur = elem;
+                }
+                _ => return bail("address index into a non-aggregate type"),
+            }
+        }
+        Ok(p)
+    }
+
     fn ptr_of(&mut self, id: ValueId) -> Res<Ptr> {
         match self.get(id)? {
             Val::Ptr(p) => Ok(p),
@@ -775,12 +842,16 @@ impl<'a> Exec<'a> {
                                 return Ok(Event::Barrier);
                             }
                             if name.starts_with("air.simd_") {
-                                if !name.starts_with("air.simd_sum.") || args.len() != 1 {
+                                let wanted = simd_op(&name).and_then(|op| SIMD_OPS.iter().find(|(n, _)| *n == op)).map(|(_, c)| *c);
+                                if wanted != Some(args.len()) {
                                     return bail(format!("SIMD function '{name}' is not implemented yet"));
                                 }
-                                let arg = self.get(args[0])?;
+                                let mut vals = Vec::new();
+                                for a in args {
+                                    vals.push(self.get(*a)?);
+                                }
                                 self.ip += 1;
-                                return Ok(Event::Simd { name, arg, result: inst.result });
+                                return Ok(Event::Simd { name, args: vals, result: inst.result });
                             }
                         }
                         let Flow::Next = self.exec(inst, bufs)?;
@@ -829,48 +900,20 @@ impl<'a> Exec<'a> {
                 self.set(res, Val::Ptr(p));
             }
             Op::Gep { base, indices } => {
-                let mut p = self.ptr_of(*base)?;
+                let p = self.ptr_of(*base)?;
                 let bty = self.val_type(*base)?;
-                let mut cur = match m.ty(bty) {
+                let elem = match m.ty(bty) {
                     Type::Ptr { elem, .. } => *elem,
                     _ => return bail("address calculation on a non-pointer"),
                 };
-                let mut first = true;
+                let mut idx = Vec::with_capacity(indices.len());
                 for ix in indices {
-                    let iv = self.get(*ix)?;
-                    let (bits, raw) = match iv {
-                        Val::Int { bits, v } => (bits, v),
+                    match self.get(*ix)? {
+                        Val::Int { bits, v } => idx.push(sext(v, bits)),
                         _ => return bail("address index is not an integer"),
-                    };
-                    let k = sext(raw, bits);
-                    if first {
-                        let s = layout::size_of(m, cur).ok_or_else(|| ExecError("cannot lay out type".into()))? as i64;
-                        p.off = p.off.wrapping_add(k.wrapping_mul(s));
-                        first = false;
-                        continue;
-                    }
-                    match m.ty(cur).clone() {
-                        Type::Struct { elems, packed, .. } => {
-                            let offs = layout::struct_offsets(m, &elems, packed).ok_or_else(|| ExecError("cannot lay out struct".into()))?;
-                            let k = k as usize;
-                            if k >= elems.len() {
-                                return bail("struct index out of range");
-                            }
-                            p.off = p.off.wrapping_add(offs[k] as i64);
-                            cur = elems[k];
-                        }
-                        Type::Array { elem, .. } => {
-                            let s = layout::size_of(m, elem).ok_or_else(|| ExecError("cannot lay out type".into()))? as i64;
-                            p.off = p.off.wrapping_add(k.wrapping_mul(s));
-                            cur = elem;
-                        }
-                        Type::Vector { elem, .. } => {
-                            p.off = p.off.wrapping_add(k.wrapping_mul(scalar_bytes(m, elem)? as i64));
-                            cur = elem;
-                        }
-                        _ => return bail("address index into a non-aggregate type"),
                     }
                 }
+                let p = self.gep_walk(p, elem, &idx)?;
                 self.set(res, Val::Ptr(p));
             }
             Op::Load { ptr } => {
@@ -990,7 +1033,7 @@ impl<'a> Exec<'a> {
             return bail("a barrier can only run as part of a compute dispatch");
         }
         if let Some(rest) = name.strip_prefix("air.atomic.") {
-            return self.atomic_call(bufs, rest, &a).map(Some);
+            return self.atomic_call(bufs, rest, &a);
         }
         let _ = arg_ids;
         if let Some(rest) = name.strip_prefix("air.convert.") {
@@ -999,53 +1042,94 @@ impl<'a> Exec<'a> {
         intrinsic(name, &a).map(Some)
     }
 
-    /// `air.atomic.<space>.<op>[.<s|u>].<type>(pointer, value, ordering, scope, flag)`.
-    /// Returns the value that was in memory before. Threads run one at a time
-    /// here, so every atomic is trivially atomic.
-    fn atomic_call(&mut self, bufs: &mut BufferSpace, rest: &str, a: &[Val]) -> Res<Val> {
+    /// `air.atomic.<global|local>.<op>[.<s|u>].<type>(pointer, value, ordering, scope, flag)`.
+    /// Also `load`, `store` and `cmpxchg.weak`. Operations return the value that
+    /// was in memory before. Threads run one at a time here, so every atomic is
+    /// trivially atomic.
+    fn atomic_call(&mut self, bufs: &mut BufferSpace, rest: &str, a: &[Val]) -> Res<Option<Val>> {
         let parts: Vec<&str> = rest.split('.').collect();
-        if parts.len() < 3 {
+        if parts.len() < 3 || !matches!(parts[0], "global" | "local") {
             return bail(format!("unsupported atomic function 'air.atomic.{rest}'"));
         }
         let op = parts[1];
-        if op == "cmpxchg" {
-            return bail("compare-exchange atomics are not implemented yet (the meaning of their result is not confirmed on a real sample)");
-        }
         let bits = parts[parts.len() - 1]
             .strip_prefix('i')
             .and_then(|b| b.parse::<u32>().ok())
             .filter(|b| matches!(b, 32 | 64))
             .ok_or_else(|| ExecError(format!("unsupported atomic type in 'air.atomic.{rest}'")))?;
-        let signed = parts.len() == 4 && parts[2] == "s";
-        let (Some(Val::Ptr(p)), Some(Val::Int { v: operand, .. })) = (a.first(), a.get(1)) else {
-            return bail("an atomic needs a pointer and an integer value");
-        };
         let n = (bits / 8) as usize;
-        let old_bytes = self.mem_slice(bufs, *p, n)?;
-        let mut raw = [0u8; 8];
-        raw[..n].copy_from_slice(old_bytes);
-        let old = u64::from_le_bytes(raw);
-        let new = match op {
-            "add" => old.wrapping_add(*operand) & mask(bits),
-            "min" => {
-                if signed {
-                    if sext(old, bits) <= sext(*operand, bits) { old } else { *operand }
-                } else {
-                    old.min(*operand)
-                }
-            }
-            "max" => {
-                if signed {
-                    if sext(old, bits) >= sext(*operand, bits) { old } else { *operand }
-                } else {
-                    old.max(*operand)
-                }
-            }
-            "xchg" => *operand,
-            other => return bail(format!("atomic operation '{other}' is not implemented yet")),
+        let Some(Val::Ptr(p)) = a.first() else { return bail("an atomic needs a pointer") };
+        let p = *p;
+        let read = |me: &Self, bufs: &BufferSpace, at: Ptr| -> Res<u64> {
+            let mut raw = [0u8; 8];
+            raw[..n].copy_from_slice(me.mem_slice(bufs, at, n)?);
+            Ok(u64::from_le_bytes(raw))
         };
-        self.mem_write(bufs, *p, &new.to_le_bytes()[..n])?;
-        Ok(Val::Int { bits, v: old })
+        let int_arg = |i: usize| -> Res<u64> {
+            match a.get(i) {
+                Some(Val::Int { v, .. }) => Ok(*v),
+                _ => bail("an atomic needs an integer value"),
+            }
+        };
+        match op {
+            "load" => {
+                let v = read(self, bufs, p)?;
+                Ok(Some(Val::Int { bits, v }))
+            }
+            "store" => {
+                let v = int_arg(1)? & mask(bits);
+                self.mem_write(bufs, p, &v.to_le_bytes()[..n])?;
+                Ok(None)
+            }
+            "cmpxchg" => {
+                // (pointer, expected pointer, desired, ...) returns the old value; when the
+                // old value is not the expected one it is also stored into `expected`
+                if parts[2] != "weak" {
+                    return bail(format!("atomic function 'air.atomic.{rest}' is not implemented yet (only the weak form has been seen)"));
+                }
+                let Some(Val::Ptr(exp_ptr)) = a.get(1) else { return bail("compare-exchange needs a pointer to the expected value") };
+                let exp_ptr = *exp_ptr;
+                let desired = int_arg(2)? & mask(bits);
+                let old = read(self, bufs, p)?;
+                let expected = read(self, bufs, exp_ptr)?;
+                if old == expected {
+                    self.mem_write(bufs, p, &desired.to_le_bytes()[..n])?;
+                } else {
+                    self.mem_write(bufs, exp_ptr, &old.to_le_bytes()[..n])?;
+                }
+                Ok(Some(Val::Int { bits, v: old }))
+            }
+            _ => {
+                let signed = parts.len() == 4 && parts[2] == "s";
+                let operand = int_arg(1)? & mask(bits);
+                let old = read(self, bufs, p)?;
+                let new = match op {
+                    "add" => old.wrapping_add(operand),
+                    "sub" => old.wrapping_sub(operand),
+                    "and" => old & operand,
+                    "or" => old | operand,
+                    "xor" => old ^ operand,
+                    "xchg" => operand,
+                    "min" => {
+                        if signed {
+                            if sext(old, bits) <= sext(operand, bits) { old } else { operand }
+                        } else {
+                            old.min(operand)
+                        }
+                    }
+                    "max" => {
+                        if signed {
+                            if sext(old, bits) >= sext(operand, bits) { old } else { operand }
+                        } else {
+                            old.max(operand)
+                        }
+                    }
+                    other => return bail(format!("atomic operation '{other}' is not implemented yet")),
+                } & mask(bits);
+                self.mem_write(bufs, p, &new.to_le_bytes()[..n])?;
+                Ok(Some(Val::Int { bits, v: old }))
+            }
+        }
     }
 
     /// `air.convert.<dst kind>.<dst type>.<src kind>.<src type>`; kinds: f, s, u.
@@ -1443,23 +1527,98 @@ pub struct Dispatch {
 enum Status {
     Ready,
     Barrier,
-    Simd { name: String, arg: Val, result: Option<ValueId> },
+    Simd { name: String, args: Vec<Val>, result: Option<ValueId> },
     Done,
 }
 
-fn simd_reduce(name: &str, args: &[Val]) -> Res<Val> {
-    if !name.starts_with("air.simd_sum.") {
-        return bail(format!("SIMD function '{name}' is not implemented yet"));
+fn zero_like(v: &Val) -> Res<Val> {
+    Ok(match v {
+        Val::Float(_) => Val::Float(0.0),
+        Val::Half(_) => Val::Half(0.0),
+        Val::Double(_) => Val::Double(0.0),
+        Val::Int { bits, .. } => Val::Int { bits: *bits, v: 0 },
+        _ => return bail("SIMD functions on vectors are not implemented yet"),
+    })
+}
+
+fn add_vals(a: &Val, b: &Val) -> Res<Val> {
+    match a {
+        Val::Int { .. } => bin_val(BinOp::Add, a, b),
+        _ => bin_val(BinOp::FAdd, a, b),
     }
-    match &args[0] {
-        Val::Float(_) => Ok(Val::Float(args.iter().filter_map(|v| v.as_f32()).fold(0.0f32, |a, b| a + b))),
-        Val::Half(_) => Ok(Val::Half(round_half(args.iter().filter_map(|v| v.as_f32()).fold(0.0f32, |a, b| a + b)))),
-        Val::Double(_) => Ok(Val::Double(args.iter().map(|v| fval(v).unwrap_or(0.0)).sum())),
-        Val::Int { bits, .. } => {
-            let sum = args.iter().filter_map(|v| v.as_u64()).fold(0u64, |a, b| a.wrapping_add(b));
-            Ok(Val::Int { bits: *bits, v: sum & mask(*bits) })
+}
+
+/// The result of a SIMD-group function for every lane that took part.
+/// `lanes` holds (lane number, arguments), in lane order.
+fn simd_compute(name: &str, lanes: &[(u32, Vec<Val>)]) -> Res<Vec<Val>> {
+    let op = simd_op(name).ok_or_else(|| ExecError(format!("SIMD function '{name}' is not implemented yet")))?;
+    let n = lanes.len();
+    let value = |i: usize| &lanes[i].1[0];
+    match op {
+        "sum" => {
+            let mut acc = value(0).clone();
+            for i in 1..n {
+                acc = add_vals(&acc, value(i))?;
+            }
+            Ok(vec![acc; n])
         }
-        _ => bail("SIMD functions on vectors are not implemented yet"),
+        "min" | "max" => {
+            let mut acc = value(0).clone();
+            for i in 1..n {
+                let (x, y) = (fval(&acc)?, fval(value(i))?);
+                let pick = if op == "min" { y < x } else { y > x };
+                if pick {
+                    acc = value(i).clone();
+                }
+            }
+            Ok(vec![acc; n])
+        }
+        "prefix_inclusive_sum" | "prefix_exclusive_sum" => {
+            let mut run = zero_like(value(0))?;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                if op == "prefix_exclusive_sum" {
+                    out.push(run.clone());
+                    run = add_vals(&run, value(i))?;
+                } else {
+                    run = add_vals(&run, value(i))?;
+                    out.push(run.clone());
+                }
+            }
+            Ok(out)
+        }
+        "broadcast_first" => Ok(vec![value(0).clone(); n]),
+        "shuffle" | "shuffle_down" | "shuffle_up" => {
+            // A lane that asks for a lane that does not exist (out of range, or already
+            // finished) gets its own value: Metal leaves that case undefined.
+            let mut out = Vec::with_capacity(n);
+            for (i, (id, args)) in lanes.iter().enumerate() {
+                let delta = args[1].as_u64().ok_or_else(|| ExecError("shuffle needs an integer lane".into()))?;
+                let src = match op {
+                    "shuffle" => Some(delta),
+                    "shuffle_down" => (*id as u64).checked_add(delta),
+                    _ => (*id as u64).checked_sub(delta),
+                };
+                let found = src.and_then(|s| lanes.iter().position(|(l, _)| *l as u64 == s));
+                out.push(value(found.unwrap_or(i)).clone());
+            }
+            Ok(out)
+        }
+        "all" | "any" => {
+            let bit = |i: usize| value(i).as_u64().unwrap_or(0) & 1 != 0;
+            let r = if op == "all" { (0..n).all(bit) } else { (0..n).any(bit) };
+            Ok(vec![Val::Int { bits: 1, v: r as u64 }; n])
+        }
+        "ballot" => {
+            let mut m = 0u64;
+            for (i, (id, _)) in lanes.iter().enumerate() {
+                if value(i).as_u64().unwrap_or(0) & 1 != 0 && *id < 64 {
+                    m |= 1 << id;
+                }
+            }
+            Ok(vec![Val::Int { bits: 64, v: m }; n])
+        }
+        _ => bail(format!("SIMD function '{name}' is not implemented yet")),
     }
 }
 
@@ -1478,7 +1637,7 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
                 status[t] = match ev? {
                     Event::Done(_) => Status::Done,
                     Event::Barrier => Status::Barrier,
-                    Event::Simd { name, arg, result } => Status::Simd { name, arg, result },
+                    Event::Simd { name, args, result } => Status::Simd { name, args, result },
                 };
             }
         }
@@ -1504,14 +1663,14 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
                 _ => continue,
             };
             if lanes.iter().all(|&t| matches!(&status[t], Status::Simd { name, .. } if *name == first)) {
-                let args: Vec<Val> = lanes
+                let inputs: Vec<(u32, Vec<Val>)> = lanes
                     .iter()
-                    .filter_map(|&t| if let Status::Simd { arg, .. } = &status[t] { Some(arg.clone()) } else { None })
+                    .filter_map(|&t| if let Status::Simd { args, .. } = &status[t] { Some(((t - lo) as u32, args.clone())) } else { None })
                     .collect();
-                let total = simd_reduce(&first, &args)?;
-                for &t in &lanes {
+                let results = simd_compute(&first, &inputs)?;
+                for (k, &t) in lanes.iter().enumerate() {
                     if let Status::Simd { result: Some(r), .. } = &status[t] {
-                        exec.deliver(&mut states[t], *r, total.clone());
+                        exec.deliver(&mut states[t], *r, results[k].clone());
                     }
                     status[t] = Status::Ready;
                 }

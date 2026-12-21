@@ -42,13 +42,17 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `10_packed_and_instances` | `packed_float3`, instance id, flat varying, point size | CPU backend, translator |
 | `11_compute_builtins_2d` | the same built-ins with `uint2` | CPU backend, translator |
 | `12_threadgroup_reduce` | threadgroup memory (argument and static) and barriers | CPU backend, API |
-| `13_atomics` | atomic add, min, max, exchange (and compare-exchange, not implemented yet) | CPU backend |
+| `13_atomics` | atomic add, min, max, exchange, compare-exchange | CPU backend |
 | `14_simd` | `simd_sum` and the SIMD-group built-ins | CPU backend |
-| `15_cas` | compare-exchange: a loop, and one with a non-zero expected value | not yet used: to learn what the result means |
-| `16_more_atomics` | sub, and, or, xor, load, store, unsigned min and max | not yet used |
-| `17_threadgroup_atomics` | an atomic variable in threadgroup memory | not yet used |
-| `18_simd_more` | min, max, prefix sums, broadcast, shuffles, any, all | not yet used |
-| `19_simd_ballot` | `simd_ballot` | not yet used |
+| `15_cas` | compare-exchange: a loop, and one with a non-zero expected value (this showed that the call returns the old value) | CPU backend |
+| `16_more_atomics` | sub, and, or, xor, load, store, unsigned min and max | CPU backend |
+| `17_threadgroup_atomics` | an atomic variable in threadgroup memory, reached through a constant address | CPU backend |
+| `18_simd_more` | min, max, prefix sums, broadcast, shuffles, any, all | CPU backend |
+| `19_simd_ballot` | `simd_ballot` | CPU backend |
+| `20_texture_read_write` | texture read, write and size queries in a kernel | not yet used: to learn the real AIR for textures |
+| `21_texture_sample_variants` | sampling with filter, address mode, level, bias, gradient, and a texture array | not yet used |
+| `22_depth_and_cube` | depth comparison sampling and a cube map | not yet used |
+| `23_render_outputs` | several render targets, depth output, discard, primitive id | not yet used |
 
 ## Test files
 

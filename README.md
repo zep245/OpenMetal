@@ -24,8 +24,7 @@ This is early work. It is honest to say what is and is not there:
 | Single vertex or fragment function runs (CPU backend) | works |
 | Render pipelines, draw calls, rasterizer | not yet |
 | Textures and samplers | not yet |
-| Threadgroup memory and barriers (cooperative scheduling), `add/min/max/xchg` atomics, `simd_sum` | works (CPU backend) |
-| Compare-exchange and the other atomics, most SIMD-group functions | not yet (waiting for real samples) |
+| Threadgroup memory and barriers (cooperative scheduling), all common atomics including compare-exchange, SIMD-group functions (sum, min, max, prefix sums, shuffles, vote, ballot) | works (CPU backend) |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
 | Real GPU backends | not planned in this repository |
 

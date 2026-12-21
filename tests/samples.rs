@@ -133,3 +133,14 @@ fn translator_refuses_what_the_cpu_backend_runs() {
     must_fail_named(atomics, "k_atomics", "air.atomic");
     must_fail_named(include_bytes!("data/samples/14_simd.metallib"), "k_simd", "simdgroup");
 }
+
+#[test]
+fn translator_refuses_the_rest_of_the_atomic_and_simd_samples() {
+    let cas = include_bytes!("data/samples/15_cas.metallib");
+    must_fail_named(cas, "k_cas_loop", "control flow");
+    must_fail_named(cas, "k_cas_nonzero", "air.atomic");
+    must_fail_named(include_bytes!("data/samples/16_more_atomics.metallib"), "k_more_atomics", "air.atomic");
+    must_fail_named(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), "k_threadgroup_atomics", "control flow");
+    must_fail_named(include_bytes!("data/samples/18_simd_more.metallib"), "k_simd_more", "simdgroup");
+    must_fail_named(include_bytes!("data/samples/19_simd_ballot.metallib"), "k_ballot", "air.simd_ballot");
+}

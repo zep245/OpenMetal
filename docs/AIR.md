@@ -201,13 +201,32 @@ threadgroup flag), the second was always 1.
 returns the value that was in memory before. Seen: `add.u.i32`, `add.s.i32`,
 `max.s.i32`, `min.s.i32`, `xchg.i32` (no sign letter), with ordering 0
 (relaxed), scope 2 and flag `true`.
-Compare-exchange: `air.atomic.global.cmpxchg.weak.i32(pointer, i32* expected, i32 desired, i32 success order, i32 failure order, i32 scope, i1 flag)`
-returns an `i32`. **What that result means is not confirmed** (the shader that
-used it compared it with 0 in a way that fits both "old value" and "0 means
-success"); a new sample is needed.
+Also seen: `sub.u`, `and.u`, `or.u`, `xor.u`, `max.u`, `min.u`, `load.i32(pointer, order, scope, flag)`
+(returns the value) and `store.i32(pointer, value, order, scope, flag)` (returns
+void). In threadgroup memory the same operations are named `air.atomic.local.*`
+and take `i32 addrspace(3)*` (seen: `add.u`, `load`, `store`).
 
-**SIMD-group functions** (observed): `air.simd_sum.f32(float)`; the sum of the
-argument over the lanes of the group.
+Compare-exchange: `air.atomic.global.cmpxchg.weak.i32(pointer, i32* expected, i32 desired, i32 success order, i32 failure order, i32 scope, i1 flag)`
+**returns the value that was in memory (the old value)**. The success test in
+the surrounding code is `result == expected_before_the_call` (seen with expected
+5: `icmp eq %result, 5`). When the exchange fails, the call also **writes the old
+value into `*expected`**; the compare-exchange loop reads it back for the next
+try. Only the `weak` form has been seen.
+
+**SIMD-group functions** (observed). All take the value of the lane; shuffles
+take a second `i16` argument (a lane number, or a distance):
+
+| Function | Meaning |
+| --- | --- |
+| `air.simd_sum.f32`, `air.simd_min.f32`, `air.simd_max.f32` | reduction over the lanes |
+| `air.simd_prefix_inclusive_sum.f32`, `air.simd_prefix_exclusive_sum.f32` | running sum over the lanes before (and including) this one |
+| `air.simd_broadcast_first.f32` | the value of the first lane |
+| `air.simd_shuffle.f32(value, i16 lane)`, `air.simd_shuffle_down.f32(value, i16 delta)`, `air.simd_shuffle_up.f32(value, i16 delta)` | the value of another lane |
+| `air.simd_all(i1)`, `air.simd_any(i1)` | `i1` reductions (no type suffix) |
+| `air.simd_ballot.i64(i1)` | an `i64` with one bit per lane |
+
+Apple's public description leaves a shuffle to a lane that does not exist
+undefined; OpenMetal gives such a lane its own value.
 
 `smoothstep`, `step` and `normalize` did not appear as calls: the compiler
 expanded them into ordinary instructions.
@@ -240,6 +259,10 @@ two `float3` (32, 16); `float3` (16, 16); `float4` (16, 16); `uint` and
 - Instructions carry fast-math flags (`fadd fast`). OpenMetal ignores them.
 - Calls and loads carry alias metadata (`!alias.scope`, `!noalias`, `!tbaa`)
   and arguments carry attributes (`"air-buffer-no-alias"`). All of it is ignored.
+- Pointers into threadgroup variables are passed as constant address
+  expressions (`getelementptr inbounds (@var, i64 0, i32 0)` written inside the
+  call). In the bitcode they are constant records `CE_INBOUNDS_GEP`:
+  `[source type, (type, value id) of the base, then of each index]`.
 - The compiler turns small constant arrays and `smoothstep`/`step`/`normalize`
   into ordinary instructions, so they are not calls.
 
@@ -247,5 +270,5 @@ two `float3` (32, 16); `float3` (16, 16); `float4` (16, 16); `uint` and
 
 - The six unknown header bytes.
 - The public and private metadata sections (empty so far).
-- Details of textures, samplers, atomics, threadgroup memory and barriers.
+- Details of textures and samplers; the integer forms of the SIMD-group functions; the `strong` compare-exchange; 64-bit atomics.
 - Anything about newer Metal 4 features such as argument tables.

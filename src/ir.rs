@@ -60,6 +60,9 @@ pub enum Const {
     Aggregate(Vec<ValueId>),
     /// Elements of a constant vector/array of numbers (raw ints or float bits).
     Data(Vec<u64>),
+    /// A constant address calculation, e.g. `getelementptr inbounds (@var, 0, 0)`:
+    /// the source element type and (type, value id) of the base and of each index.
+    Gep { src_ty: TypeId, ops: Vec<(TypeId, ValueId)> },
     /// A constant expression or string we do not decode.
     Other(u32),
 }
@@ -412,6 +415,11 @@ impl Module {
                 6 => Const::Float(o.first().copied().unwrap_or(0)),
                 7 => Const::Aggregate(o.iter().map(|&v| v as ValueId).collect()),
                 22 => Const::Data(o.clone()),
+                // CE_GEP and CE_INBOUNDS_GEP: [source type, (type, value)...]
+                12 | 20 if o.len() >= 3 && o.len() % 2 == 1 => Const::Gep {
+                    src_ty: o[0] as TypeId,
+                    ops: o[1..].chunks(2).map(|p| (p[0] as TypeId, p[1] as ValueId)).collect(),
+                },
                 c => Const::Other(c),
             };
             vals.push(Value { ty: cur, kind: ValueKind::Const(c) });
