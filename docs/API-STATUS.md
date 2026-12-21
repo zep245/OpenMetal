@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **53** of them (2.9%).
+OpenMetal implements **57** of them (3.1%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -46,7 +46,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandBuffer` | `waitUntilCompleted` | `CommandBuffer::wait_until_completed` | implemented |  |
 | `MTLCommandBuffer` | `addCompletedHandler:` | `CommandBuffer::add_completed_handler` | implemented |  |
 | `MTLCommandBuffer` | `computeCommandEncoder` | `CommandBuffer::new_compute_command_encoder` | implemented |  |
-| `MTLCommandEncoder` | `endEncoding` | `ComputeCommandEncoder::end_encoding` | implemented |  |
+| `MTLCommandEncoder` | `endEncoding` | `BlitCommandEncoder::end_encoding` | implemented |  |
 | `MTLComputeCommandEncoder` | `setComputePipelineState:` | `ComputeCommandEncoder::set_compute_pipeline_state` | implemented |  |
 | `MTLComputeCommandEncoder` | `setBuffer:offset:atIndex:` | `ComputeCommandEncoder::set_buffer` | implemented |  |
 | `MTLComputeCommandEncoder` | `setBytes:length:atIndex:` | `ComputeCommandEncoder::set_bytes` | implemented |  |
@@ -68,6 +68,10 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderCommandEncoder` | `setFragmentBuffer:offset:atIndex:` | `RenderCommandEncoder::set_fragment_buffer` | implemented |  |
 | `MTLRenderCommandEncoder` | `setFragmentTexture:atIndex:` | `RenderCommandEncoder::set_fragment_texture` | implemented |  |
 | `MTLRenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:` | `RenderCommandEncoder::draw_triangles` | partial | triangle lists only |
+| `MTLCommandBuffer` | `blitCommandEncoder` | `CommandBuffer::new_blit_command_encoder` | implemented |  |
+| `MTLBlitCommandEncoder` | `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:` | `BlitCommandEncoder::copy_from_buffer` | implemented | same-buffer ranges must not overlap, as in Metal |
+| `MTLBlitCommandEncoder` | `fillBuffer:range:value:` | `BlitCommandEncoder::fill_buffer` | implemented |  |
+| `MTLBlitCommandEncoder` | `synchronizeResource:` | `BlitCommandEncoder::synchronize_resource` | partial | buffers only; a no-op apart from the storage-mode check |
 
 ## Coverage by area
 
@@ -76,7 +80,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 5 |
 | Device and other | 18 | 212 | 12 |
-| Command queues, buffers and encoders | 23 | 204 | 12 |
+| Command queues, buffers and encoders | 23 | 204 | 16 |
 | Textures, samplers and pixel formats | 30 | 166 | 6 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 4 |
@@ -180,7 +184,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
 | `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
 | `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
-| `MTLBlitCommandEncoder` | protocol | 24 | 0 | MTLBlitCommandEncoder.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 3 | MTLBlitCommandEncoder.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
@@ -190,7 +194,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
 | `MTLCommandBufferDescriptor` | interface | 3 | 0 | MTLCommandBuffer.h |
 | `MTLCommandBufferEncoderInfo` | protocol | 3 | 0 | MTLCommandBuffer.h |
-| `MTLCommandBuffer` | protocol | 38 | 9 | MTLCommandBuffer.h |
+| `MTLCommandBuffer` | protocol | 38 | 10 | MTLCommandBuffer.h |
 | `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |

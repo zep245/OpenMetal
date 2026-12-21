@@ -670,6 +670,20 @@ impl CommandBuffer {
         })
     }
 
+    /// `blitCommandEncoder`
+    pub fn new_blit_command_encoder(&self) -> Result<BlitCommandEncoder> {
+        let mut c = self.inner.lock().unwrap();
+        if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
+            return invalid("the command buffer was already committed");
+        }
+        if c.encoder_open {
+            return invalid("another encoder is still open: call end_encoding first");
+        }
+        c.encoder_open = true;
+        drop(c);
+        Ok(BlitCommandEncoder { cb: self.clone(), ops: Vec::new(), ended: false })
+    }
+
     /// `computeCommandEncoder`
     pub fn new_compute_command_encoder(&self) -> Result<ComputeCommandEncoder> {
         let mut c = self.inner.lock().unwrap();
@@ -715,6 +729,7 @@ impl CommandBuffer {
             let result = match call {
                 Command::Compute(c) => c.run(),
                 Command::Render(r) => r.run(),
+                Command::Blit(b) => b.run(),
             };
             if let Err(e) = result {
                 failure = Some(e);
@@ -824,6 +839,7 @@ impl Resources {
 enum Command {
     Compute(ComputeCall),
     Render(RenderPass),
+    Blit(BlitOp),
 }
 
 struct ComputeCall {
@@ -979,6 +995,102 @@ impl ComputeCommandEncoder {
         let mut c = self.cb.inner.lock().unwrap();
         c.commands.extend(std::mem::take(&mut self.calls).into_iter().map(Command::Compute));
         c.encoder_open = false;
+    }
+}
+
+// -------------------------------------------------------------------- blit
+
+enum BlitOp {
+    Copy { src: Buffer, src_offset: usize, dst: Buffer, dst_offset: usize, size: usize },
+    Fill { buffer: Buffer, start: usize, end: usize, value: u8 },
+}
+
+impl BlitOp {
+    fn run(&self) -> Result<()> {
+        match self {
+            BlitOp::Copy { src, src_offset, dst, dst_offset, size } => {
+                if Arc::ptr_eq(&src.inner, &dst.inner) {
+                    // same buffer: ranges were checked not to overlap
+                    let mut d = dst.inner.data.lock().unwrap();
+                    d.copy_within(*src_offset..*src_offset + *size, *dst_offset);
+                } else {
+                    let s = src.inner.data.lock().unwrap();
+                    let mut d = dst.inner.data.lock().unwrap();
+                    d[*dst_offset..*dst_offset + *size].copy_from_slice(&s[*src_offset..*src_offset + *size]);
+                }
+            }
+            BlitOp::Fill { buffer, start, end, value } => {
+                buffer.inner.data.lock().unwrap()[*start..*end].fill(*value);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `MTLBlitCommandEncoder`
+pub struct BlitCommandEncoder {
+    cb: CommandBuffer,
+    ops: Vec<BlitOp>,
+    ended: bool,
+}
+
+impl BlitCommandEncoder {
+    /// `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`
+    pub fn copy_from_buffer(&mut self, src: &Buffer, src_offset: usize, dst: &Buffer, dst_offset: usize, size: usize) -> Result<()> {
+        if src_offset.checked_add(size).map_or(true, |e| e > src.length()) {
+            return invalid("the source range is outside the source buffer");
+        }
+        if dst_offset.checked_add(size).map_or(true, |e| e > dst.length()) {
+            return invalid("the destination range is outside the destination buffer");
+        }
+        if Arc::ptr_eq(&src.inner, &dst.inner) {
+            let (a, b) = (src_offset, dst_offset);
+            if a < b + size && b < a + size {
+                return invalid("source and destination ranges overlap in the same buffer");
+            }
+        }
+        self.ops.push(BlitOp::Copy { src: src.clone(), src_offset, dst: dst.clone(), dst_offset, size });
+        Ok(())
+    }
+
+    /// `fillBuffer:range:value:`
+    pub fn fill_buffer(&mut self, buffer: &Buffer, start: usize, length: usize, value: u8) -> Result<()> {
+        let end = match start.checked_add(length) {
+            Some(e) if e <= buffer.length() => e,
+            _ => return invalid("the fill range is outside the buffer"),
+        };
+        self.ops.push(BlitOp::Fill { buffer: buffer.clone(), start, end, value });
+        Ok(())
+    }
+
+    /// `synchronizeResource:`. Buffers are always coherent on the CPU backend, so this only
+    /// checks that the resource is in managed storage, as Metal does.
+    pub fn synchronize_resource(&mut self, buffer: &Buffer) -> Result<()> {
+        if buffer.storage_mode() == StorageMode::Private {
+            return invalid("a private buffer cannot be synchronized");
+        }
+        Ok(())
+    }
+
+    /// `endEncoding`
+    pub fn end_encoding(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        let mut c = self.cb.inner.lock().unwrap();
+        c.commands.extend(std::mem::take(&mut self.ops).into_iter().map(Command::Blit));
+        c.encoder_open = false;
+    }
+}
+
+impl Drop for BlitCommandEncoder {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 

@@ -52,3 +52,8 @@ MTLRenderCommandEncoder	setVertexBuffer:offset:atIndex:	RenderCommandEncoder::se
 MTLRenderCommandEncoder	setFragmentBuffer:offset:atIndex:	RenderCommandEncoder::set_fragment_buffer	implemented	
 MTLRenderCommandEncoder	setFragmentTexture:atIndex:	RenderCommandEncoder::set_fragment_texture	implemented	
 MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:	RenderCommandEncoder::draw_triangles	partial	triangle lists only
+MTLCommandBuffer	blitCommandEncoder	CommandBuffer::new_blit_command_encoder	implemented	
+MTLBlitCommandEncoder	copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:	BlitCommandEncoder::copy_from_buffer	implemented	same-buffer ranges must not overlap, as in Metal
+MTLBlitCommandEncoder	fillBuffer:range:value:	BlitCommandEncoder::fill_buffer	implemented	
+MTLBlitCommandEncoder	synchronizeResource:	BlitCommandEncoder::synchronize_resource	partial	buffers only; a no-op apart from the storage-mode check
+MTLCommandEncoder	endEncoding	BlitCommandEncoder::end_encoding	implemented	
