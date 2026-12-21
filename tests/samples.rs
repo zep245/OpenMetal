@@ -68,8 +68,8 @@ fn math_functions() {
 }
 
 #[test]
-fn branches_not_yet() {
-    must_fail(include_bytes!("data/samples/04_branch.metallib"), "fs_branch", "control flow");
+fn branches() {
+    must_translate(include_bytes!("data/samples/04_branch.metallib"), &["fs_branch"]);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn must_fail_named(data: &[u8], name: &str, text: &str) {
 fn translator_refuses_what_the_cpu_backend_runs() {
     // threadgroup memory, atomics and SIMD functions run on the CPU backend, not in the SPIR-V translator
     let tg = include_bytes!("data/samples/12_threadgroup_reduce.metallib");
-    must_fail_named(tg, "k_reduce", "control flow");
+    must_fail_named(tg, "k_reduce", "address space 3");
     must_fail_named(tg, "k_static_tile", "global variables");
     let atomics = include_bytes!("data/samples/13_atomics.metallib");
     must_fail_named(atomics, "k_atomics", "air.atomic");
@@ -137,10 +137,10 @@ fn translator_refuses_what_the_cpu_backend_runs() {
 #[test]
 fn translator_refuses_the_rest_of_the_atomic_and_simd_samples() {
     let cas = include_bytes!("data/samples/15_cas.metallib");
-    must_fail_named(cas, "k_cas_loop", "control flow");
+    must_fail_named(cas, "k_cas_loop", "air.atomic");
     must_fail_named(cas, "k_cas_nonzero", "air.atomic");
     must_fail_named(include_bytes!("data/samples/16_more_atomics.metallib"), "k_more_atomics", "air.atomic");
-    must_fail_named(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), "k_threadgroup_atomics", "control flow");
+    must_fail_named(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), "k_threadgroup_atomics", "threadgroup memory");
     must_fail_named(include_bytes!("data/samples/18_simd_more.metallib"), "k_simd_more", "simdgroup");
     must_fail_named(include_bytes!("data/samples/19_simd_ballot.metallib"), "k_ballot", "air.simd_ballot");
 }

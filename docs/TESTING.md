@@ -60,6 +60,7 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | --- | --- |
 | `src/layout.rs` (unit tests) | layout rules against Apple's reported sizes |
 | `tests/metallib.rs` | the container, hashes, bitcode, interface strings; damaged files never panic |
+| `tests/control_flow.rs` | branches and loops in the SPIR-V translator (small LLVM programs, checked with `spirv-val`) |
 | `tests/translate.rs` | entry point metadata; the optional SPIR-V translator; damaged bitcode |
 | `tests/samples.rs` | every real sample: it translates and validates, or fails with the expected message |
 | `tests/cpu.rs` | the interpreter on real shaders (vertex, fragment, math, loop and branch, buffers, compute) and on hand-written ones; damaged kernels never panic |

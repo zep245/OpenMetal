@@ -14,7 +14,8 @@ and every output passes `spirv-val`.
 
 ## What it supports
 
-- Vertex, fragment and compute shaders **without branches or loops**.
+- Vertex, fragment and compute shaders, **including branches and loops**: `if`/`else`, nested ifs,
+  `for`/`while`/`do` loops (also nested), `break`, `continue` and early `return`. See "Control flow" below.
 - Inputs: vertex id, instance id, vertex attributes, fragment position, front
   facing, interpolated varyings (flat, no-perspective, centroid, sample).
 - Outputs: position, point size, varyings, render targets.
@@ -22,9 +23,24 @@ and every output passes `spirv-val`.
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
-Anything else stops with a clear message (control flow, textures, samplers,
-threadgroup memory, barriers, atomics). The CPU backend supports control flow,
-so for shaders with loops use the interpreter.
+Anything else stops with a clear message (textures, samplers, threadgroup
+memory, barriers, atomics, SIMD-group functions). The CPU backend supports all
+of these, so for those shaders use the interpreter.
+
+## Control flow
+
+SPIR-V wants every `if` and loop declared up front, with its merge block (and,
+for loops, its continue block). `src/cfg.rs` works these out from the LLVM
+blocks. Where the shape does not fit it adds small empty blocks on edges (so
+values and phi nodes stay valid, and phi nodes are rewritten when an edge
+moves). It refuses, with a message:
+
+- irreducible control flow (a jump into the middle of a loop);
+- a loop that can be left in more than one place, such as a `return` inside a
+  loop.
+
+Every output is checked with `spirv-val` in `tests/control_flow.rs`; the tests
+do not run the shaders, because that needs a Vulkan device.
 
 ## Binding convention
 

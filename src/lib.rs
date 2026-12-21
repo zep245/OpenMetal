@@ -13,6 +13,7 @@
 //! design and the file formats.
 
 pub mod bitstream;
+pub mod cfg;
 pub mod cpu;
 pub mod ir;
 pub mod layout;

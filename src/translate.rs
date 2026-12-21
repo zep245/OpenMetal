@@ -6,6 +6,7 @@
 //! later steps. Anything not supported gives a clear error.
 
 use crate::ir::*;
+use crate::cfg::Term;
 use crate::spirv::*;
 use std::collections::HashMap;
 use std::fmt;
@@ -102,9 +103,7 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     if f.is_decl || f.blocks.is_empty() {
         return bail("entry point has no body");
     }
-    if f.blocks.len() != 1 {
-        return bail("this shader has branches or loops; control flow is not supported yet (planned for a later step)");
-    }
+    let plan = crate::cfg::structure(f).map_err(TranslateError)?;
     let mut t = Tr {
         m,
         f,
@@ -274,7 +273,25 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     }
 
     // ---- body
-    let label = t.b.id();
+    let labels: Vec<u32> = plan.blocks.iter().map(|_| t.b.id()).collect();
+    // phi results get their ids first: a loop reads values that are defined later
+    let mut syn_ids: Vec<u32> = Vec::new();
+    for _ in &plan.syn_types {
+        syn_ids.push(t.b.id());
+    }
+    let mut phi_ids: Vec<Vec<u32>> = vec![Vec::new(); plan.blocks.len()];
+    for &bi in &plan.order {
+        for p in &plan.blocks[bi].phis {
+            let id = match p.syn {
+                Some(k) => syn_ids[k],
+                None => t.b.id(),
+            };
+            if let Some(v) = p.result {
+                t.vals.insert(v, L::Id(id));
+            }
+            phi_ids[bi].push(id);
+        }
+    }
     let mut loads: Vec<Vec<u32>> = Vec::new();
     for il in &input_loads {
         let mut v = match il.var {
@@ -300,30 +317,77 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         }
         t.vals.insert(il.arg, L::Id(v));
     }
-    let mut returned = false;
-    for inst in &f.blocks[0] {
-        if returned {
-            return bail("code after return");
+    let mut block_code: Vec<Vec<u32>> = vec![Vec::new(); plan.blocks.len()];
+    for &bi in &plan.order {
+        let pb = &plan.blocks[bi];
+        let start = t.code.len();
+        let mut ended = false;
+        if let Some(src) = pb.src {
+            for inst in &f.blocks[src] {
+                if ended {
+                    return bail("code after the end of a block");
+                }
+                if t.inst(inst, &outs)? {
+                    ended = true;
+                }
+            }
         }
-        if t.inst(inst, &outs)? {
-            returned = true;
+        match pb.term {
+            Term::End => {
+                if pb.src.is_none() {
+                    t.code.push(enc(OP_UNREACHABLE, &[]));
+                } else if !ended {
+                    return bail("function does not return");
+                }
+            }
+            Term::Br(x) => {
+                t.merge_decl(pb.merge, &labels);
+                t.code.push(enc(OP_BRANCH, &[labels[x]]));
+            }
+            Term::Cond { cond, t: tt, f: ff } => {
+                let c = t.val(cond)?;
+                t.merge_decl(pb.merge, &labels);
+                t.code.push(enc(OP_BRANCH_CONDITIONAL, &[c, labels[tt], labels[ff]]));
+            }
         }
+        block_code[bi] = t.code.split_off(start).into_iter().flatten().collect();
     }
-    if !returned {
-        return bail("function does not return");
+    // phi inputs can refer to values from later blocks, so they come last
+    let mut block_phis: Vec<Vec<u32>> = vec![Vec::new(); plan.blocks.len()];
+    for &bi in &plan.order {
+        for (k, p) in plan.blocks[bi].phis.iter().enumerate() {
+            let ty = t.lower_type(p.ty)?;
+            let mut w = vec![ty, phi_ids[bi][k]];
+            for (src, from) in &p.inc {
+                let v = match src {
+                    crate::cfg::Src::Syn(k) => syn_ids[*k],
+                    crate::cfg::Src::Val(v) => match t.vals.get(v) {
+                        Some(L::Id(i)) => *i,
+                        Some(_) => return bail("this kind of value cannot be used by a phi node yet"),
+                        None => t.val(*v)?,
+                    },
+                };
+                w.push(v);
+                w.push(labels[*from]);
+            }
+            block_phis[bi].extend(enc(OP_PHI, &w));
+        }
     }
 
     let mut words = Vec::new();
     words.extend(enc(OP_FUNCTION, &[void, fn_id, 0, fn_ty]));
-    words.extend(enc(OP_LABEL, &[label]));
-    for v in &t.vars {
-        words.extend(v);
-    }
-    for l in &loads {
-        words.extend(l);
-    }
-    for c in &t.code {
-        words.extend(c);
+    for (n, &bi) in plan.order.iter().enumerate() {
+        words.extend(enc(OP_LABEL, &[labels[bi]]));
+        if n == 0 {
+            for v in &t.vars {
+                words.extend(v);
+            }
+            for l in &loads {
+                words.extend(l);
+            }
+        }
+        words.extend(&block_phis[bi]);
+        words.extend(&block_code[bi]);
     }
     words.extend(enc(OP_FUNCTION_END, &[]));
     t.b.function_words(words);
@@ -338,6 +402,15 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
 }
 
 impl<'a> Tr<'a> {
+    /// The merge instruction that goes right before a block's branch.
+    fn merge_decl(&mut self, m: crate::cfg::Merge, labels: &[u32]) {
+        match m {
+            crate::cfg::Merge::None => {}
+            crate::cfg::Merge::Selection(x) => self.code.push(enc(OP_SELECTION_MERGE, &[labels[x], 0])),
+            crate::cfg::Merge::Loop { merge, cont } => self.code.push(enc(OP_LOOP_MERGE, &[labels[merge], labels[cont], 0])),
+        }
+    }
+
     fn warn(&mut self, s: &str) {
         if !self.warnings.iter().any(|w| w == s) {
             self.warnings.push(s.to_string());
@@ -977,8 +1050,11 @@ impl<'a> Tr<'a> {
                 self.code.push(enc(OP_RETURN, &[]));
                 return Ok(true);
             }
-            Op::Br(_) | Op::CondBr { .. } | Op::Phi(_) | Op::Unreachable => {
-                return bail("branches, loops and phi nodes are not supported yet");
+            // branches and phi nodes come from the control flow plan
+            Op::Br(_) | Op::CondBr { .. } | Op::Phi(_) => {}
+            Op::Unreachable => {
+                self.code.push(enc(OP_UNREACHABLE, &[]));
+                return Ok(true);
             }
         }
         Ok(false)

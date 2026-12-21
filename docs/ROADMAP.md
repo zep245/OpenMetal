@@ -13,7 +13,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
   scheduler; the common atomics including compare-exchange (global and
   threadgroup); SIMD-group functions (sum, min, max, prefix sums, broadcast,
   shuffles, all, any, ballot).
-- Optional AIR to SPIR-V translator.
+- Optional AIR to SPIR-V translator, with branches and loops.
 - Blit command encoder: buffer copy and fill.
 
 ## Next: make the compute path complete

@@ -122,6 +122,7 @@ src/cpu.rs         CPU reference backend (AIR interpreter)
 src/runtime.rs     the Metal-style API
 src/spirv.rs       optional: SPIR-V writer
 src/translate.rs   optional: AIR to SPIR-V
+src/cfg.rs         optional: structured control flow for the SPIR-V translator
 src/bin/           command line tools
 tests/             tests and test shaders (tests/data)
 samples/           Metal source files used to make real test shaders

@@ -127,9 +127,9 @@ fn translates_many_instruction_kinds() {
 }
 
 #[test]
-fn branches_give_a_clear_error() {
+fn an_if_else_with_a_phi_translates() {
     let m = Module::from_bitcode(BRANCH).unwrap();
     let e = &m.entry_points()[0];
-    let err = translate(&m, e).err().unwrap();
-    assert!(err.to_string().contains("control flow"), "{err}");
+    let t = translate(&m, e).unwrap();
+    validate("branch", &t.words);
 }

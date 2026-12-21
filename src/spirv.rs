@@ -98,7 +98,13 @@ pub const OP_SHIFT_LEFT_LOGICAL: u16 = 196;
 pub const OP_BITWISE_OR: u16 = 197;
 pub const OP_BITWISE_XOR: u16 = 198;
 pub const OP_BITWISE_AND: u16 = 199;
+pub const OP_PHI: u16 = 245;
+pub const OP_LOOP_MERGE: u16 = 246;
+pub const OP_SELECTION_MERGE: u16 = 247;
 pub const OP_LABEL: u16 = 248;
+pub const OP_BRANCH: u16 = 249;
+pub const OP_BRANCH_CONDITIONAL: u16 = 250;
+pub const OP_UNREACHABLE: u16 = 255;
 pub const OP_RETURN: u16 = 253;
 
 // Capabilities
