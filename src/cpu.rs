@@ -43,6 +43,8 @@ pub enum Space {
     Threadgroup,
     /// a handle to a bound texture; `id` is the Metal texture index
     Texture,
+    /// a sampler declared in the shader; `id` is the value id of its global
+    Sampler,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,55 @@ fn round_half(x: f32) -> f32 {
 
 // ------------------------------------------------------------------ memory
 
+#[derive(Debug, Clone, Copy)]
+enum Address {
+    ClampToEdge,
+    Repeat,
+}
+
+/// The settings of a `constexpr sampler`.
+#[derive(Debug, Clone, Copy)]
+struct SamplerState {
+    address_s: Address,
+    address_t: Address,
+    mag_linear: bool,
+    min_linear: bool,
+    mip_linear: bool,
+}
+
+impl SamplerState {
+    /// Decode the 64-bit word Apple's compiler stores for a sampler. The layout
+    /// was worked out from the compiled samples, so only values seen there are
+    /// accepted; anything else is an error rather than a guess.
+    fn decode(bits: u64) -> Res<SamplerState> {
+        let unsupported = || ExecError(format!("sampler setting {bits:#018x} is not supported yet"));
+        // everything above the filters: LOD clamp 0..max and the default flags
+        if bits & !0x7fff != 0x007b_ff00_0008_0000 {
+            return Err(unsupported());
+        }
+        let address = |shift: u32| match (bits >> shift) & 7 {
+            1 => Ok(Address::ClampToEdge),
+            2 => Ok(Address::Repeat),
+            _ => Err(unsupported()),
+        };
+        let filter = |shift: u32| match (bits >> shift) & 3 {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(unsupported()),
+        };
+        let mip_linear = match (bits >> 13) & 3 {
+            0 => false,
+            2 => true,
+            _ => return Err(unsupported()),
+        };
+        Ok(SamplerState { address_s: address(0)?, address_t: address(3)?, mag_linear: filter(9)?, min_linear: filter(11)?, mip_linear })
+    }
+}
+
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
 /// The working copy of every buffer a dispatch can touch.
 #[derive(Debug, Default)]
 pub struct BufferSpace {
@@ -196,16 +247,82 @@ impl TexelFormat {
     }
 }
 
-/// A 2D texture with one mip level, rows tightly packed.
+/// A 2D texture or 2D array, optionally with mip levels. Rows are tightly
+/// packed; data holds every layer of level 0, then every layer of level 1, ...
 #[derive(Debug, Clone)]
 pub struct TextureData {
     pub format: TexelFormat,
     pub width: u32,
     pub height: u32,
+    pub layers: u32,
+    pub levels: u32,
     pub data: Vec<u8>,
 }
 
 impl TextureData {
+    /// Width and height of a mip level.
+    pub fn level_size(&self, level: u32) -> (u32, u32) {
+        ((self.width >> level).max(1), (self.height >> level).max(1))
+    }
+
+    fn layer_len(&self, level: u32) -> usize {
+        let (w, h) = self.level_size(level);
+        w as usize * h as usize * self.format.bytes_per_pixel()
+    }
+
+    /// Where one layer of one mip level is in `data`.
+    pub fn image_range(&self, level: u32, layer: u32) -> std::ops::Range<usize> {
+        let before: usize = (0..level).map(|l| self.layer_len(l) * self.layers as usize).sum();
+        let start = before + self.layer_len(level) * layer as usize;
+        start..start + self.layer_len(level)
+    }
+
+    /// A pixel of a given level and layer; the caller keeps x and y in range.
+    fn texel(&self, level: u32, layer: u32, x: i64, y: i64) -> [f32; 4] {
+        let w = i64::from(self.level_size(level).0);
+        let o = self.image_range(level, layer).start + (y * w + x) as usize * self.format.bytes_per_pixel();
+        self.decode_at(o)
+    }
+
+    /// Filtered read of one mip level.
+    fn filter(&self, s: &SamplerState, linear: bool, level: u32, layer: u32, uv: [f32; 2], off: [i64; 2]) -> [f32; 4] {
+        let (w, h) = self.level_size(level);
+        let (w, h) = (i64::from(w), i64::from(h));
+        let wrap = |i: i64, n: i64, mode: Address| match mode {
+            Address::ClampToEdge => i.clamp(0, n - 1),
+            Address::Repeat => i.rem_euclid(n),
+        };
+        let at = |x: i64, y: i64| {
+            let x = wrap(x.saturating_add(off[0]), w, s.address_s);
+            let y = wrap(y.saturating_add(off[1]), h, s.address_t);
+            self.texel(level, layer, x, y)
+        };
+        if !linear {
+            return at((uv[0] * w as f32).floor() as i64, (uv[1] * h as f32).floor() as i64);
+        }
+        let (u, v) = (uv[0] * w as f32 - 0.5, uv[1] * h as f32 - 0.5);
+        let (x, y) = (u.floor() as i64, v.floor() as i64);
+        let (fx, fy) = (u - u.floor(), v - v.floor());
+        let top = lerp4(at(x, y), at(x.saturating_add(1), y), fx);
+        let bottom = lerp4(at(x, y.saturating_add(1)), at(x.saturating_add(1), y.saturating_add(1)), fx);
+        lerp4(top, bottom, fy)
+    }
+
+    fn sample(&self, s: &SamplerState, layer: u32, uv: [f32; 2], lambda: f32, off: [i64; 2]) -> [f32; 4] {
+        let linear = if lambda <= 0.0 { s.mag_linear } else { s.min_linear };
+        if !s.mip_linear {
+            return self.filter(s, linear, 0, layer, uv, off);
+        }
+        let max = (self.levels - 1) as f32;
+        let l = if lambda.is_nan() { 0.0 } else { lambda.clamp(0.0, max) };
+        let base = l.floor();
+        let a = self.filter(s, linear, base as u32, layer, uv, off);
+        if l == base {
+            return a;
+        }
+        lerp4(a, self.filter(s, linear, base as u32 + 1, layer, uv, off), l - base)
+    }
+
     fn offset(&self, x: i64, y: i64) -> Res<usize> {
         if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
             return bail(format!("pixel ({x}, {y}) is outside the {}x{} texture", self.width, self.height));
@@ -214,7 +331,10 @@ impl TextureData {
     }
 
     fn read(&self, x: i64, y: i64) -> Res<[f32; 4]> {
-        let o = self.offset(x, y)?;
+        Ok(self.decode_at(self.offset(x, y)?))
+    }
+
+    fn decode_at(&self, o: usize) -> [f32; 4] {
         let mut px = [0.0f32; 4];
         for (i, c) in px.iter_mut().enumerate() {
             *c = match self.format {
@@ -226,7 +346,7 @@ impl TextureData {
                 }
             };
         }
-        Ok(px)
+        px
     }
 
     fn write(&mut self, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
@@ -412,6 +532,8 @@ pub enum Event {
     Barrier,
     /// the thread reached a SIMD-group function and waits for the other lanes
     Simd { name: String, args: Vec<Val>, result: Option<ValueId> },
+    /// the fragment needs derivatives and waits for the rest of its 2x2 quad
+    Quad { name: String, args: Vec<Val>, result: Option<ValueId> },
 }
 
 /// SIMD-group operations the CPU backend knows (the part of the name after `air.simd_` and before the type).
@@ -555,7 +677,10 @@ impl<'a> Exec<'a> {
         let (m, f) = (self.m, self.f);
         let value = m.value(f, id).ok_or_else(|| ExecError(format!("unknown value {id}")))?;
         let ty = value.ty;
-        if let ValueKind::GlobalVar(_) = &value.kind {
+        if let ValueKind::GlobalVar(name) = &value.kind {
+            if name.starts_with("__air_sampler_state") {
+                return Ok(Val::Ptr(Ptr { space: Space::Sampler, id, off: 0 }));
+            }
             return match self.group_globals.get(&id) {
                 Some(&r) => Ok(Val::Ptr(Ptr { space: Space::Threadgroup, id: r, off: 0 })),
                 None => bail("global variables outside threadgroup memory are not supported yet"),
@@ -598,6 +723,10 @@ impl<'a> Exec<'a> {
                 }
                 Val::Ptr(self.gep_walk(p, *src_ty, &idx)?)
             }
+            Const::Cast(inner) => match self.eval_const(*inner)? {
+                p @ Val::Ptr(_) => p,
+                _ => return bail("only constant casts of addresses are supported"),
+            },
             Const::Other(code) => return bail(format!("unsupported constant expression (record {code})")),
         };
         self.consts.insert(id, v.clone());
@@ -735,7 +864,7 @@ impl<'a> Exec<'a> {
 
     fn mem_slice<'b>(&'b self, bufs: &'b BufferSpace, p: Ptr, n: usize) -> Res<&'b [u8]> {
         match p.space {
-            Space::Texture => return bail("a texture cannot be accessed as memory"),
+            Space::Texture | Space::Sampler => return bail("a texture or sampler cannot be accessed as memory"),
             Space::Buffer => {
                 let (idx, a, b) = bufs.range(p.id, p.off, n)?;
                 Ok(&bufs.data[idx][a..b])
@@ -759,7 +888,7 @@ impl<'a> Exec<'a> {
 
     fn mem_write(&mut self, bufs: &mut BufferSpace, p: Ptr, data: &[u8]) -> Res<()> {
         match p.space {
-            Space::Texture => return bail("a texture cannot be accessed as memory"),
+            Space::Texture | Space::Sampler => return bail("a texture or sampler cannot be accessed as memory"),
             Space::Buffer => {
                 let (idx, a, b) = bufs.range(p.id, p.off, data.len())?;
                 bufs.data[idx][a..b].copy_from_slice(data);
@@ -849,6 +978,7 @@ impl<'a> Exec<'a> {
         self.swap_state(&mut st);
         match r? {
             Event::Done(v) => Ok(v),
+            Event::Quad { .. } => bail("this fragment function needs derivatives; run it with run_quad"),
             Event::Barrier | Event::Simd { .. } => {
                 bail("this function waits for other threads (barrier or SIMD function); run it as part of a compute dispatch")
             }
@@ -912,6 +1042,23 @@ impl<'a> Exec<'a> {
                             if name.starts_with("air.wg.barrier") {
                                 self.ip += 1;
                                 return Ok(Event::Barrier);
+                            }
+                            let implicit_lod = match name.as_str() {
+                                "air.sample_texture_2d.v4f32" => args.get(5),
+                                "air.sample_texture_2d_array.v4f32" => args.get(6),
+                                _ => None,
+                            };
+                            let implicit = match implicit_lod {
+                                Some(&flag) => self.get(flag)?.as_u64() == Some(0),
+                                None => false,
+                            };
+                            if implicit || name.starts_with("air.dfd") {
+                                let mut vals = Vec::new();
+                                for a in args {
+                                    vals.push(self.get(*a)?);
+                                }
+                                self.ip += 1;
+                                return Ok(Event::Quad { name, args: vals, result: inst.result });
                             }
                             if name.starts_with("air.simd_") {
                                 let wanted = simd_op(&name).and_then(|op| SIMD_OPS.iter().find(|(n, _)| *n == op)).map(|(_, c)| *c);
@@ -1108,6 +1255,9 @@ impl<'a> Exec<'a> {
             return self.atomic_call(bufs, rest, &a);
         }
         let _ = arg_ids;
+        if name.starts_with("air.sample_texture_") {
+            return self.sample_call(bufs, name, &a, None).map(Some);
+        }
         if name.contains("_texture_") || name == "air.get_read_sampler" {
             return self.texture_call(bufs, name, &a);
         }
@@ -1115,6 +1265,82 @@ impl<'a> Exec<'a> {
             return Ok(Some(self.convert_call(rest, &a, ret_ty)?));
         }
         intrinsic(name, &a).map(Some)
+    }
+
+    /// `air.sample_texture_2d[_array|_grad].v4f32`. `quad` holds the screen-space
+    /// derivatives of the coordinate, for calls that pick the mip level from them.
+    fn sample_call(&mut self, bufs: &BufferSpace, name: &str, a: &[Val], quad: Option<([f32; 2], [f32; 2])>) -> Res<Val> {
+        let unsupported = || ExecError(format!("texture function '{name}' is not implemented yet"));
+        // number of arguments and the position of the "has offset" flag
+        let (argc, off_at) = match name {
+            "air.sample_texture_2d.v4f32" => (9, 3),
+            "air.sample_texture_2d_array.v4f32" => (10, 4),
+            "air.sample_texture_2d_grad.v4f32" => (9, 6),
+            _ => return Err(unsupported()),
+        };
+        if a.len() != argc {
+            return Err(unsupported());
+        }
+        let tex = match &a[0] {
+            Val::Ptr(p) if p.space == Space::Texture => {
+                let idx = bufs.texture_slots.get(&p.id).ok_or_else(|| ExecError(format!("no texture is bound at index {}", p.id)))?;
+                &bufs.textures[*idx]
+            }
+            _ => return bail(format!("'{name}' needs a texture")),
+        };
+        let global = match &a[1] {
+            Val::Ptr(p) if p.space == Space::Sampler => p.id,
+            _ => return bail("only samplers declared in the shader are supported"),
+        };
+        let init = *self.m.global_inits.get(&global).ok_or_else(|| ExecError("sampler without a value".into()))?;
+        let state = self.eval_const(init)?;
+        let bits = state.components().and_then(|c| c.first()).and_then(Val::as_u64).ok_or_else(|| ExecError("unreadable sampler value".into()))?;
+        let sampler = SamplerState::decode(bits)?;
+
+        let pair = |v: &Val| -> Res<[f32; 2]> {
+            match v.components() {
+                Some([x, y]) => match (x.as_f32(), y.as_f32()) {
+                    (Some(x), Some(y)) => Ok([x, y]),
+                    _ => bail("texture coordinates must be floats"),
+                },
+                _ => bail("texture coordinates must have two components"),
+            }
+        };
+        let float = |v: &Val| v.as_f32().ok_or_else(|| ExecError("level of detail must be a float".into()));
+        let uv = pair(&a[2])?;
+        let off = match a[off_at + 1].components() {
+            Some([x, y]) if a[off_at].as_u64() == Some(1) => {
+                let int = |v: &Val| v.as_u64().map(|v| i64::from(v as u32 as i32)).ok_or_else(|| ExecError("offset must be an integer".into()));
+                [int(x)?, int(y)?]
+            }
+            _ => [0, 0],
+        };
+        let layer = if argc == 10 {
+            let l = a[3].as_u64().ok_or_else(|| ExecError("array layer must be an integer".into()))?;
+            l.min(u64::from(tex.layers - 1)) as u32
+        } else {
+            0
+        };
+        // log2 of the longer side of the pixel's footprint, in texels
+        let from_gradients = |dx: [f32; 2], dy: [f32; 2]| {
+            let (w, h) = (tex.width as f32, tex.height as f32);
+            (dx[0] * w).hypot(dx[1] * h).max((dy[0] * w).hypot(dy[1] * h)).log2()
+        };
+        let lambda = if name.ends_with("_grad.v4f32") {
+            from_gradients(pair(&a[3])?, pair(&a[4])?).max(float(&a[5])?)
+        } else {
+            // after the offset: explicit-level flag, level or bias, smallest level
+            let value = float(&a[off_at + 3])?;
+            let min = float(&a[off_at + 4])?;
+            if a[off_at + 2].as_u64() == Some(1) {
+                value.max(min)
+            } else {
+                let (dx, dy) = quad.ok_or_else(|| ExecError("sampling without a level needs derivatives; run the function with run_quad".into()))?;
+                (from_gradients(dx, dy) + value).max(min)
+            }
+        };
+        let px = tex.sample(&sampler, layer, uv, lambda, off);
+        Ok(Val::Agg(vec![Val::float4(px), Val::Int { bits: 8, v: 1 }]))
     }
 
     /// Texture reads, writes and size queries (2D, mip level 0, float4 colours).
@@ -1773,6 +1999,7 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
                 status[t] = match ev? {
                     Event::Done(_) => Status::Done,
                     Event::Barrier => Status::Barrier,
+                    Event::Quad { .. } => return bail("derivatives are only supported in fragment functions"),
                     Event::Simd { name, args, result } => Status::Simd { name, args, result },
                 };
             }
@@ -1902,6 +2129,68 @@ pub fn dispatch_compute(
         }
     }
     Ok(())
+}
+
+/// Run a fragment function for a 2x2 quad of pixels, given in the order
+/// (0,0), (1,0), (0,1), (1,1). The four run together so that `dfdx`, `dfdy`
+/// and mip level selection can compare neighbouring pixels. A result is `None`
+/// only if the function returns nothing.
+pub fn run_quad(m: &Module, entry: &EntryPoint, bufs: &mut BufferSpace, ctxs: &[ThreadCtx; 4]) -> Res<Vec<Option<Val>>> {
+    if entry.stage != Stage::Fragment {
+        return bail("only fragment functions run in quads");
+    }
+    let mut exec = Exec::new(m, entry.function)?;
+    let mut states = Vec::new();
+    for ctx in ctxs {
+        states.push(exec.new_state(bind_args(m, entry, ctx)?));
+    }
+    loop {
+        let mut events = Vec::new();
+        for st in states.iter_mut() {
+            exec.swap_state(st);
+            let ev = exec.advance(bufs);
+            exec.swap_state(st);
+            events.push(ev?);
+        }
+        if events.iter().all(|e| matches!(e, Event::Done(_))) {
+            return Ok(events.into_iter().map(|e| if let Event::Done(v) = e { v } else { None }).collect());
+        }
+        let diverged = || ExecError("the pixels of a quad took different paths around a derivative; this is not supported".into());
+        let mut waiting = Vec::new();
+        for e in &events {
+            let Event::Quad { name, args, result } = e else { return Err(diverged()) };
+            waiting.push((name, args, *result));
+        }
+        let (name, _, result) = waiting[0];
+        if waiting.iter().any(|w| w.0 != name || w.2 != result) {
+            return Err(diverged());
+        }
+        // the value that is differentiated: the operand of dfdx/dfdy, or the coordinate
+        let at = if name.starts_with("air.dfd") { 0 } else { 2 };
+        let vals = waiting.iter().map(|w| w.1.get(at).ok_or_else(|| ExecError("missing operand".into()))).collect::<Res<Vec<_>>>()?;
+        for (i, st) in states.iter_mut().enumerate() {
+            // differences along this pixel's own row and column
+            let dx = map_float2(vals[i | 1], vals[i & !1], &|a, b| a - b)?;
+            let dy = map_float2(vals[i | 2], vals[i & !2], &|a, b| a - b)?;
+            let v = if name.starts_with("air.dfdx") {
+                dx
+            } else if name.starts_with("air.dfdy") {
+                dy
+            } else {
+                let two = |v: &Val| -> Res<[f32; 2]> {
+                    let c = floats(v)?;
+                    match c[..] {
+                        [x, y] => Ok([x as f32, y as f32]),
+                        _ => bail("texture coordinates must have two components"),
+                    }
+                };
+                exec.sample_call(bufs, name, waiting[i].1, Some((two(&dx)?, two(&dy)?)))?
+            };
+            if let Some(r) = result {
+                exec.deliver(st, r, v);
+            }
+        }
+    }
 }
 
 /// Run one vertex or fragment function for one invocation and return its result.

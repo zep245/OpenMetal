@@ -63,6 +63,8 @@ pub enum Const {
     /// A constant address calculation, e.g. `getelementptr inbounds (@var, 0, 0)`:
     /// the source element type and (type, value id) of the base and of each index.
     Gep { src_ty: TypeId, ops: Vec<(TypeId, ValueId)> },
+    /// A constant cast of another constant (for example a bitcast of a global's address).
+    Cast(ValueId),
     /// A constant expression or string we do not decode.
     Other(u32),
 }
@@ -155,6 +157,8 @@ pub struct Module {
     pub functions: Vec<Function>,
     pub metadata: Vec<Md>,
     pub named_md: Vec<(String, Vec<usize>)>,
+    /// global variable value id -> value id of its initializer
+    pub global_inits: std::collections::HashMap<ValueId, ValueId>,
 }
 
 // ------------------------------------------------------------------ util
@@ -218,6 +222,7 @@ impl Module {
             functions: Vec::new(),
             metadata: Vec::new(),
             named_md: Vec::new(),
+            global_inits: Default::default(),
         };
         m.read_module(module_block, strtab.as_deref())?;
         Ok(m)
@@ -282,6 +287,11 @@ impl Module {
                         let aspace = if explicit { (rest.get(1).copied().unwrap_or(0) >> 2) as u32 } else { 0 };
                         let vt = rest.first().copied().unwrap_or(0) as TypeId;
                         let ty = if explicit { self.ptr_to(vt, aspace) } else { vt };
+                        if let Some(&init) = rest.get(2) {
+                            if init != 0 {
+                                self.global_inits.insert(self.values.len() as ValueId, (init - 1) as ValueId);
+                            }
+                        }
                         self.values.push(Value { ty, kind: ValueKind::GlobalVar(name) });
                     }
                     8 => {
@@ -420,6 +430,8 @@ impl Module {
                     src_ty: o[0] as TypeId,
                     ops: o[1..].chunks(2).map(|p| (p[0] as TypeId, p[1] as ValueId)).collect(),
                 },
+                // CE_CAST: [opcode, source type, value]
+                11 if o.len() == 3 => Const::Cast(o[2] as ValueId),
                 c => Const::Other(c),
             };
             vals.push(Value { ty: cur, kind: ValueKind::Const(c) });
