@@ -44,3 +44,4 @@ MTLTexture	pixelFormat	Texture::pixel_format	implemented
 MTLTexture	replaceRegion:mipmapLevel:withBytes:bytesPerRow:	Texture::replace	partial	whole texture only
 MTLTexture	getBytes:bytesPerRow:fromRegion:mipmapLevel:	Texture::get_bytes	partial	whole texture only
 MTLComputeCommandEncoder	setTexture:atIndex:	ComputeCommandEncoder::set_texture	implemented	
+MTLTexture	replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:	Texture::replace_image	partial	whole images only
