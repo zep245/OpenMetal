@@ -402,6 +402,86 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
 }
 
 impl<'a> Tr<'a> {
+    /// `air.atomic.global.<op>[.<s|u>].i32(pointer, value, ...)`. Only 32-bit
+    /// integers in buffers. Metal's memory order and scope arguments are not
+    /// translated: every atomic is relaxed at device scope, as in the samples.
+    fn atomic_call(&mut self, rest: &str, args: &[ValueId], inst: &Inst) -> Res<Option<u32>> {
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() < 3 {
+            return bail(format!("unsupported function call 'air.atomic.{rest}' (not implemented yet)"));
+        }
+        if parts[0] != "global" {
+            return bail("atomics on threadgroup memory are not supported yet");
+        }
+        if parts[parts.len() - 1] != "i32" {
+            return bail(format!("unsupported function call 'air.atomic.{rest}' (only 32-bit atomics are implemented)"));
+        }
+        let op = parts[1];
+        let signed = parts.len() == 4 && parts[2] == "s";
+        let Some(&ptr_v) = args.first() else { return bail("an atomic needs a pointer") };
+        match self.m.type_of(Some(self.f), ptr_v).map(|t| self.m.ty(t)) {
+            Some(Type::Ptr { elem, addrspace: 1 }) if matches!(self.m.ty(*elem), Type::Int(32)) => {}
+            _ => return bail("an atomic must work on a 32-bit integer in a device buffer"),
+        }
+        let ptr = self.val(ptr_v)?;
+        let scope = self.const_u32(1); // Device
+        let sem = self.const_u32(0); // Relaxed
+        self.warn("atomics are translated as relaxed, at device scope");
+        let value = |t: &mut Self, i: usize| -> Res<u32> {
+            match args.get(i) {
+                Some(&v) => t.val(v),
+                None => bail("an atomic is missing its value"),
+            }
+        };
+        let rty = if inst.ty == self.void_ty() { None } else { Some(self.lower_type(inst.ty)?) };
+        let simple = |t: &mut Self, opcode: u16, v: u32| -> Res<Option<u32>> {
+            let Some(ty) = rty else { return bail("an atomic operation without a result") };
+            Ok(Some(t.emit(opcode, ty, &[ptr, scope, sem, v])))
+        };
+        match op {
+            "load" => {
+                let Some(ty) = rty else { return bail("an atomic load without a result") };
+                Ok(Some(self.emit(OP_ATOMIC_LOAD, ty, &[ptr, scope, sem])))
+            }
+            "store" => {
+                let v = value(self, 1)?;
+                self.code.push(enc(OP_ATOMIC_STORE, &[ptr, scope, sem, v]));
+                Ok(None)
+            }
+            "add" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_I_ADD, v) }
+            "sub" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_I_SUB, v) }
+            "and" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_AND, v) }
+            "or" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_OR, v) }
+            "xor" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_XOR, v) }
+            "xchg" => { let v = value(self, 1)?; simple(self, OP_ATOMIC_EXCHANGE, v) }
+            "min" => { let v = value(self, 1)?; simple(self, if signed { OP_ATOMIC_S_MIN } else { OP_ATOMIC_U_MIN }, v) }
+            "max" => { let v = value(self, 1)?; simple(self, if signed { OP_ATOMIC_S_MAX } else { OP_ATOMIC_U_MAX }, v) }
+            "cmpxchg" => {
+                if parts[2] != "weak" {
+                    return bail(format!("unsupported function call 'air.atomic.{rest}' (only the weak form has been seen)"));
+                }
+                // (pointer, pointer to the expected value, desired): returns the old value and,
+                // when that is not the expected one, stores it into `expected`
+                let Some(&exp_v) = args.get(1) else { return bail("compare-exchange needs a pointer to the expected value") };
+                let exp_ptr = self.val(exp_v)?;
+                let desired = value(self, 2)?;
+                let Some(ty) = rty else { return bail("compare-exchange without a result") };
+                let expected = self.emit(OP_LOAD, ty, &[exp_ptr]);
+                let old = self.emit(OP_ATOMIC_COMPARE_EXCHANGE, ty, &[ptr, scope, sem, sem, desired, expected]);
+                let bool_ty = self.b.type_decl(OP_TYPE_BOOL, &[]);
+                let differs = self.emit(OP_I_NOT_EQUAL, bool_ty, &[old, expected]);
+                let to_store = self.emit(OP_SELECT, ty, &[differs, old, expected]);
+                self.code.push(enc(OP_STORE, &[exp_ptr, to_store]));
+                Ok(Some(old))
+            }
+            other => bail(format!("unsupported function call 'air.atomic.{other}' (not implemented yet)")),
+        }
+    }
+
+    fn void_ty(&self) -> TypeId {
+        self.m.types.iter().position(|t| matches!(t, Type::Void)).map(|i| i as TypeId).unwrap_or(TypeId::MAX)
+    }
+
     /// The merge instruction that goes right before a block's branch.
     fn merge_decl(&mut self, m: crate::cfg::Merge, labels: &[u32]) {
         match m {
@@ -1022,6 +1102,12 @@ impl<'a> Tr<'a> {
                     _ => return bail("calls through function pointers are not supported"),
                 };
                 if name.starts_with("llvm.lifetime.") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg.") {
+                    return Ok(false);
+                }
+                if let Some(rest) = name.strip_prefix("air.atomic.") {
+                    if let Some(r) = self.atomic_call(rest, args, inst)? {
+                        put(self, r);
+                    }
                     return Ok(false);
                 }
                 let r = self.math_call(&name, args, inst)?;

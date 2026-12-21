@@ -20,11 +20,14 @@ and every output passes `spirv-val`.
   facing, interpolated varyings (flat, no-perspective, centroid, sample).
 - Outputs: position, point size, varyings, render targets.
 - Buffers (`device` and `constant`), and compute built-ins.
+- Atomics on 32-bit integers in `device` buffers: add, sub, min, max, and, or, xor, exchange,
+  load, store and (weak) compare-exchange. Metal's memory order and scope are not translated:
+  every atomic is relaxed at device scope (the tool prints a note).
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
 Anything else stops with a clear message (textures, samplers, threadgroup
-memory, barriers, atomics, SIMD-group functions). The CPU backend supports all
+memory, barriers, 64-bit and threadgroup atomics, SIMD-group functions). The CPU backend supports all
 of these, so for those shaders use the interpreter.
 
 ## Control flow

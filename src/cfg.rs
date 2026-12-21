@@ -507,6 +507,15 @@ impl Cfg {
             if self.blocks[h].merge != Merge::None {
                 continue;
             }
+            // the block that ends a loop with `if (c) go back else leave`: no merge of its own
+            let ends_loop = an.loops.iter().any(|l| {
+                l.latches.contains(&h)
+                    && matches!(self.blocks[l.header].merge, Merge::Loop { merge, .. }
+                        if (t == l.header && f == merge) || (f == l.header && t == merge))
+            });
+            if ends_loop {
+                continue;
+            }
             // the innermost loop around this block
             let inner = an.loops.iter().filter(|l| l.body.contains(&h)).min_by_key(|l| l.body.len());
             let brk = inner.and_then(|l| match self.blocks[l.header].merge {
