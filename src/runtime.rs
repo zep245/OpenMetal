@@ -72,6 +72,8 @@ pub const MAX_THREADS_PER_THREADGROUP: u64 = 1024;
 pub const MAX_SET_BYTES: usize = 4096;
 /// The simulated SIMD width reported by the CPU device.
 pub const THREAD_EXECUTION_WIDTH: u64 = 32;
+/// Threadgroup memory a kernel may use in total (static variables plus the lengths set on the encoder).
+pub use crate::cpu::MAX_THREADGROUP_MEMORY;
 
 // ------------------------------------------------------------------ errors
 
@@ -233,7 +235,8 @@ impl Device {
             .into_iter()
             .find(|e| e.stage == Stage::Kernel && e.name == info.name)
             .ok_or_else(|| Error::Pipeline(format!("'{}' has no kernel entry point in its metadata", info.name)))?;
-        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone() }) })
+        let static_tg = cpu::static_threadgroup_bytes(&module);
+        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone(), static_tg }) })
     }
 }
 
@@ -427,6 +430,7 @@ struct PipelineInner {
     module: Module,
     entry: EntryPoint,
     name: String,
+    static_tg: usize,
 }
 
 /// `MTLComputePipelineState`
@@ -446,9 +450,9 @@ impl ComputePipelineState {
         THREAD_EXECUTION_WIDTH
     }
 
-    /// `staticThreadgroupMemoryLength`: threadgroup memory is not supported yet.
+    /// `staticThreadgroupMemoryLength`: bytes of threadgroup memory the kernel declares itself.
     pub fn static_threadgroup_memory_length(&self) -> u64 {
-        0
+        self.inner.static_tg as u64
     }
 
     /// The name of the kernel function.
@@ -563,6 +567,7 @@ impl CommandBuffer {
             cb: self.clone(),
             pipeline: None,
             bindings: HashMap::new(),
+            tg_memory: HashMap::new(),
             calls: Vec::new(),
             ended: false,
         })
@@ -625,6 +630,7 @@ enum Binding {
 struct ComputeCall {
     pipeline: ComputePipelineState,
     bindings: HashMap<u32, Binding>,
+    tg_memory: HashMap<u32, usize>,
     dispatch: Dispatch,
 }
 
@@ -659,6 +665,7 @@ impl ComputeCall {
                 }
             }
         }
+        space.group.arg_sizes = self.tg_memory.clone();
         let inner = &self.pipeline.inner;
         cpu::dispatch_compute(&inner.module, &inner.entry, &mut space, &offsets, &self.dispatch)
             .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
@@ -676,6 +683,7 @@ pub struct ComputeCommandEncoder {
     cb: CommandBuffer,
     pipeline: Option<ComputePipelineState>,
     bindings: HashMap<u32, Binding>,
+    tg_memory: HashMap<u32, usize>,
     calls: Vec<ComputeCall>,
     ended: bool,
 }
@@ -717,6 +725,23 @@ impl ComputeCommandEncoder {
         Ok(())
     }
 
+    /// `setThreadgroupMemoryLength:atIndex:`: bytes of threadgroup memory for the
+    /// kernel's `[[threadgroup(index)]]` argument. A length of 0 clears the slot.
+    pub fn set_threadgroup_memory_length(&mut self, length: usize, index: u32) -> Result<()> {
+        if index >= MAX_BUFFER_BINDINGS {
+            return invalid(format!("threadgroup memory index {index} is not below {MAX_BUFFER_BINDINGS}"));
+        }
+        if length > MAX_THREADGROUP_MEMORY {
+            return invalid(format!("{length} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes of threadgroup memory"));
+        }
+        if length == 0 {
+            self.tg_memory.remove(&index);
+        } else {
+            self.tg_memory.insert(index, length);
+        }
+        Ok(())
+    }
+
     fn check_threads(&self, tpt: Size) -> Result<ComputePipelineState> {
         let p = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no compute pipeline state is set".into()))?;
         if tpt.width == 0 || tpt.height == 0 || tpt.depth == 0 {
@@ -729,6 +754,10 @@ impl ComputeCommandEncoder {
                 p.max_total_threads_per_threadgroup()
             ));
         }
+        let total = p.inner.static_tg + self.tg_memory.values().sum::<usize>();
+        if total > MAX_THREADGROUP_MEMORY {
+            return invalid(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
+        }
         Ok(p)
     }
 
@@ -740,7 +769,7 @@ impl ComputeCommandEncoder {
             threads_per_threadgroup: threads_per_threadgroup.to_u32()?,
             grid_threads: None,
         };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), dispatch: d });
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
         Ok(())
     }
 
@@ -751,7 +780,7 @@ impl ComputeCommandEncoder {
         let tpt = threads_per_threadgroup.to_u32()?;
         let groups = [grid[0].div_ceil(tpt[0]), grid[1].div_ceil(tpt[1]), grid[2].div_ceil(tpt[2])];
         let d = Dispatch { threadgroups: groups, threads_per_threadgroup: tpt, grid_threads: Some(grid) };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), dispatch: d });
+        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), tg_memory: self.tg_memory.clone(), dispatch: d });
         Ok(())
     }
 

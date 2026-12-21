@@ -655,6 +655,9 @@ impl<'a> Tr<'a> {
         let (m, f) = (self.m, self.f);
         let v = m.value(f, vid).ok_or_else(|| TranslateError(format!("unknown value {vid}")))?;
         let ty = v.ty;
+        if matches!(v.kind, ValueKind::GlobalVar(_)) {
+            return bail("global variables (such as threadgroup memory) are not supported yet");
+        }
         let ValueKind::Const(c) = &v.kind else {
             return bail(format!("value {vid} is used before it is defined or is not a constant"));
         };

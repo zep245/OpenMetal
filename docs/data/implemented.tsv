@@ -19,7 +19,7 @@ MTLFunction	name	Function::name	implemented
 MTLFunction	functionType	Function::function_type	implemented
 MTLComputePipelineState	maxTotalThreadsPerThreadgroup	ComputePipelineState::max_total_threads_per_threadgroup	implemented
 MTLComputePipelineState	threadExecutionWidth	ComputePipelineState::thread_execution_width	partial	simulated value (32)
-MTLComputePipelineState	staticThreadgroupMemoryLength	ComputePipelineState::static_threadgroup_memory_length	partial	always 0: threadgroup memory is not supported yet
+MTLComputePipelineState	staticThreadgroupMemoryLength	ComputePipelineState::static_threadgroup_memory_length	implemented
 MTLCommandQueue	commandBuffer	CommandQueue::new_command_buffer	implemented
 MTLCommandQueue	device	CommandQueue::device	implemented
 MTLCommandBuffer	status	CommandBuffer::status	implemented
@@ -36,3 +36,4 @@ MTLComputeCommandEncoder	setBuffer:offset:atIndex:	ComputeCommandEncoder::set_bu
 MTLComputeCommandEncoder	setBytes:length:atIndex:	ComputeCommandEncoder::set_bytes	implemented
 MTLComputeCommandEncoder	dispatchThreadgroups:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threadgroups	implemented
 MTLComputeCommandEncoder	dispatchThreads:threadsPerThreadgroup:	ComputeCommandEncoder::dispatch_threads	implemented
+MTLComputeCommandEncoder	setThreadgroupMemoryLength:atIndex:	ComputeCommandEncoder::set_threadgroup_memory_length	implemented

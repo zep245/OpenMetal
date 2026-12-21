@@ -39,6 +39,8 @@ pub enum Space {
     Local,
     /// a bound buffer; `id` is the Metal buffer index
     Buffer,
+    /// threadgroup memory shared by the threads of one group; `id` is the region number
+    Threadgroup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +171,26 @@ pub struct BufferSpace {
     pub data: Vec<Vec<u8>>,
     /// Metal buffer index -> position in `data`
     pub slots: HashMap<u32, usize>,
+    /// threadgroup memory (see [`GroupMem`])
+    pub group: GroupMem,
 }
+
+/// Memory shared by the threads of one threadgroup.
+#[derive(Debug, Default)]
+pub struct GroupMem {
+    /// Bytes of threadgroup memory for each `[[threadgroup(n)]]` argument.
+    /// Set before a dispatch (Metal: `setThreadgroupMemoryLength:atIndex:`).
+    pub arg_sizes: HashMap<u32, usize>,
+    /// The regions of the threadgroup that is running. `dispatch_compute`
+    /// makes these for every threadgroup: first the kernel's static
+    /// threadgroup variables, then one per `[[threadgroup(n)]]` argument.
+    pub regions: Vec<Vec<u8>>,
+}
+
+/// Threadgroup memory a kernel may use in total (Metal's limit is 32 KiB on most devices).
+pub const MAX_THREADGROUP_MEMORY: usize = 32 * 1024;
+/// Threads in a SIMD-group on the CPU device.
+pub const SIMD_WIDTH: u32 = 32;
 
 impl BufferSpace {
     fn range(&self, slot: u32, off: i64, n: usize) -> Res<(usize, usize, usize)> {
@@ -194,6 +215,10 @@ pub struct ThreadCtx {
     pub threadgroups_per_grid: [u32; 3],
     pub threads_per_grid: [u32; 3],
     pub thread_index_in_threadgroup: u32,
+    pub thread_index_in_simdgroup: u32,
+    pub threads_per_simdgroup: u32,
+    /// region number of each `[[threadgroup(n)]]` argument (filled in by `dispatch_compute`)
+    pub threadgroup_regions: HashMap<u32, u32>,
     pub vertex_id: u32,
     pub instance_id: u32,
     /// vertex attributes by `[[attribute(n)]]`
@@ -231,8 +256,18 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
         let v = match kind {
             "air.buffer" => {
                 let slot = item.int_after("air.location_index").ok_or_else(|| ExecError("buffer without a slot".into()))? as u32;
-                let off = ctx.buffer_offsets.get(&slot).copied().unwrap_or(0);
-                Val::Ptr(Ptr { space: Space::Buffer, id: slot, off })
+                if item.int_after("air.address_space") == Some(3) {
+                    // a [[threadgroup(n)]] argument
+                    let region = ctx
+                        .threadgroup_regions
+                        .get(&slot)
+                        .copied()
+                        .ok_or_else(|| ExecError(format!("no threadgroup memory was provided for index {slot}")))?;
+                    Val::Ptr(Ptr { space: Space::Threadgroup, id: region, off: 0 })
+                } else {
+                    let off = ctx.buffer_offsets.get(&slot).copied().unwrap_or(0);
+                    Val::Ptr(Ptr { space: Space::Buffer, id: slot, off })
+                }
             }
             "air.thread_position_in_grid" => shape_uint(m, ty, ctx.thread_position_in_grid, kind)?,
             "air.thread_position_in_threadgroup" => shape_uint(m, ty, ctx.thread_position_in_threadgroup, kind)?,
@@ -241,6 +276,8 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
             "air.threadgroups_per_grid" => shape_uint(m, ty, ctx.threadgroups_per_grid, kind)?,
             "air.threads_per_grid" => shape_uint(m, ty, ctx.threads_per_grid, kind)?,
             "air.thread_index_in_threadgroup" => Val::uint(ctx.thread_index_in_threadgroup),
+            "air.thread_index_in_simdgroup" => Val::uint(ctx.thread_index_in_simdgroup),
+            "air.threads_per_simdgroup" => Val::uint(ctx.threads_per_simdgroup),
             "air.vertex_id" => Val::uint(ctx.vertex_id),
             "air.instance_id" => Val::uint(ctx.instance_id),
             "air.vertex_input" => {
@@ -270,12 +307,52 @@ pub struct Exec<'a> {
     m: &'a Module,
     f: &'a Function,
     consts: HashMap<ValueId, Val>,
+    // state of the thread that is running now (see `swap_state`)
     vals: Vec<Option<Val>>,
     locals: Vec<Vec<u8>>,
+    bb: usize,
+    ip: usize,
+    prev: Option<usize>,
+    steps: u64,
+    /// threadgroup variables of the module (address space 3): value id -> region number
+    group_globals: HashMap<ValueId, u32>,
+    group_global_sizes: Vec<usize>,
 }
 
 enum Flow {
     Next,
+}
+
+/// Where a thread stands: everything needed to pause and resume it.
+pub struct ThreadState {
+    vals: Vec<Option<Val>>,
+    locals: Vec<Vec<u8>>,
+    bb: usize,
+    ip: usize,
+    prev: Option<usize>,
+    steps: u64,
+}
+
+/// Why a thread stopped running.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// the function returned
+    Done(Option<Val>),
+    /// the thread reached a threadgroup barrier and waits for the others
+    Barrier,
+    /// the thread reached a SIMD-group function and waits for the other lanes
+    Simd { name: String, arg: Val, result: Option<ValueId> },
+}
+
+/// Bytes of static threadgroup memory (variables in address space 3) the module declares.
+pub fn static_threadgroup_bytes(m: &Module) -> usize {
+    m.values
+        .iter()
+        .filter_map(|v| match (&v.kind, m.ty(v.ty)) {
+            (ValueKind::GlobalVar(_), Type::Ptr { elem, addrspace: 3 }) => layout::size_of(m, *elem).map(|s| s as usize),
+            _ => None,
+        })
+        .sum()
 }
 
 impl<'a> Exec<'a> {
@@ -284,7 +361,66 @@ impl<'a> Exec<'a> {
         if f.is_decl || f.blocks.is_empty() {
             return bail("function has no body");
         }
-        Ok(Exec { m, f, consts: HashMap::new(), vals: vec![None; f.values.len()], locals: Vec::new() })
+        let mut group_globals = HashMap::new();
+        let mut group_global_sizes = Vec::new();
+        for (i, v) in m.values.iter().enumerate() {
+            if let (ValueKind::GlobalVar(_), Type::Ptr { elem, addrspace: 3 }) = (&v.kind, m.ty(v.ty)) {
+                let size = layout::size_of(m, *elem).ok_or_else(|| ExecError("cannot lay out a threadgroup variable".into()))?;
+                group_globals.insert(i as ValueId, group_global_sizes.len() as u32);
+                group_global_sizes.push(size as usize);
+            }
+        }
+        Ok(Exec {
+            m,
+            f,
+            consts: HashMap::new(),
+            vals: vec![None; f.values.len()],
+            locals: Vec::new(),
+            bb: 0,
+            ip: 0,
+            prev: None,
+            steps: 0,
+            group_globals,
+            group_global_sizes,
+        })
+    }
+
+    /// A new thread, ready to start with these arguments.
+    pub fn new_state(&self, args: Vec<Val>) -> ThreadState {
+        let mut vals = vec![None; self.f.values.len()];
+        for (i, a) in args.into_iter().enumerate() {
+            if i < vals.len() {
+                vals[i] = Some(a);
+            }
+        }
+        ThreadState { vals, locals: Vec::new(), bb: 0, ip: 0, prev: None, steps: 0 }
+    }
+
+    /// Exchange the running thread's state with `st`. Calling it twice puts everything back.
+    pub fn swap_state(&mut self, st: &mut ThreadState) {
+        std::mem::swap(&mut self.vals, &mut st.vals);
+        std::mem::swap(&mut self.locals, &mut st.locals);
+        std::mem::swap(&mut self.bb, &mut st.bb);
+        std::mem::swap(&mut self.ip, &mut st.ip);
+        std::mem::swap(&mut self.prev, &mut st.prev);
+        std::mem::swap(&mut self.steps, &mut st.steps);
+    }
+
+    /// Give a paused thread the result of the SIMD function it waited for.
+    pub fn deliver(&self, st: &mut ThreadState, id: ValueId, v: Val) {
+        let g = self.g();
+        if id >= g {
+            if let Some(slot) = st.vals.get_mut((id - g) as usize) {
+                *slot = Some(v);
+            }
+        }
+    }
+
+    fn callee_name(&self, callee: ValueId) -> Option<String> {
+        match self.m.value(self.f, callee).map(|v| &v.kind) {
+            Some(ValueKind::Function(fi)) => Some(self.m.functions[*fi].name.clone()),
+            _ => None,
+        }
     }
 
     fn g(&self) -> u32 {
@@ -329,6 +465,12 @@ impl<'a> Exec<'a> {
         let (m, f) = (self.m, self.f);
         let value = m.value(f, id).ok_or_else(|| ExecError(format!("unknown value {id}")))?;
         let ty = value.ty;
+        if let ValueKind::GlobalVar(_) = &value.kind {
+            return match self.group_globals.get(&id) {
+                Some(&r) => Ok(Val::Ptr(Ptr { space: Space::Threadgroup, id: r, off: 0 })),
+                None => bail("global variables outside threadgroup memory are not supported yet"),
+            };
+        }
         let ValueKind::Const(c) = &value.kind else {
             return bail(format!("value {id} is used before it is computed"));
         };
@@ -502,6 +644,13 @@ impl<'a> Exec<'a> {
                 }
                 Ok(&mem[p.off as usize..p.off as usize + n])
             }
+            Space::Threadgroup => {
+                let mem = bufs.group.regions.get(p.id as usize).ok_or_else(|| ExecError("use of threadgroup memory outside a compute dispatch".into()))?;
+                if p.off < 0 || p.off as usize + n > mem.len() {
+                    return bail("threadgroup memory access out of range");
+                }
+                Ok(&mem[p.off as usize..p.off as usize + n])
+            }
         }
     }
 
@@ -515,6 +664,13 @@ impl<'a> Exec<'a> {
                 let mem = self.locals.get_mut(p.id as usize).ok_or_else(|| ExecError("use of a null or invalid pointer".into()))?;
                 if p.off < 0 || p.off as usize + data.len() > mem.len() {
                     return bail("local memory access out of range");
+                }
+                mem[p.off as usize..p.off as usize + data.len()].copy_from_slice(data);
+            }
+            Space::Threadgroup => {
+                let mem = bufs.group.regions.get_mut(p.id as usize).ok_or_else(|| ExecError("use of threadgroup memory outside a compute dispatch".into()))?;
+                if p.off < 0 || p.off as usize + data.len() > mem.len() {
+                    return bail("threadgroup memory access out of range");
                 }
                 mem[p.off as usize..p.off as usize + data.len()].copy_from_slice(data);
             }
@@ -545,67 +701,95 @@ impl<'a> Exec<'a> {
     // --------------------------------------------------------------- run
 
     /// Run the function for one invocation. Returns its return value.
+    /// A function that needs other threads (barriers, SIMD functions) cannot
+    /// be run this way: it must be part of a compute dispatch.
     pub fn run(&mut self, bufs: &mut BufferSpace, args: Vec<Val>) -> Res<Option<Val>> {
-        for v in self.vals.iter_mut() {
-            *v = None;
-        }
-        self.locals.clear();
-        for (i, a) in args.into_iter().enumerate() {
-            if i < self.vals.len() {
-                self.vals[i] = Some(a);
+        let mut st = self.new_state(args);
+        self.swap_state(&mut st);
+        let r = self.advance(bufs);
+        self.swap_state(&mut st);
+        match r? {
+            Event::Done(v) => Ok(v),
+            Event::Barrier | Event::Simd { .. } => {
+                bail("this function waits for other threads (barrier or SIMD function); run it as part of a compute dispatch")
             }
         }
+    }
+
+    /// Run the current thread until it returns or has to wait for other threads.
+    pub fn advance(&mut self, bufs: &mut BufferSpace) -> Res<Event> {
         let f = self.f;
-        let mut bb = 0usize;
-        let mut prev: Option<usize> = None;
-        let mut steps = 0u64;
         'blocks: loop {
-            let block = f.blocks.get(bb).ok_or_else(|| ExecError("jump to a missing block".into()))?;
-            // phi nodes read their inputs all at once
-            let mut idx = 0;
-            let mut phis = Vec::new();
-            while let Some(inst) = block.get(idx) {
-                let Op::Phi(incoming) = &inst.op else { break };
-                let p = prev.ok_or_else(|| ExecError("phi node in the first block".into()))?;
-                let src = incoming
-                    .iter()
-                    .find(|(_, b)| *b as usize == p)
-                    .ok_or_else(|| ExecError("phi node has no value for the previous block".into()))?
-                    .0;
-                phis.push((inst.result, self.get(src)?));
-                idx += 1;
+            let block = f.blocks.get(self.bb).ok_or_else(|| ExecError("jump to a missing block".into()))?;
+            if self.ip == 0 {
+                // phi nodes read their inputs all at once
+                let mut idx = 0;
+                let mut phis = Vec::new();
+                while let Some(inst) = block.get(idx) {
+                    let Op::Phi(incoming) = &inst.op else { break };
+                    let p = self.prev.ok_or_else(|| ExecError("phi node in the first block".into()))?;
+                    let src = incoming
+                        .iter()
+                        .find(|(_, b)| *b as usize == p)
+                        .ok_or_else(|| ExecError("phi node has no value for the previous block".into()))?
+                        .0;
+                    phis.push((inst.result, self.get(src)?));
+                    idx += 1;
+                }
+                for (r, v) in phis {
+                    self.set(r, v);
+                }
+                self.ip = idx;
             }
-            for (r, v) in phis {
-                self.set(r, v);
-            }
-            for inst in &block[idx..] {
-                steps += 1;
-                if steps > MAX_STEPS {
+            while let Some(inst) = block.get(self.ip) {
+                self.steps += 1;
+                if self.steps > MAX_STEPS {
                     return bail("the shader ran too long (endless loop?)");
                 }
                 match &inst.op {
                     Op::Ret(v) => {
-                        return Ok(match v {
+                        let value = match v {
                             Some(v) => Some(self.get(*v)?),
                             None => None,
-                        })
+                        };
+                        return Ok(Event::Done(value));
                     }
                     Op::Br(t) => {
-                        prev = Some(bb);
-                        bb = *t as usize;
+                        self.prev = Some(self.bb);
+                        self.bb = *t as usize;
+                        self.ip = 0;
                         continue 'blocks;
                     }
                     Op::CondBr { cond, t, f: fb } => {
                         let c = self.get(*cond)?.as_u64().ok_or_else(|| ExecError("branch condition is not a boolean".into()))?;
-                        prev = Some(bb);
-                        bb = if c & 1 != 0 { *t as usize } else { *fb as usize };
+                        self.prev = Some(self.bb);
+                        self.bb = if c & 1 != 0 { *t as usize } else { *fb as usize };
+                        self.ip = 0;
                         continue 'blocks;
                     }
                     Op::Unreachable => return bail("the shader reached an 'unreachable' instruction"),
+                    Op::Call { callee, args } => {
+                        if let Some(name) = self.callee_name(*callee) {
+                            if name.starts_with("air.wg.barrier") {
+                                self.ip += 1;
+                                return Ok(Event::Barrier);
+                            }
+                            if name.starts_with("air.simd_") {
+                                if !name.starts_with("air.simd_sum.") || args.len() != 1 {
+                                    return bail(format!("SIMD function '{name}' is not implemented yet"));
+                                }
+                                let arg = self.get(args[0])?;
+                                self.ip += 1;
+                                return Ok(Event::Simd { name, arg, result: inst.result });
+                            }
+                        }
+                        let Flow::Next = self.exec(inst, bufs)?;
+                    }
                     _ => {
                         let Flow::Next = self.exec(inst, bufs)?;
                     }
                 }
+                self.ip += 1;
             }
             return bail("a block does not end with a jump or return");
         }
@@ -803,13 +987,65 @@ impl<'a> Exec<'a> {
             return Ok(None);
         }
         if name.contains("barrier") {
-            return bail("threadgroup barriers are not supported by the CPU backend yet");
+            return bail("a barrier can only run as part of a compute dispatch");
+        }
+        if let Some(rest) = name.strip_prefix("air.atomic.") {
+            return self.atomic_call(bufs, rest, &a).map(Some);
         }
         let _ = arg_ids;
         if let Some(rest) = name.strip_prefix("air.convert.") {
             return Ok(Some(self.convert_call(rest, &a, ret_ty)?));
         }
         intrinsic(name, &a).map(Some)
+    }
+
+    /// `air.atomic.<space>.<op>[.<s|u>].<type>(pointer, value, ordering, scope, flag)`.
+    /// Returns the value that was in memory before. Threads run one at a time
+    /// here, so every atomic is trivially atomic.
+    fn atomic_call(&mut self, bufs: &mut BufferSpace, rest: &str, a: &[Val]) -> Res<Val> {
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() < 3 {
+            return bail(format!("unsupported atomic function 'air.atomic.{rest}'"));
+        }
+        let op = parts[1];
+        if op == "cmpxchg" {
+            return bail("compare-exchange atomics are not implemented yet (the meaning of their result is not confirmed on a real sample)");
+        }
+        let bits = parts[parts.len() - 1]
+            .strip_prefix('i')
+            .and_then(|b| b.parse::<u32>().ok())
+            .filter(|b| matches!(b, 32 | 64))
+            .ok_or_else(|| ExecError(format!("unsupported atomic type in 'air.atomic.{rest}'")))?;
+        let signed = parts.len() == 4 && parts[2] == "s";
+        let (Some(Val::Ptr(p)), Some(Val::Int { v: operand, .. })) = (a.first(), a.get(1)) else {
+            return bail("an atomic needs a pointer and an integer value");
+        };
+        let n = (bits / 8) as usize;
+        let old_bytes = self.mem_slice(bufs, *p, n)?;
+        let mut raw = [0u8; 8];
+        raw[..n].copy_from_slice(old_bytes);
+        let old = u64::from_le_bytes(raw);
+        let new = match op {
+            "add" => old.wrapping_add(*operand) & mask(bits),
+            "min" => {
+                if signed {
+                    if sext(old, bits) <= sext(*operand, bits) { old } else { *operand }
+                } else {
+                    old.min(*operand)
+                }
+            }
+            "max" => {
+                if signed {
+                    if sext(old, bits) >= sext(*operand, bits) { old } else { *operand }
+                } else {
+                    old.max(*operand)
+                }
+            }
+            "xchg" => *operand,
+            other => return bail(format!("atomic operation '{other}' is not implemented yet")),
+        };
+        self.mem_write(bufs, *p, &new.to_le_bytes()[..n])?;
+        Ok(Val::Int { bits, v: old })
     }
 
     /// `air.convert.<dst kind>.<dst type>.<src kind>.<src type>`; kinds: f, s, u.
@@ -1202,7 +1438,96 @@ pub struct Dispatch {
     pub grid_threads: Option<[u32; 3]>,
 }
 
+/// What a thread of a threadgroup is doing while the group is scheduled.
+#[derive(Clone)]
+enum Status {
+    Ready,
+    Barrier,
+    Simd { name: String, arg: Val, result: Option<ValueId> },
+    Done,
+}
+
+fn simd_reduce(name: &str, args: &[Val]) -> Res<Val> {
+    if !name.starts_with("air.simd_sum.") {
+        return bail(format!("SIMD function '{name}' is not implemented yet"));
+    }
+    match &args[0] {
+        Val::Float(_) => Ok(Val::Float(args.iter().filter_map(|v| v.as_f32()).fold(0.0f32, |a, b| a + b))),
+        Val::Half(_) => Ok(Val::Half(round_half(args.iter().filter_map(|v| v.as_f32()).fold(0.0f32, |a, b| a + b)))),
+        Val::Double(_) => Ok(Val::Double(args.iter().map(|v| fval(v).unwrap_or(0.0)).sum())),
+        Val::Int { bits, .. } => {
+            let sum = args.iter().filter_map(|v| v.as_u64()).fold(0u64, |a, b| a.wrapping_add(b));
+            Ok(Val::Int { bits: *bits, v: sum & mask(*bits) })
+        }
+        _ => bail("SIMD functions on vectors are not implemented yet"),
+    }
+}
+
+/// Run the threads of one threadgroup. Threads run one after the other until
+/// they finish or have to wait; a barrier or SIMD function releases them once
+/// every live thread (or every live lane of the SIMD-group) has arrived.
+fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]) -> Res<()> {
+    let n = states.len();
+    let mut status = vec![Status::Ready; n];
+    loop {
+        for t in 0..n {
+            if let Status::Ready = status[t] {
+                exec.swap_state(&mut states[t]);
+                let ev = exec.advance(bufs);
+                exec.swap_state(&mut states[t]);
+                status[t] = match ev? {
+                    Event::Done(_) => Status::Done,
+                    Event::Barrier => Status::Barrier,
+                    Event::Simd { name, arg, result } => Status::Simd { name, arg, result },
+                };
+            }
+        }
+        if status.iter().all(|s| matches!(s, Status::Done)) {
+            return Ok(());
+        }
+        let mut progress = false;
+        // a barrier: every thread that is still running has reached it
+        let live: Vec<usize> = (0..n).filter(|&t| !matches!(status[t], Status::Done)).collect();
+        if live.iter().all(|&t| matches!(status[t], Status::Barrier)) {
+            for &t in &live {
+                status[t] = Status::Ready;
+            }
+            progress = true;
+        }
+        // SIMD-groups: every live lane of the group has reached the same function
+        for g in 0..n.div_ceil(SIMD_WIDTH as usize) {
+            let lo = g * SIMD_WIDTH as usize;
+            let lanes: Vec<usize> = (lo..(lo + SIMD_WIDTH as usize).min(n)).filter(|&t| !matches!(status[t], Status::Done)).collect();
+            let Some(&first_lane) = lanes.first() else { continue };
+            let first = match &status[first_lane] {
+                Status::Simd { name, .. } => name.clone(),
+                _ => continue,
+            };
+            if lanes.iter().all(|&t| matches!(&status[t], Status::Simd { name, .. } if *name == first)) {
+                let args: Vec<Val> = lanes
+                    .iter()
+                    .filter_map(|&t| if let Status::Simd { arg, .. } = &status[t] { Some(arg.clone()) } else { None })
+                    .collect();
+                let total = simd_reduce(&first, &args)?;
+                for &t in &lanes {
+                    if let Status::Simd { result: Some(r), .. } = &status[t] {
+                        exec.deliver(&mut states[t], *r, total.clone());
+                    }
+                    status[t] = Status::Ready;
+                }
+                progress = true;
+            }
+        }
+        if !progress {
+            return bail("threads wait at different barriers or SIMD functions (a barrier must be reached by every thread of the threadgroup)");
+        }
+    }
+}
+
 /// Run a compute kernel for every thread of the dispatch.
+///
+/// Threadgroup memory: set `bufs.group.arg_sizes` for every
+/// `[[threadgroup(n)]]` argument before calling.
 pub fn dispatch_compute(
     m: &Module,
     entry: &EntryPoint,
@@ -1214,6 +1539,27 @@ pub fn dispatch_compute(
         return bail("only compute kernels can be dispatched");
     }
     let mut exec = Exec::new(m, entry.function)?;
+
+    // threadgroup memory: the kernel's static variables first, then its arguments
+    let mut region_sizes: Vec<usize> = exec.group_global_sizes.clone();
+    let mut slot_regions: HashMap<u32, u32> = HashMap::new();
+    for item in &entry.inputs {
+        if item.kind() == Some("air.buffer") && item.int_after("air.address_space") == Some(3) {
+            let slot = item.int_after("air.location_index").ok_or_else(|| ExecError("threadgroup argument without an index".into()))? as u32;
+            let len = *bufs
+                .group
+                .arg_sizes
+                .get(&slot)
+                .ok_or_else(|| ExecError(format!("the kernel uses threadgroup memory at index {slot} but no length was set for it")))?;
+            slot_regions.insert(slot, region_sizes.len() as u32);
+            region_sizes.push(len);
+        }
+    }
+    let total: usize = region_sizes.iter().sum();
+    if total > MAX_THREADGROUP_MEMORY {
+        return bail(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
+    }
+
     let tpt = d.threads_per_threadgroup;
     let grid = d.grid_threads.unwrap_or([
         d.threadgroups[0].saturating_mul(tpt[0]),
@@ -1229,26 +1575,34 @@ pub fn dispatch_compute(
                 for k in 0..3 {
                     size[k] = tpt[k].min(grid[k].saturating_sub(tg[k] * tpt[k]));
                 }
+                bufs.group.regions = region_sizes.iter().map(|&n| vec![0u8; n]).collect();
+                let mut states = Vec::new();
                 for lz in 0..size[2] {
                     for ly in 0..size[1] {
                         for lx in 0..size[0] {
-                            let l = [lx, ly, lz];
+                            let index = (lz * size[1] + ly) * size[0] + lx;
                             let ctx = ThreadCtx {
                                 thread_position_in_grid: [tg[0] * tpt[0] + lx, tg[1] * tpt[1] + ly, tg[2] * tpt[2] + lz],
-                                thread_position_in_threadgroup: l,
+                                thread_position_in_threadgroup: [lx, ly, lz],
                                 threadgroup_position_in_grid: tg,
                                 threads_per_threadgroup: size,
                                 threadgroups_per_grid: d.threadgroups,
                                 threads_per_grid: grid,
-                                thread_index_in_threadgroup: (lz * size[1] + ly) * size[0] + lx,
+                                thread_index_in_threadgroup: index,
+                                thread_index_in_simdgroup: index % SIMD_WIDTH,
+                                threads_per_simdgroup: SIMD_WIDTH,
+                                threadgroup_regions: slot_regions.clone(),
                                 buffer_offsets: offsets.clone(),
                                 ..Default::default()
                             };
                             let args = bind_args(m, entry, &ctx)?;
-                            exec.run(bufs, args)?;
+                            states.push(exec.new_state(args));
                         }
                     }
                 }
+                let result = run_group(&mut exec, bufs, &mut states);
+                bufs.group.regions.clear();
+                result?;
             }
         }
     }

@@ -17,6 +17,34 @@ that every shader we can read can also be run and checked.
   entry point metadata, using a `ThreadCtx` that holds thread ids, vertex ids,
   vertex attributes, fragment inputs and buffer offsets.
 
+## Threads, barriers and SIMD-groups
+
+A thread is a resumable state (`ThreadState`): its values, its local memory,
+and where it is (block and instruction). `Exec::advance` runs a thread until it
+returns or reaches something that needs other threads, then reports why
+(`Event::Done`, `Event::Barrier`, `Event::Simd`).
+
+`dispatch_compute` makes a fresh set of threads for every threadgroup and
+schedules them in one OS thread:
+
+1. Run every ready thread until it finishes or has to wait.
+2. **Barrier**: when every thread that is still running is waiting at a barrier,
+   all of them continue. A thread that has already finished does not block the barrier.
+3. **SIMD functions**: threads are grouped into SIMD-groups of 32 by their index in the
+   threadgroup. When every running lane of a group has reached the same function
+   (`air.simd_sum`), the result is computed over those lanes and given to all of them.
+4. If nothing can continue (for example some threads wait at a barrier and others
+   at a SIMD function), the dispatch fails with "threads wait at different barriers
+   or SIMD functions".
+
+All barriers are treated alike: the scheduler does not check that threads wait at
+the *same* barrier in the source, only that all running threads are waiting.
+
+Threadgroup memory lives in regions that exist for one threadgroup at a time:
+the kernel's static `threadgroup` variables first, then one region per
+`[[threadgroup(n)]]` argument, sized from `BufferSpace::group.arg_sizes`. Total
+threadgroup memory is limited to 32 KiB.
+
 ## Values and memory
 
 A value is a `Val`: an integer (with its bit width), half, float or double
@@ -61,6 +89,9 @@ Vector arguments are handled lane by lane.
 | Integer | `smin smax umin umax abs` |
 | Conversion | `air.convert.*` (float, signed, unsigned, and from `i1`) |
 | Memory | `llvm.memcpy`, `llvm.memmove`, `llvm.memset` |
+| Synchronisation | `air.wg.barrier` (compute dispatches only) |
+| Atomics | `air.atomic.global.<op>.<s\|u>.<i32\|i64>` for `add`, `min`, `max`, `xchg` on any memory space. Not yet: `cmpxchg`, `sub`, `and`, `or`, `xor`, load, store |
+| SIMD-group | `air.simd_sum.*` on scalars (float, half, double, integer) |
 | Ignored | `llvm.lifetime.*`, `llvm.assume`, `llvm.dbg.*` |
 
 Anything else fails with `function '<name>' is not implemented in the CPU backend yet`.
@@ -75,9 +106,11 @@ tolerance of `1e-4`.
 
 ## Limits
 
-- **No threadgroup memory, barriers or atomics.** Threads run one after the
-  other, so a barrier would not mean anything. `air.*barrier*` calls fail with a
-  clear message. Supporting them needs a cooperative scheduler (planned).
+- **Atomics and SIMD-group functions are partial.** Only the operations seen in
+  real samples are implemented (see the tables above); the rest fail with a
+  clear message. `docs/ROADMAP.md` lists what is next.
+- **Single OS thread.** Threads of a group are interleaved only at barriers and
+  SIMD functions, so data races are not modelled.
 - **No textures or samplers.**
 - **No rendering.** There is no rasterizer, so draw calls do not exist. Single
   vertex and fragment functions can be run on their own.

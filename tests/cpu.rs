@@ -87,7 +87,7 @@ fn compute_kernel_adds_two_arrays() {
     let a: Vec<f32> = (0..n).map(|i| i as f32).collect();
     let b: Vec<f32> = (0..n).map(|i| 100.0 + i as f32 * 0.5).collect();
     let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-    let mut bufs = BufferSpace { data: vec![bytes(&a), bytes(&b), vec![0u8; n * 4]], slots: HashMap::from([(0, 0), (1, 1), (2, 2)]) };
+    let mut bufs = BufferSpace { data: vec![bytes(&a), bytes(&b), vec![0u8; n * 4]], slots: HashMap::from([(0, 0), (1, 1), (2, 2)]), ..Default::default() };
     // 10 threads in groups of 4: the last group has only 2 threads (non-uniform)
     let d = Dispatch { threadgroups: [3, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: Some([n as u32, 1, 1]) };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
@@ -102,7 +102,7 @@ fn compute_kernel_reports_out_of_range_access() {
     let (m, e) = load(include_bytes!("data/samples/07_compute.metallib"), "k_add");
     // the buffers hold only 2 floats but 4 threads run
     let two = vec![0u8; 8];
-    let mut bufs = BufferSpace { data: vec![two.clone(), two.clone(), two], slots: HashMap::from([(0, 0), (1, 1), (2, 2)]) };
+    let mut bufs = BufferSpace { data: vec![two.clone(), two.clone(), two], slots: HashMap::from([(0, 0), (1, 1), (2, 2)]), ..Default::default() };
     let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
     let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
     assert!(err.to_string().contains("outside"), "{err}");
@@ -118,7 +118,7 @@ fn vertex_shader_with_uniform_matrix_and_buffers() {
     let mut uniforms: Vec<u8> = cols.iter().flatten().flat_map(|x| f(*x)).collect();
     uniforms.extend([0.5f32, 0.25, 1.0, 1.0].iter().flat_map(|x| f(*x)));
     let extra: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|x| f(*x)).collect();
-    let mut bufs = BufferSpace { data: vec![uniforms, extra], slots: HashMap::from([(1, 0), (2, 1)]) };
+    let mut bufs = BufferSpace { data: vec![uniforms, extra], slots: HashMap::from([(1, 0), (2, 1)]), ..Default::default() };
     let ctx = ThreadCtx {
         vertex_id: 2,
         attributes: HashMap::from([(0, Val::Vec(vec![Val::Float(4.0), Val::Float(5.0), Val::Float(6.0)]))]),
@@ -140,7 +140,7 @@ fn kernel_from_bc(data: &[u8]) -> (Module, EntryPoint) {
 fn kernel_with_a_loop() {
     // loops and phi nodes: out[gid] = sum of 0..gid
     let (m, e) = kernel_from_bc(include_bytes!("data/k_loop.bc"));
-    let mut bufs = BufferSpace { data: vec![vec![0u8; 6 * 4]], slots: HashMap::from([(0, 0)]) };
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 6 * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
     let d = Dispatch { threadgroups: [2, 1, 1], threads_per_threadgroup: [3, 1, 1], grid_threads: None };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
     let out: Vec<u32> = bufs.data[0].chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
@@ -161,7 +161,7 @@ fn kernel_with_vec3_structs_uses_metal_layout() {
         el[12..16].copy_from_slice(&[0xAA; 4]); // padding must stay untouched
         data.extend(el);
     }
-    let mut bufs = BufferSpace { data: vec![data], slots: HashMap::from([(0, 0)]) };
+    let mut bufs = BufferSpace { data: vec![data], slots: HashMap::from([(0, 0)]), ..Default::default() };
     let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [2, 1, 1], grid_threads: None };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
     let rd = |off: usize| f32::from_le_bytes(bufs.data[0][off..off + 4].try_into().unwrap());
@@ -179,7 +179,7 @@ fn damaged_kernels_never_panic() {
             c[pos] = pat;
             if let Ok(m) = Module::from_bitcode(&c) {
                 for e in m.entry_points() {
-                    let mut bufs = BufferSpace { data: vec![vec![0u8; 96]], slots: HashMap::from([(0, 0)]) };
+                    let mut bufs = BufferSpace { data: vec![vec![0u8; 96]], slots: HashMap::from([(0, 0)]), ..Default::default() };
                     let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [2, 1, 1], grid_threads: None };
                     let _ = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d);
                 }
@@ -232,7 +232,7 @@ fn nested_struct_buffers_from_apples_compiler() {
     }
     let dirs = vec![0u8; 3 * 16];
     let idx: Vec<u8> = [2u32, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
-    let mut bufs = BufferSpace { data: vec![params, ps, dirs, idx], slots: HashMap::from([(0, 0), (1, 1), (2, 2), (3, 3)]) };
+    let mut bufs = BufferSpace { data: vec![params, ps, dirs, idx], slots: HashMap::from([(0, 0), (1, 1), (2, 2), (3, 3)]), ..Default::default() };
     let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [2, 1, 1], grid_threads: None };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
 
@@ -264,7 +264,7 @@ fn packed_positions_and_instancing_from_apples_compiler() {
     let fl = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
     let offsets = fl(&[0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 30.0, 0.5, -1.0, -2.0, -3.0, 0.0]);
     let positions = fl(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]); // two vertices, 12 bytes each
-    let mut bufs = BufferSpace { data: vec![offsets, positions], slots: HashMap::from([(0, 0), (1, 1)]) };
+    let mut bufs = BufferSpace { data: vec![offsets, positions], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
     let ctx = ThreadCtx { vertex_id: 1, instance_id: 1, ..Default::default() };
     let out = run_function(&m, &e, &mut bufs, &ctx).unwrap().unwrap();
     let parts = out.components().unwrap(); // { position, color, pointSize }
@@ -283,7 +283,7 @@ fn compute_builtins_on_an_uneven_1d_grid() {
     // 09: out[gid.x] = gid.x + tid.y + tg.x + idx + tpg.z + ng.x
     let (m, e) = load(include_bytes!("data/samples/09_compute_builtins.metallib"), "k_builtins");
     let n = 10u32;
-    let mut bufs = BufferSpace { data: vec![vec![0u8; n as usize * 4]], slots: HashMap::from([(0, 0)]) };
+    let mut bufs = BufferSpace { data: vec![vec![0u8; n as usize * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
     // 10 threads in groups of 4: three groups, the last has 2 threads
     let d = Dispatch { threadgroups: [3, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: Some([n, 1, 1]) };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
@@ -297,7 +297,7 @@ fn compute_builtins_on_an_uneven_1d_grid() {
 fn compute_builtins_on_a_2d_grid() {
     // 11: out[gid.y * 8 + gid.x] = gid.x + tid.y + tg.x + tpg.y + ng.x
     let (m, e) = load(include_bytes!("data/samples/11_compute_builtins_2d.metallib"), "k_builtins_2d");
-    let mut bufs = BufferSpace { data: vec![vec![0u8; 32 * 4]], slots: HashMap::from([(0, 0)]) };
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 32 * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
     // an 8 x 4 grid in groups of 4 x 2: 2 x 2 groups
     let d = Dispatch { threadgroups: [2, 2, 1], threads_per_threadgroup: [4, 2, 1], grid_threads: Some([8, 4, 1]) };
     dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
@@ -307,4 +307,121 @@ fn compute_builtins_on_a_2d_grid() {
             assert_eq!(out[(y * 8 + x) as usize], x + y % 2 + x / 4 + 2 + 2, "thread ({x}, {y})");
         }
     }
+}
+
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+fn f32_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[test]
+fn threadgroup_memory_argument_and_barriers_reduce_a_group() {
+    // 12: k_reduce sums each threadgroup with a loop that has a barrier inside
+    let (m, e) = load(include_bytes!("data/samples/12_threadgroup_reduce.metallib"), "k_reduce");
+    let input: Vec<f32> = (1..=16).map(|x| x as f32).collect();
+    let mut bufs = BufferSpace {
+        data: vec![f32_bytes(&input), vec![0u8; 2 * 4]],
+        slots: HashMap::from([(0, 0), (1, 1)]),
+        ..Default::default()
+    };
+    bufs.group.arg_sizes.insert(0, 8 * 4); // [[threadgroup(0)]]: 8 floats
+    let d = Dispatch { threadgroups: [2, 1, 1], threads_per_threadgroup: [8, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(floats(&bufs.data[1]), vec![36.0, 100.0]); // 1+..+8 and 9+..+16
+    assert!(bufs.group.regions.is_empty(), "group memory is released after the dispatch");
+}
+
+#[test]
+fn threadgroup_memory_needs_a_length() {
+    let (m, e) = load(include_bytes!("data/samples/12_threadgroup_reduce.metallib"), "k_reduce");
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 32], vec![0u8; 8]], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [8, 1, 1], grid_threads: None };
+    let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
+    assert!(err.to_string().contains("no length was set"), "{err}");
+    // too much threadgroup memory
+    bufs.group.arg_sizes.insert(0, 1 << 20);
+    let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
+    assert!(err.to_string().contains("more than"), "{err}");
+}
+
+#[test]
+fn static_threadgroup_array_is_private_to_each_group() {
+    // 12: k_static_tile writes tile[tid] then reads tile[63 - tid] after a barrier
+    let (m, e) = load(include_bytes!("data/samples/12_threadgroup_reduce.metallib"), "k_static_tile");
+    assert_eq!(static_threadgroup_bytes(&m), 64 * 4);
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 128 * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [2, 1, 1], threads_per_threadgroup: [64, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = floats(&bufs.data[0]);
+    for tg in 0..2 {
+        for tid in 0..64 {
+            assert_eq!(out[tg * 64 + tid], (63 - tid) as f32, "group {tg}, thread {tid}");
+        }
+    }
+}
+
+#[test]
+fn atomics_count_add_min_and_max() {
+    // 13: every thread adds 1 to a counter and updates a sum, a maximum and a minimum
+    let (m, e) = load(include_bytes!("data/samples/13_atomics.metallib"), "k_atomics");
+    let n = 100usize;
+    let vals: Vec<i32> = (0..n as i32).map(|i| (i * 7) % 31 - 15).collect();
+    let bytes = |v: &[i32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let mut bufs = BufferSpace {
+        data: vec![vec![0u8; 4], bytes(&[0, i32::MIN, i32::MAX]), bytes(&vals)],
+        slots: HashMap::from([(0, 0), (1, 1), (2, 2)]),
+        ..Default::default()
+    };
+    let d = Dispatch { threadgroups: [4, 1, 1], threads_per_threadgroup: [32, 1, 1], grid_threads: Some([n as u32, 1, 1]) };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    assert_eq!(u32::from_le_bytes(bufs.data[0][..4].try_into().unwrap()), n as u32);
+    let stats: Vec<i32> = bufs.data[1].chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
+    assert_eq!(stats, vec![vals.iter().sum::<i32>(), *vals.iter().max().unwrap(), *vals.iter().min().unwrap()]);
+}
+
+#[test]
+fn compare_exchange_is_reported_as_not_implemented() {
+    let (m, e) = load(include_bytes!("data/samples/13_atomics.metallib"), "k_exchange");
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 4], vec![0u8; 16]], slots: HashMap::from([(0, 0), (1, 1)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
+    let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
+    assert!(err.to_string().contains("compare-exchange"), "{err}");
+}
+
+#[test]
+fn simd_sum_adds_across_the_lanes_of_a_simdgroup() {
+    // 14: out[gid] = simd_sum(float(gid)) + lane + simd_size
+    let (m, e) = load(include_bytes!("data/samples/14_simd.metallib"), "k_simd");
+    let n = 40u32; // one full SIMD-group of 32 and a partial one of 8
+    let mut bufs = BufferSpace { data: vec![vec![0u8; n as usize * 4]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [n, 1, 1], grid_threads: None };
+    dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).unwrap();
+    let out = floats(&bufs.data[0]);
+    let sum0: f32 = (0..32).map(|x| x as f32).sum(); // 496
+    let sum1: f32 = (32..40).map(|x| x as f32).sum(); // 284
+    for g in 0..n {
+        let (sum, lane) = if g < 32 { (sum0, g) } else { (sum1, g - 32) };
+        assert_eq!(out[g as usize], sum + lane as f32 + 32.0, "thread {g}");
+    }
+}
+
+#[test]
+fn threads_waiting_at_different_things_are_reported() {
+    let (m, e) = kernel_from_bc(include_bytes!("data/k_deadlock.bc"));
+    let mut bufs = BufferSpace::default();
+    let d = Dispatch { threadgroups: [1, 1, 1], threads_per_threadgroup: [4, 1, 1], grid_threads: None };
+    let err = dispatch_compute(&m, &e, &mut bufs, &HashMap::new(), &d).err().unwrap();
+    assert!(err.to_string().contains("wait at different"), "{err}");
+}
+
+#[test]
+fn a_barrier_cannot_run_outside_a_dispatch() {
+    // single-invocation runs have no other threads to wait for
+    let (m, e) = load(include_bytes!("data/samples/12_threadgroup_reduce.metallib"), "k_static_tile");
+    let mut bufs = BufferSpace { data: vec![vec![0u8; 256]], slots: HashMap::from([(0, 0)]), ..Default::default() };
+    let err = run_function(&m, &e, &mut bufs, &ThreadCtx::default()).err().unwrap();
+    assert!(err.to_string().contains("threadgroup memory outside"), "{err}");
 }

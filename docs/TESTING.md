@@ -41,9 +41,14 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `09_compute_builtins` | all compute built-ins, `uint3` | CPU backend, translator |
 | `10_packed_and_instances` | `packed_float3`, instance id, flat varying, point size | CPU backend, translator |
 | `11_compute_builtins_2d` | the same built-ins with `uint2` | CPU backend, translator |
-| `12_threadgroup_reduce` | threadgroup memory (argument and static) and barriers | not yet used: to learn the real AIR |
-| `13_atomics` | atomic add, min, max, exchange, compare-exchange | not yet used: to learn the real AIR |
-| `14_simd` | SIMD-group functions and built-ins | not yet used: to learn the real AIR |
+| `12_threadgroup_reduce` | threadgroup memory (argument and static) and barriers | CPU backend, API |
+| `13_atomics` | atomic add, min, max, exchange (and compare-exchange, not implemented yet) | CPU backend |
+| `14_simd` | `simd_sum` and the SIMD-group built-ins | CPU backend |
+| `15_cas` | compare-exchange: a loop, and one with a non-zero expected value | not yet used: to learn what the result means |
+| `16_more_atomics` | sub, and, or, xor, load, store, unsigned min and max | not yet used |
+| `17_threadgroup_atomics` | an atomic variable in threadgroup memory | not yet used |
+| `18_simd_more` | min, max, prefix sums, broadcast, shuffles, any, all | not yet used |
+| `19_simd_ballot` | `simd_ballot` | not yet used |
 
 ## Test files
 

@@ -8,19 +8,22 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Decode types, constants, instructions and shader metadata.
 - Metal memory layout, checked against Apple's own numbers.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
-- Metal-style API for the compute path (37 Metal members).
+- Metal-style API for the compute path (38 Metal members).
+- Threadgroup memory (argument and static) and barriers, with a cooperative
+  scheduler; `add`, `min`, `max`, `xchg` atomics; `simd_sum`.
 - Optional AIR to SPIR-V translator.
 
 ## Next: make the compute path complete
 
-1. **Threadgroup memory and barriers.** Needs a scheduler that runs the threads
-   of a group cooperatively (for example one coroutine per thread) so a barrier
-   can make all of them wait.
-2. **Atomics** on device and threadgroup memory.
-3. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
+1. **The rest of atomics and SIMD-group functions.** Compare-exchange, `sub`, `and`,
+   `or`, `xor`, load, store, atomics in threadgroup memory; `simd_min/max`,
+   prefix sums, broadcast, shuffles, votes. Each one waits for a real sample
+   (`samples/15` to `19`) so the names and the meaning of results are confirmed
+   first.
+2. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
    views, events and fences, `MTLCommandBuffer` timing and error details.
-4. **Blit command encoder**: copy, fill and synchronise buffers.
-5. **Faster execution**: run threadgroups on several CPU threads.
+3. **Blit command encoder**: copy, fill and synchronise buffers.
+4. **Faster execution**: run threadgroups on several CPU threads.
 
 ## Then: graphics
 

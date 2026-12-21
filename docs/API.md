@@ -74,7 +74,7 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | --- | --- | --- |
 | `max_total_threads_per_threadgroup()` | `maxTotalThreadsPerThreadgroup` | 1024 |
 | `thread_execution_width()` | `threadExecutionWidth` | 32, simulated |
-| `static_threadgroup_memory_length()` | `staticThreadgroupMemoryLength` | 0 |
+| `static_threadgroup_memory_length()` | `staticThreadgroupMemoryLength` | bytes of `threadgroup` variables the kernel declares |
 
 ## `CommandQueue`, `CommandBuffer` (`MTLCommandQueue`, `MTLCommandBuffer`)
 
@@ -96,7 +96,8 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `set_compute_pipeline_state(&p)` | `setComputePipelineState:` | |
 | `set_buffer(Some(&b), offset, index)` | `setBuffer:offset:atIndex:` | index below 31; offset not past the end; `None` clears the slot |
 | `set_bytes(bytes, index)` | `setBytes:length:atIndex:` | 1 to 4096 bytes |
-| `dispatch_threadgroups(groups, tpt)` | `dispatchThreadgroups:threadsPerThreadgroup:` | a pipeline is set; no zero size; threads per group within the pipeline's maximum |
+| `set_threadgroup_memory_length(len, index)` | `setThreadgroupMemoryLength:atIndex:` | index below 31; at most 32 KiB; 0 clears. A kernel with a `[[threadgroup(n)]]` argument fails at commit if no length was set |
+| `dispatch_threadgroups(groups, tpt)` | `dispatchThreadgroups:threadsPerThreadgroup:` | a pipeline is set; no zero size; threads per group within the pipeline's maximum; static plus dynamic threadgroup memory within 32 KiB |
 | `dispatch_threads(grid, tpt)` | `dispatchThreads:threadsPerThreadgroup:` | same; the last threadgroups are smaller (non-uniform) |
 | `end_encoding()` | `endEncoding` | must be called before `commit` |
 
@@ -108,4 +109,5 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 - Commands run synchronously inside `commit`.
 - `Buffer::contents` is replaced by copying methods.
 - Only the compute path exists. There are no textures, samplers, render pipelines or blit encoders.
+- Atomics and SIMD-group functions are partly implemented (see `CPU-BACKEND.md`).
 - Storage modes `Managed` and `Shared` behave the same.

@@ -115,3 +115,21 @@ fn compute_builtins() {
     must_translate(include_bytes!("data/samples/09_compute_builtins.metallib"), &["k_builtins"]);
     must_translate(include_bytes!("data/samples/11_compute_builtins_2d.metallib"), &["k_builtins_2d"]);
 }
+
+fn must_fail_named(data: &[u8], name: &str, text: &str) {
+    let results = load(data);
+    let (_, r) = results.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no entry point {name}"));
+    let err = r.as_ref().err().unwrap_or_else(|| panic!("{name} should not translate"));
+    assert!(err.contains(text), "{err}");
+}
+
+#[test]
+fn translator_refuses_what_the_cpu_backend_runs() {
+    // threadgroup memory, atomics and SIMD functions run on the CPU backend, not in the SPIR-V translator
+    let tg = include_bytes!("data/samples/12_threadgroup_reduce.metallib");
+    must_fail_named(tg, "k_reduce", "control flow");
+    must_fail_named(tg, "k_static_tile", "global variables");
+    let atomics = include_bytes!("data/samples/13_atomics.metallib");
+    must_fail_named(atomics, "k_atomics", "air.atomic");
+    must_fail_named(include_bytes!("data/samples/14_simd.metallib"), "k_simd", "simdgroup");
+}

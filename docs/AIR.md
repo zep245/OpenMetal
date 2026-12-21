@@ -114,6 +114,7 @@ function. The first `air.*` word that is not `air.arg_type_name` or
 | `air.sampler` | all | observed: `air.location_index`, slot, `1`, type name `sampler`, name |
 | `air.thread_position_in_grid`, `air.thread_position_in_threadgroup`, `air.threadgroup_position_in_grid`, `air.threads_per_threadgroup`, `air.threadgroups_per_grid` | kernel | observed: type name `uint`, `uint2` or `uint3`, then the argument name |
 | `air.thread_index_in_threadgroup` | kernel | observed: type `uint` |
+| `air.thread_index_in_simdgroup`, `air.threads_per_simdgroup` | kernel | observed: type `uint` |
 | `air.threads_per_grid` | kernel | assumed from the naming, not seen yet |
 
 A kernel that mixed `uint2` and `uint3` for these built-ins did not compile
@@ -142,6 +143,18 @@ i32 <arg index>, "air.buffer",
 `air.location_index` is the Metal buffer index (`[[buffer(n)]]`). `air.read`
 means the buffer is `const`.
 
+**Threadgroup memory arguments** (`threadgroup float *p [[threadgroup(0)]]`) are
+`air.buffer` items too (observed): `air.address_space` is **3** and
+`air.location_index` is the threadgroup slot (the `n` of `[[threadgroup(n)]]`),
+with `air.read_write` and the usual size and alignment of one element. The
+length in bytes is not in the shader: the program sets it on the encoder
+(`setThreadgroupMemoryLength:atIndex:`).
+
+**Atomic buffers** (`device atomic_uint *p`) are `air.buffer` items whose
+element is the struct `metal::_atomic` (a wrapper around one integer). They carry
+`air.struct_type_info` and no `air.arg_type_size`. In the code the pointer is
+converted to a plain `i32 addrspace(1)*` before the atomic call.
+
 ### Outputs
 
 | Kind | Stage | Rest of the node |
@@ -163,7 +176,7 @@ A shader that returns a single value has one node.
 | 0 | thread (local variables) |
 | 1 | `device` (also textures) |
 | 2 | `constant` (also samplers) |
-| 3 | `threadgroup` (assumed, not seen yet) |
+| 3 | `threadgroup` (observed: kernel arguments, and variables inside a kernel) |
 
 ## 8. Function names in shader code (observed)
 
@@ -174,6 +187,27 @@ A shader that returns a single value has one node.
 | `air.mix.f32`, `air.dot.v3f32` | mix and dot product |
 | `air.convert.<dst kind>.<dst type>.<src kind>.<src type>` | numeric conversion. Kinds: `f` float, `s` signed, `u` unsigned. Seen: `f.f32.s.i32`, `f.f32.u.i1`, `f.f32.u.i32`, `s.i32.f.f32` |
 | `air.sample_texture_2d.v4f32` | texture sample. Seen signature: `{<4 x float>, i8} (texture*, sampler*, <2 x float> coordinate, i1, <2 x i32> offset, i1, float, float, i32)`; textures are pointers to opaque structs in address space 1, samplers in address space 2 |
+
+**Threadgroup variables.** A `threadgroup float tile[64];` inside a kernel
+becomes an internal global variable in address space 3, for example
+`@..._tile = internal addrspace(3) global [64 x float] undef`. Every threadgroup
+gets its own copy.
+
+**Barrier** (observed): `air.wg.barrier(i32 flags, i32 scope)`. `threadgroup_barrier(mem_flags::mem_threadgroup)`
+produced `(2, 1)`: the first number looks like the memory flags (2 is the
+threadgroup flag), the second was always 1.
+
+**Atomics** (observed): `air.atomic.global.<op>.<s|u>.<type>(pointer, value, i32 ordering, i32 scope, i1 flag)`
+returns the value that was in memory before. Seen: `add.u.i32`, `add.s.i32`,
+`max.s.i32`, `min.s.i32`, `xchg.i32` (no sign letter), with ordering 0
+(relaxed), scope 2 and flag `true`.
+Compare-exchange: `air.atomic.global.cmpxchg.weak.i32(pointer, i32* expected, i32 desired, i32 success order, i32 failure order, i32 scope, i1 flag)`
+returns an `i32`. **What that result means is not confirmed** (the shader that
+used it compared it with 0 in a way that fits both "old value" and "0 means
+success"); a new sample is needed.
+
+**SIMD-group functions** (observed): `air.simd_sum.f32(float)`; the sum of the
+argument over the lanes of the group.
 
 `smoothstep`, `step` and `normalize` did not appear as calls: the compiler
 expanded them into ordinary instructions.

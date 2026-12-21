@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **37** of them (2.0%).
+OpenMetal implements **38** of them (2.1%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -35,7 +35,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLFunction` | `functionType` | `Function::function_type` | implemented |  |
 | `MTLComputePipelineState` | `maxTotalThreadsPerThreadgroup` | `ComputePipelineState::max_total_threads_per_threadgroup` | implemented |  |
 | `MTLComputePipelineState` | `threadExecutionWidth` | `ComputePipelineState::thread_execution_width` | partial | simulated value (32) |
-| `MTLComputePipelineState` | `staticThreadgroupMemoryLength` | `ComputePipelineState::static_threadgroup_memory_length` | partial | always 0: threadgroup memory is not supported yet |
+| `MTLComputePipelineState` | `staticThreadgroupMemoryLength` | `ComputePipelineState::static_threadgroup_memory_length` | implemented |  |
 | `MTLCommandQueue` | `commandBuffer` | `CommandQueue::new_command_buffer` | implemented |  |
 | `MTLCommandQueue` | `device` | `CommandQueue::device` | implemented |  |
 | `MTLCommandBuffer` | `status` | `CommandBuffer::status` | implemented |  |
@@ -52,6 +52,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLComputeCommandEncoder` | `setBytes:length:atIndex:` | `ComputeCommandEncoder::set_bytes` | implemented |  |
 | `MTLComputeCommandEncoder` | `dispatchThreadgroups:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threadgroups` | implemented |  |
 | `MTLComputeCommandEncoder` | `dispatchThreads:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threads` | implemented |  |
+| `MTLComputeCommandEncoder` | `setThreadgroupMemoryLength:atIndex:` | `ComputeCommandEncoder::set_threadgroup_memory_length` | implemented |  |
 
 ## Coverage by area
 
@@ -64,7 +65,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | Textures, samplers and pixel formats | 30 | 166 | 0 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 4 |
-| Compute pipelines and compute encoding | 9 | 99 | 8 |
+| Compute pipelines and compute encoding | 9 | 99 | 9 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -178,7 +179,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 5 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 6 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |

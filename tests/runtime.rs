@@ -190,3 +190,64 @@ fn compute_builtins_through_the_api() {
     let want: Vec<u32> = (0..10u32).map(|g| g + g / 4 + g % 4 + 1 + 3).collect();
     assert_eq!(got, want);
 }
+
+fn library(data: &[u8]) -> (Device, Library) {
+    let device = Device::system_default();
+    let lib = device.new_library_with_data(data).unwrap();
+    (device, lib)
+}
+
+#[test]
+fn threadgroup_memory_through_the_api() {
+    // 12_threadgroup_reduce: each group of 8 threads sums its 8 numbers using threadgroup memory
+    let (device, lib) = library(include_bytes!("data/samples/12_threadgroup_reduce.metallib"));
+    let pipeline = device.new_compute_pipeline_state(&lib.new_function("k_reduce").unwrap()).unwrap();
+    assert_eq!(pipeline.static_threadgroup_memory_length(), 0);
+    let input = device.new_buffer(16 * 4, StorageMode::Shared).unwrap();
+    input.write(&(1..=16).map(|x| x as f32).collect::<Vec<f32>>()).unwrap();
+    let out = device.new_buffer(2 * 4, StorageMode::Shared).unwrap();
+
+    let queue = device.new_command_queue();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&pipeline);
+    enc.set_buffer(Some(&input), 0, 0).unwrap();
+    enc.set_buffer(Some(&out), 0, 1).unwrap();
+    enc.set_threadgroup_memory_length(8 * 4, 0).unwrap();
+    enc.dispatch_threadgroups(Size::d1(2), Size::d1(8)).unwrap();
+    enc.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    assert_eq!(out.read::<f32>().unwrap(), vec![36.0, 100.0]);
+
+    // without a length the kernel cannot run: the failure is reported by the command buffer
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&pipeline);
+    enc.set_buffer(Some(&input), 0, 0).unwrap();
+    enc.set_buffer(Some(&out), 0, 1).unwrap();
+    enc.dispatch_threadgroups(Size::d1(1), Size::d1(8)).unwrap();
+    enc.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Error);
+    assert!(format!("{:?}", cb.error()).contains("no length was set"));
+}
+
+#[test]
+fn static_threadgroup_memory_counts_against_the_limit() {
+    let (device, lib) = library(include_bytes!("data/samples/12_threadgroup_reduce.metallib"));
+    let pipeline = device.new_compute_pipeline_state(&lib.new_function("k_static_tile").unwrap()).unwrap();
+    assert_eq!(pipeline.static_threadgroup_memory_length(), 64 * 4);
+
+    let queue = device.new_command_queue();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&pipeline);
+    // a single length above the limit is refused at once
+    assert!(enc.set_threadgroup_memory_length(MAX_THREADGROUP_MEMORY + 1, 0).is_err());
+    // the maximum alone is fine, but together with the kernel's 256 bytes it is too much
+    enc.set_threadgroup_memory_length(MAX_THREADGROUP_MEMORY, 0).unwrap();
+    assert!(enc.dispatch_threadgroups(Size::d1(1), Size::d1(64)).is_err());
+    enc.set_threadgroup_memory_length(0, 0).unwrap();
+    assert!(enc.dispatch_threadgroups(Size::d1(1), Size::d1(64)).is_ok());
+}
