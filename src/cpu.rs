@@ -461,6 +461,8 @@ pub struct ThreadCtx {
     pub attributes: HashMap<u32, Val>,
     pub frag_coord: [f32; 4],
     pub front_facing: bool,
+    /// `[[primitive_id]]`
+    pub primitive_id: u32,
     /// interpolated fragment inputs, in the order the shader declares them
     pub varyings: Vec<Val>,
     /// byte offset each buffer was bound with (`setBuffer:offset:atIndex:`)
@@ -525,6 +527,7 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
                 ctx.attributes.get(&loc).cloned().ok_or_else(|| ExecError(format!("no value for vertex attribute {loc}")))?
             }
             "air.position" if entry.stage == Stage::Fragment => Val::float4(ctx.frag_coord),
+            "air.primitive_id" => Val::uint(ctx.primitive_id),
             "air.front_facing" => Val::Int { bits: 1, v: ctx.front_facing as u64 },
             "air.fragment_input" => {
                 let v = ctx.varyings.get(varying).cloned().ok_or_else(|| ExecError(format!("no value for fragment input {varying}")))?;
@@ -557,6 +560,8 @@ pub struct Exec<'a> {
     /// threadgroup variables of the module (address space 3): value id -> region number
     group_globals: HashMap<ValueId, u32>,
     group_global_sizes: Vec<usize>,
+    /// the running thread called `discard_fragment`
+    discarded: bool,
 }
 
 enum Flow {
@@ -571,6 +576,7 @@ pub struct ThreadState {
     ip: usize,
     prev: Option<usize>,
     steps: u64,
+    discarded: bool,
 }
 
 /// Why a thread stopped running.
@@ -644,6 +650,7 @@ impl<'a> Exec<'a> {
             steps: 0,
             group_globals,
             group_global_sizes,
+            discarded: false,
         })
     }
 
@@ -655,7 +662,7 @@ impl<'a> Exec<'a> {
                 vals[i] = Some(a);
             }
         }
-        ThreadState { vals, locals: Vec::new(), bb: 0, ip: 0, prev: None, steps: 0 }
+        ThreadState { vals, locals: Vec::new(), bb: 0, ip: 0, prev: None, steps: 0, discarded: false }
     }
 
     /// Exchange the running thread's state with `st`. Calling it twice puts everything back.
@@ -666,6 +673,7 @@ impl<'a> Exec<'a> {
         std::mem::swap(&mut self.ip, &mut st.ip);
         std::mem::swap(&mut self.prev, &mut st.prev);
         std::mem::swap(&mut self.steps, &mut st.steps);
+        std::mem::swap(&mut self.discarded, &mut st.discarded);
     }
 
     /// Give a paused thread the result of the SIMD function it waited for.
@@ -940,6 +948,9 @@ impl<'a> Exec<'a> {
         match p.space {
             Space::Texture | Space::Sampler => return bail("a texture or sampler cannot be accessed as memory"),
             Space::Buffer => {
+                if self.discarded {
+                    return Ok(());
+                }
                 let (idx, a, b) = bufs.range(p.id, p.off, data.len())?;
                 bufs.data[idx][a..b].copy_from_slice(data);
             }
@@ -1027,6 +1038,7 @@ impl<'a> Exec<'a> {
         let r = self.advance(bufs);
         self.swap_state(&mut st);
         match r? {
+            Event::Done(_) if st.discarded => Ok(None),
             Event::Done(v) => Ok(v),
             Event::Quad { .. } => bail("this fragment function needs derivatives; run it with run_quad"),
             Event::Barrier | Event::Simd { .. } => {
@@ -1303,7 +1315,14 @@ impl<'a> Exec<'a> {
         if name.contains("barrier") {
             return bail("a barrier can only run as part of a compute dispatch");
         }
+        if name == "air.discard_fragment" {
+            self.discarded = true;
+            return Ok(None);
+        }
         if let Some(rest) = name.strip_prefix("air.atomic.") {
+            if self.discarded {
+                return bail("atomics after discard_fragment are not supported yet");
+            }
             return self.atomic_call(bufs, rest, &a);
         }
         let _ = arg_ids;
@@ -1488,7 +1507,9 @@ impl<'a> Exec<'a> {
                     }
                     _ => return bail("colour must be float4"),
                 }
-                tex.write(x, y, px)?;
+                if !self.discarded {
+                    tex.write(x, y, px)?;
+                }
                 None
             }
         })
@@ -2224,7 +2245,7 @@ pub fn dispatch_compute(
 /// Run a fragment function for a 2x2 quad of pixels, given in the order
 /// (0,0), (1,0), (0,1), (1,1). The four run together so that `dfdx`, `dfdy`
 /// and mip level selection can compare neighbouring pixels. A result is `None`
-/// only if the function returns nothing.
+/// if that pixel called `discard_fragment`.
 pub fn run_quad(m: &Module, entry: &EntryPoint, bufs: &mut BufferSpace, ctxs: &[ThreadCtx; 4]) -> Res<Vec<Option<Val>>> {
     if entry.stage != Stage::Fragment {
         return bail("only fragment functions run in quads");
@@ -2243,7 +2264,11 @@ pub fn run_quad(m: &Module, entry: &EntryPoint, bufs: &mut BufferSpace, ctxs: &[
             events.push(ev?);
         }
         if events.iter().all(|e| matches!(e, Event::Done(_))) {
-            return Ok(events.into_iter().map(|e| if let Event::Done(v) = e { v } else { None }).collect());
+            let results = events.into_iter().zip(&states).map(|(e, st)| match e {
+                Event::Done(v) if !st.discarded => Some(v.unwrap_or_else(|| Val::Agg(Vec::new()))),
+                _ => None,
+            });
+            return Ok(results.collect());
         }
         let diverged = || ExecError("the pixels of a quad took different paths around a derivative; this is not supported".into());
         let mut waiting = Vec::new();
@@ -2295,4 +2320,40 @@ pub fn run_function(m: &Module, entry: &EntryPoint, bufs: &mut BufferSpace, ctx:
     let mut exec = Exec::new(m, entry.function)?;
     let args = bind_args(m, entry, ctx)?;
     exec.run(bufs, args)
+}
+
+/// What a fragment function wrote.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FragmentOutput {
+    /// values by `[[color(n)]]`
+    pub colors: std::collections::BTreeMap<u32, Val>,
+    /// the `[[depth(...)]]` value, if the function writes one
+    pub depth: Option<f32>,
+}
+
+/// Sort the result of a fragment function into its render targets and depth.
+pub fn fragment_outputs(entry: &EntryPoint, value: Val) -> Res<FragmentOutput> {
+    if entry.stage != Stage::Fragment {
+        return bail("only fragment functions have render targets");
+    }
+    // one output is returned as it is, several as the members of a struct
+    let values = match value {
+        Val::Agg(items) => items,
+        v => vec![v],
+    };
+    if values.len() != entry.outputs.len() {
+        return bail("returned value does not match the shader outputs");
+    }
+    let mut out = FragmentOutput::default();
+    for (item, v) in entry.outputs.iter().zip(values) {
+        match item.kind() {
+            Some("air.render_target") => {
+                let index = item.first_int().ok_or_else(|| ExecError("render target without an index".into()))?;
+                out.colors.insert(index as u32, v);
+            }
+            Some("air.depth") => out.depth = Some(v.as_f32().ok_or_else(|| ExecError("depth must be a float".into()))?),
+            other => return bail(format!("shader output '{}' is not supported yet", other.unwrap_or(""))),
+        }
+    }
+    Ok(out)
 }

@@ -25,6 +25,7 @@ This is early work. It is honest to say what is and is not there:
 | Render pipelines, draw calls, rasterizer | not yet |
 | Textures (CPU backend) | 2D read, write and size queries from compute kernels; RGBA8Unorm and RGBA32Float |
 | Texture sampling (CPU backend) | 2D, 2D array, cube and depth-compare (`less_equal`) with `constexpr` samplers: nearest and linear, clamp-to-edge and repeat, mip levels; fragment functions run in 2x2 quads |
+| Multiple render targets, depth output, `discard_fragment` (CPU backend) | works for single pixels and quads; no rasterizer yet |
 | Threadgroup memory and barriers (cooperative scheduling), all common atomics including compare-exchange, SIMD-group functions (sum, min, max, prefix sums, shuffles, vote, ballot) | works (CPU backend) |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
 | Real GPU backends | not planned in this repository |
