@@ -24,13 +24,13 @@ This is early work. It is honest to say what is and is not there:
 | Single vertex or fragment function runs (CPU backend) | works |
 | Render pipelines, draw calls, rasterizer | not yet |
 | Textures (CPU backend) | 2D read, write and size queries from compute kernels; RGBA8Unorm and RGBA32Float |
-| Texture sampling (CPU backend) | 2D and 2D array with `constexpr` samplers: nearest and linear, clamp-to-edge and repeat, mip levels; fragment functions run in 2x2 quads |
+| Samplers and texture sampling | not yet |
 | Threadgroup memory and barriers (cooperative scheduling), all common atomics including compare-exchange, SIMD-group functions (sum, min, max, prefix sums, shuffles, vote, ballot) | works (CPU backend) |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
 | Real GPU backends | not planned in this repository |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 46 of them (2.5%). The exact list is in `docs/API-STATUS.md`.
+implements 45 of them (2.5%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 

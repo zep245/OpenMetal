@@ -208,23 +208,11 @@ impl Device {
 
     /// `newTextureWithDescriptor:` for a 2D texture with one mip level.
     pub fn new_texture_2d(&self, format: PixelFormat, width: u32, height: u32) -> Result<Texture> {
-        self.new_texture_2d_array(format, width, height, 1, 1)
-    }
-
-    /// `newTextureWithDescriptor:` for a 2D array with mip levels.
-    pub fn new_texture_2d_array(&self, format: PixelFormat, width: u32, height: u32, layers: u32, levels: u32) -> Result<Texture> {
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
             return invalid(format!("texture width and height must be between 1 and {MAX_TEXTURE_SIZE}"));
         }
-        if layers == 0 || layers > 2048 || levels == 0 || levels > 32 - width.max(height).leading_zeros() {
-            return invalid("layer or mip level count is out of range");
-        }
-        let mut data = TextureData { format, width, height, layers, levels, data: Vec::new() };
-        let len = data.image_range(levels, 0).start;
-        if len as u64 > self.max_buffer_length() {
-            return invalid("texture is too large");
-        }
-        data.data = vec![0u8; len];
+        let len = width as usize * height as usize * format.bytes_per_pixel();
+        let data = TextureData { format, width, height, data: vec![0u8; len] };
         Ok(Texture { inner: Arc::new(Mutex::new(data)) })
     }
 
@@ -413,29 +401,19 @@ impl Texture {
         self.inner.lock().unwrap().format
     }
 
-    /// Like `replaceRegion:...` for all of level 0, layer 0; rows tightly packed.
+    /// Like `replaceRegion:...` for the whole texture, rows tightly packed.
     pub fn replace(&self, bytes: &[u8]) -> Result<()> {
-        self.replace_image(0, 0, bytes)
-    }
-
-    /// Like `replaceRegion:mipmapLevel:slice:...` for one whole image.
-    pub fn replace_image(&self, level: u32, layer: u32, bytes: &[u8]) -> Result<()> {
         let mut t = self.inner.lock().unwrap();
-        if level >= t.levels || layer >= t.layers {
-            return invalid("no such mip level or layer");
+        if bytes.len() != t.data.len() {
+            return invalid(format!("the texture holds exactly {} bytes", t.data.len()));
         }
-        let range = t.image_range(level, layer);
-        if bytes.len() != range.len() {
-            return invalid(format!("this image holds exactly {} bytes", range.len()));
-        }
-        t.data[range].copy_from_slice(bytes);
+        t.data.copy_from_slice(bytes);
         Ok(())
     }
 
-    /// Like `getBytes:...` for all of level 0, layer 0; rows tightly packed.
+    /// Like `getBytes:...` for the whole texture, rows tightly packed.
     pub fn get_bytes(&self) -> Vec<u8> {
-        let t = self.inner.lock().unwrap();
-        t.data[t.image_range(0, 0)].to_vec()
+        self.inner.lock().unwrap().data.clone()
     }
 }
 
