@@ -86,6 +86,9 @@ pub fn structure(f: &Function) -> Res<Plan> {
             let mut seen: Vec<usize> = Vec::new();
             let mut v = Vec::new();
             for (val, b) in inc {
+                if *b as usize >= f.blocks.len() {
+                    return Err("a phi node names a block that does not exist".into());
+                }
                 if !seen.contains(&(*b as usize)) {
                     seen.push(*b as usize);
                     v.push((Src::Val(*val), *b as usize));

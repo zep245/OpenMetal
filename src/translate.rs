@@ -51,6 +51,8 @@ enum L {
     PtrCast,
     /// a buffer argument: element 0 of a runtime array in a storage buffer
     BufferBase { var: u32, elem: TypeId },
+    /// a threadgroup memory argument: an array in workgroup storage
+    TgBase { var: u32, elem: TypeId },
 }
 
 struct Tr<'a> {
@@ -69,6 +71,7 @@ struct Tr<'a> {
     warnings: Vec<String>,
     bindings: Vec<Binding>,
     lowering: Vec<TypeId>,
+    const_depth: u32,
 }
 
 struct OutVar {
@@ -120,6 +123,7 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         warnings: Vec::new(),
         bindings: Vec::new(),
         lowering: Vec::new(),
+        const_depth: 0,
     };
     t.b.capability(CAP_SHADER);
 
@@ -148,6 +152,10 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         let llty = f.values[idx].ty;
         let kind = item.kind().unwrap_or("").to_string();
 
+        if kind == "air.buffer" && matches!(m.ty(llty), Type::Ptr { addrspace: 3, .. }) {
+            t.threadgroup_input(item, llty, arg)?;
+            continue;
+        }
         if kind == "air.buffer" {
             let slot = t.buffer_input(item, llty, arg)?;
             if used_slots.contains(&slot) {
@@ -410,9 +418,10 @@ impl<'a> Tr<'a> {
         if parts.len() < 3 {
             return bail(format!("unsupported function call 'air.atomic.{rest}' (not implemented yet)"));
         }
-        if parts[0] != "global" {
-            return bail("atomics on threadgroup memory are not supported yet");
+        if parts[0] != "global" && parts[0] != "local" {
+            return bail(format!("unsupported function call 'air.atomic.{rest}'"));
         }
+        let space = if parts[0] == "local" { 3 } else { 1 };
         if parts[parts.len() - 1] != "i32" {
             return bail(format!("unsupported function call 'air.atomic.{rest}' (only 32-bit atomics are implemented)"));
         }
@@ -420,13 +429,13 @@ impl<'a> Tr<'a> {
         let signed = parts.len() == 4 && parts[2] == "s";
         let Some(&ptr_v) = args.first() else { return bail("an atomic needs a pointer") };
         match self.m.type_of(Some(self.f), ptr_v).map(|t| self.m.ty(t)) {
-            Some(Type::Ptr { elem, addrspace: 1 }) if matches!(self.m.ty(*elem), Type::Int(32)) => {}
-            _ => return bail("an atomic must work on a 32-bit integer in a device buffer"),
+            Some(Type::Ptr { elem, addrspace }) if *addrspace == space && matches!(self.m.ty(*elem), Type::Int(32)) => {}
+            _ => return bail("an atomic must work on a 32-bit integer in a device buffer or in threadgroup memory"),
         }
         let ptr = self.val(ptr_v)?;
-        let scope = self.const_u32(1); // Device
+        let scope = self.const_u32(if space == 3 { 2 } else { 1 }); // Workgroup or Device
         let sem = self.const_u32(0); // Relaxed
-        self.warn("atomics are translated as relaxed, at device scope");
+        self.warn("atomics are translated as relaxed, at device or workgroup scope");
         let value = |t: &mut Self, i: usize| -> Res<u32> {
             match args.get(i) {
                 Some(&v) => t.val(v),
@@ -476,6 +485,27 @@ impl<'a> Tr<'a> {
             }
             other => bail(format!("unsupported function call 'air.atomic.{other}' (not implemented yet)")),
         }
+    }
+
+    /// `air.wg.barrier(mem_flags, scope)`: bit 0 device memory, bit 1 threadgroup
+    /// memory, bit 2 textures. The execution scope is always the workgroup.
+    fn barrier(&mut self, args: &[ValueId]) -> Res<()> {
+        let flags = args.first().and_then(|&a| self.m.int_const(self.f, a)).ok_or_else(|| TranslateError("a barrier's memory flags are not a constant".into()))? as u32;
+        let mut sem = if flags & 7 != 0 { 0x8 } else { 0 }; // AcquireRelease
+        if flags & 1 != 0 {
+            sem |= 0x40; // UniformMemory (buffers)
+        }
+        if flags & 2 != 0 {
+            sem |= 0x100; // WorkgroupMemory
+        }
+        if flags & 4 != 0 {
+            sem |= 0x800; // ImageMemory
+        }
+        let exec = self.const_u32(2); // Workgroup
+        let mem = self.const_u32(if flags & 1 != 0 { 1 } else { 2 }); // Device or Workgroup
+        let sem = self.const_u32(sem);
+        self.code.push(enc(OP_CONTROL_BARRIER, &[exec, mem, sem]));
+        Ok(())
     }
 
     fn void_ty(&self) -> TypeId {
@@ -582,7 +612,10 @@ impl<'a> Tr<'a> {
                     let e = self.lower_laid(elem)?;
                     self.b.type_decl(OP_TYPE_POINTER, &[SC_STORAGE_BUFFER, e])
                 }
-                3 => return bail("threadgroup memory is not supported yet"),
+                3 => {
+                    let e = self.lower_type(elem)?;
+                    self.b.type_decl(OP_TYPE_POINTER, &[SC_WORKGROUP, e])
+                }
                 n => return bail(format!("address space {n} is not supported")),
             },
             other => return bail(format!("unsupported type {other:?}")),
@@ -713,6 +746,27 @@ impl<'a> Tr<'a> {
         Ok(slot)
     }
 
+    /// `threadgroup T *p [[threadgroup(n)]]`: Metal sets its size when the work is
+    /// dispatched. Vulkan needs it when the pipeline is made, so the length (in
+    /// elements) is a specialization constant: id 16 + n, default 1024.
+    fn threadgroup_input(&mut self, item: &IoItem, llty: TypeId, arg: ValueId) -> Res<()> {
+        let Type::Ptr { elem, .. } = self.m.ty(llty).clone() else { return bail("a threadgroup argument is not a pointer") };
+        let n = item.int_after("air.location_index").unwrap_or(0) as u32;
+        let e = self.lower_type(elem)?;
+        let u = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
+        let len = self.b.constant_unique(OP_SPEC_CONSTANT, u, &[1024]);
+        self.b.decorate(len, DEC_SPEC_ID, &[16 + n]);
+        let arr = self.b.type_decl(OP_TYPE_ARRAY, &[e, len]);
+        let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_WORKGROUP, arr]);
+        let var = self.b.global_variable(ptr, SC_WORKGROUP);
+        if let Some(name) = item.after("air.arg_name") {
+            self.b.name(var, name);
+        }
+        self.warn(&format!("threadgroup memory {n}: set specialization constant {} to its length in elements (default 1024)", 16 + n));
+        self.vals.insert(arg, L::TgBase { var, elem });
+        Ok(())
+    }
+
     fn buffer_ptr_type(&mut self, elem: TypeId) -> Res<u32> {
         let e = self.lower_laid(elem)?;
         Ok(self.b.type_decl(OP_TYPE_POINTER, &[SC_STORAGE_BUFFER, e]))
@@ -802,6 +856,17 @@ impl<'a> Tr<'a> {
     }
 
     fn lower_const(&mut self, vid: ValueId) -> Res<u32> {
+        // a damaged shader can have a constant that contains itself
+        if self.const_depth > 64 {
+            return bail("constants are nested too deeply (or contain themselves)");
+        }
+        self.const_depth += 1;
+        let r = self.lower_const_inner(vid);
+        self.const_depth -= 1;
+        r
+    }
+
+    fn lower_const_inner(&mut self, vid: ValueId) -> Res<u32> {
         if let Some(&c) = self.consts.get(&vid) {
             return Ok(c);
         }
@@ -869,7 +934,56 @@ impl<'a> Tr<'a> {
                 let z = self.const_u32(0);
                 return Ok(self.emit(OP_ACCESS_CHAIN, pty, &[var, z, z]));
             }
+            Some(L::TgBase { var, elem }) => {
+                let (var, elem) = (*var, *elem);
+                let e = self.lower_type(elem)?;
+                let pty = self.b.type_decl(OP_TYPE_POINTER, &[SC_WORKGROUP, e]);
+                let z = self.const_u32(0);
+                return Ok(self.emit(OP_ACCESS_CHAIN, pty, &[var, z]));
+            }
             None => {}
+        }
+        // a `threadgroup` variable declared in the shader
+        if let Some(v) = self.m.value(self.f, vid) {
+            if matches!(v.kind, ValueKind::GlobalVar(_)) {
+                if !matches!(self.m.ty(v.ty), Type::Ptr { addrspace: 3, .. }) {
+                    return bail("global variables other than threadgroup memory are not supported yet");
+                }
+                let name = match &v.kind {
+                    ValueKind::GlobalVar(n) => n.clone(),
+                    _ => String::new(),
+                };
+                let pty = self.lower_type(v.ty)?;
+                let var = self.b.global_variable(pty, SC_WORKGROUP);
+                if !name.is_empty() {
+                    self.b.name(var, &name);
+                }
+                self.vals.insert(vid, L::Id(var));
+                return Ok(var);
+            }
+        }
+        // `getelementptr (@threadgroup_var, 0, ...)`: made where it is used, never reused, because
+        // an instruction made in one block is not valid in another
+        if let Some(v) = self.m.value(self.f, vid) {
+            if let ValueKind::Const(Const::Gep { ops, .. }) = &v.kind {
+                if !matches!(self.m.ty(v.ty), Type::Ptr { addrspace: 3, .. }) {
+                    return bail("constant address expressions are only supported for threadgroup variables");
+                }
+                let (ty, ops) = (v.ty, ops.clone());
+                if ops.len() < 2 || self.m.int_const(self.f, ops[1].1) != Some(0) {
+                    return bail("pointer arithmetic (a non-zero first GEP index) is not supported");
+                }
+                let base = self.val(ops[0].1)?;
+                if ops.len() == 2 {
+                    return Ok(base);
+                }
+                let mut w = vec![base];
+                for (_, ix) in &ops[2..] {
+                    w.push(self.index(*ix)?);
+                }
+                let pty = self.lower_type(ty)?;
+                return Ok(self.emit(OP_ACCESS_CHAIN, pty, &w));
+            }
         }
         self.lower_const(vid)
     }
@@ -951,6 +1065,17 @@ impl<'a> Tr<'a> {
                 if let Some(L::BufferBase { var, .. }) = self.vals.get(base) {
                     let var = *var;
                     let mut w = vec![var, self.const_u32(0)];
+                    for ix in indices {
+                        w.push(self.index(*ix)?);
+                    }
+                    let ty = self.lower_type(inst.ty)?;
+                    let r = self.emit(OP_ACCESS_CHAIN, ty, &w);
+                    put(self, r);
+                    return Ok(false);
+                }
+                if let Some(L::TgBase { var, .. }) = self.vals.get(base) {
+                    let var = *var;
+                    let mut w = vec![var];
                     for ix in indices {
                         w.push(self.index(*ix)?);
                     }
@@ -1102,6 +1227,10 @@ impl<'a> Tr<'a> {
                     _ => return bail("calls through function pointers are not supported"),
                 };
                 if name.starts_with("llvm.lifetime.") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg.") {
+                    return Ok(false);
+                }
+                if name.starts_with("air.wg.barrier") {
+                    self.barrier(args)?;
                     return Ok(false);
                 }
                 if let Some(rest) = name.strip_prefix("air.atomic.") {

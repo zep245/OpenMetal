@@ -1,0 +1,33 @@
+name: Vulkan check
+
+# Runs the translated SPIR-V on a software Vulkan device and compares it with
+# the CPU backend. Runs only when you start it by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install a software Vulkan driver and the SPIR-V tools
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev vulkan-tools spirv-tools gcc
+
+      - name: Check that a Vulkan device exists
+        run: vulkaninfo --summary | head -20
+
+      - name: Build
+        run: |
+          cargo build --release --examples
+          gcc -O1 -o tools/vulkan-check/vkrun tools/vulkan-check/vkrun.c -lvulkan
+
+      - name: Compare the CPU backend with the SPIR-V on Vulkan
+        run: python3 tools/vulkan-check/run.py | tee vulkan-check.txt
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-check
+          path: vulkan-check.txt

@@ -536,3 +536,32 @@ fn simd_ballot_gives_a_lane_mask() {
         assert_eq!(out[g], want, "thread {g}");
     }
 }
+
+#[test]
+fn a_constant_that_contains_itself_is_an_error_not_a_crash() {
+    // The interpreter evaluates constants recursively too, so it needs the same protection.
+    use openmetal::ir::{Const, ValueKind};
+    let (mut m, e) = load(include_bytes!("data/samples/01_triangle.metallib"), "vs");
+    let globals = m.values.len() as u32;
+    let mut damaged = 0;
+    for (i, v) in m.values.iter_mut().enumerate() {
+        if let ValueKind::Const(Const::Aggregate(items)) = &mut v.kind {
+            if let Some(first) = items.first_mut() {
+                *first = i as u32;
+                damaged += 1;
+            }
+        }
+    }
+    for (i, v) in m.functions[e.function].values.iter_mut().enumerate() {
+        if let ValueKind::Const(Const::Aggregate(items)) = &mut v.kind {
+            if let Some(first) = items.first_mut() {
+                *first = globals + i as u32;
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 0, "the shader has no aggregate constant");
+    let mut bufs = BufferSpace::default();
+    let err = run_function(&m, &e, &mut bufs, &ThreadCtx::default()).err().expect("must be refused");
+    assert!(err.to_string().contains("nested too deeply"), "{err}");
+}

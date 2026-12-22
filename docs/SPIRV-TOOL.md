@@ -20,14 +20,16 @@ and every output passes `spirv-val`.
   facing, interpolated varyings (flat, no-perspective, centroid, sample).
 - Outputs: position, point size, varyings, render targets.
 - Buffers (`device` and `constant`), and compute built-ins.
+- Threadgroup memory (`threadgroup` variables and `[[threadgroup(n)]]` arguments), threadgroup
+  barriers, and 32-bit atomics on threadgroup memory. A `[[threadgroup(n)]]` argument has no fixed
+  size in Metal, so its length (in elements) is specialization constant 16 + n, default 1024.
 - Atomics on 32-bit integers in `device` buffers: add, sub, min, max, and, or, xor, exchange,
   load, store and (weak) compare-exchange. Metal's memory order and scope are not translated:
   every atomic is relaxed at device scope (the tool prints a note).
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
-Anything else stops with a clear message (textures, samplers, threadgroup
-memory, barriers, 64-bit and threadgroup atomics, SIMD-group functions). The CPU backend supports all
+Anything else stops with a clear message (textures, samplers, 64-bit atomics, SIMD-group functions). The CPU backend supports all
 of these, so for those shaders use the interpreter.
 
 ## Control flow
@@ -42,8 +44,11 @@ moves). It refuses, with a message:
 - a loop that can be left in more than one place, such as a `return` inside a
   loop.
 
-Every output is checked with `spirv-val` in `tests/control_flow.rs`; the tests
-do not run the shaders, because that needs a Vulkan device.
+Every output is checked with `spirv-val` in `tests/control_flow.rs`. The
+shaders are also *run*: `tools/vulkan-check` (see its README, and the manual
+`Vulkan check` workflow) executes 23 kernels on a Vulkan device and on the CPU
+backend and compares the results. That covers branches and loops, buffer and
+threadgroup atomics, threadgroup memory and barriers.
 
 ## Binding convention
 

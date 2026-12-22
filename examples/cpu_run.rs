@@ -1,0 +1,55 @@
+//! Run one compute kernel on the CPU backend, with buffers read from and written to files.
+//! Used by tools/vulkan-check to compare the CPU backend with the SPIR-V translator.
+//!
+//!   cargo run --release --example cpu_run -- <module.metallib|module.bc> <entry> gx gy gz lx ly lz slot:file ... [tg:index:bytes ...]
+//!
+//! Each buffer file is loaded into the Metal buffer slot; the result is written to `<file>.cpuout`.
+//! `tg:index:bytes` sets the length of the threadgroup memory argument with that index.
+
+use openmetal::cpu::{dispatch_compute, BufferSpace, Dispatch};
+use openmetal::ir::Module;
+use openmetal::metallib::Library;
+use std::collections::HashMap;
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if a.len() < 9 {
+        eprintln!("usage: cpu_run <module.metallib|module.bc> <entry> gx gy gz lx ly lz slot:file ...");
+        std::process::exit(2);
+    }
+    let data = std::fs::read(&a[1]).expect("cannot read the module");
+    let entry_name = &a[2];
+    let n = |i: usize| a[i].parse::<u32>().expect("a number");
+    let (groups, local) = ([n(3), n(4), n(5)], [n(6), n(7), n(8)]);
+
+    let module = if data.starts_with(b"MTLB") {
+        let lib = Library::parse(&data).expect("not a valid metallib");
+        let f = lib.functions.iter().find(|f| &f.name == entry_name).expect("function not in the library");
+        Module::from_bitcode(lib.bitcode(f).unwrap()).expect("cannot read the shader")
+    } else {
+        Module::from_bitcode(&data).expect("cannot read the shader")
+    };
+    let entry = module.entry_points().into_iter().find(|e| &e.name == entry_name).expect("no such entry point");
+
+    let mut bufs = BufferSpace::default();
+    let mut files = Vec::new();
+    for spec in &a[9..] {
+        if let Some(rest) = spec.strip_prefix("tg:") {
+            let (i, bytes) = rest.split_once(':').expect("threadgroup lengths are written tg:index:bytes");
+            bufs.group.arg_sizes.insert(i.parse().expect("an index"), bytes.parse().expect("a length in bytes"));
+            continue;
+        }
+        let (slot, path) = spec.split_once(':').expect("buffers are written slot:file");
+        bufs.data.push(std::fs::read(path).expect("cannot read a buffer file"));
+        bufs.slots.insert(slot.parse().expect("a slot number"), bufs.data.len() - 1);
+        files.push(path.to_string());
+    }
+    let d = Dispatch { threadgroups: groups, threads_per_threadgroup: local, grid_threads: None };
+    if let Err(e) = dispatch_compute(&module, &entry, &mut bufs, &HashMap::new(), &d) {
+        eprintln!("cpu error: {e}");
+        std::process::exit(3);
+    }
+    for (i, path) in files.iter().enumerate() {
+        std::fs::write(format!("{path}.cpuout"), &bufs.data[i]).expect("cannot write the result");
+    }
+}

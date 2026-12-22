@@ -131,17 +131,19 @@ fn atomics_on_buffers() {
 }
 
 #[test]
+fn threadgroup_memory_and_barriers() {
+    must_translate(include_bytes!("data/samples/12_threadgroup_reduce.metallib"), &["k_reduce", "k_static_tile"]);
+    must_translate(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), &["k_threadgroup_atomics"]);
+}
+
+#[test]
 fn translator_refuses_what_the_cpu_backend_runs() {
-    // threadgroup memory and SIMD functions run on the CPU backend, not in the SPIR-V translator
-    let tg = include_bytes!("data/samples/12_threadgroup_reduce.metallib");
-    must_fail_named(tg, "k_reduce", "address space 3");
-    must_fail_named(tg, "k_static_tile", "global variables");
+    // SIMD functions run on the CPU backend, not in the SPIR-V translator
     must_fail_named(include_bytes!("data/samples/14_simd.metallib"), "k_simd", "simdgroup");
 }
 
 #[test]
 fn translator_refuses_the_rest_of_the_atomic_and_simd_samples() {
-    must_fail_named(include_bytes!("data/samples/17_threadgroup_atomics.metallib"), "k_threadgroup_atomics", "threadgroup memory");
     must_fail_named(include_bytes!("data/samples/18_simd_more.metallib"), "k_simd_more", "simdgroup");
     must_fail_named(include_bytes!("data/samples/19_simd_ballot.metallib"), "k_ballot", "air.simd_ballot");
 }

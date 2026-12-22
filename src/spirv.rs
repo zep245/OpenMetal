@@ -98,6 +98,7 @@ pub const OP_SHIFT_LEFT_LOGICAL: u16 = 196;
 pub const OP_BITWISE_OR: u16 = 197;
 pub const OP_BITWISE_XOR: u16 = 198;
 pub const OP_BITWISE_AND: u16 = 199;
+pub const OP_CONTROL_BARRIER: u16 = 224;
 pub const OP_ATOMIC_LOAD: u16 = 227;
 pub const OP_ATOMIC_STORE: u16 = 228;
 pub const OP_ATOMIC_EXCHANGE: u16 = 229;
@@ -132,6 +133,7 @@ pub const CAP_INT8: u32 = 39;
 pub const SC_INPUT: u32 = 1;
 pub const SC_OUTPUT: u32 = 3;
 pub const SC_STORAGE_BUFFER: u32 = 12;
+pub const SC_WORKGROUP: u32 = 4;
 pub const SC_FUNCTION: u32 = 7;
 
 // Decorations

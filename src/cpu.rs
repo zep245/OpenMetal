@@ -550,6 +550,7 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
 // ---------------------------------------------------------------- executor
 
 pub struct Exec<'a> {
+    const_depth: u32,
     m: &'a Module,
     f: &'a Function,
     consts: HashMap<ValueId, Val>,
@@ -642,6 +643,7 @@ impl<'a> Exec<'a> {
             }
         }
         Ok(Exec {
+            const_depth: 0,
             m,
             f,
             consts: HashMap::new(),
@@ -732,6 +734,17 @@ impl<'a> Exec<'a> {
     }
 
     fn eval_const(&mut self, id: ValueId) -> Res<Val> {
+        // a damaged shader can have a constant that contains itself
+        if self.const_depth > 64 {
+            return bail("constants are nested too deeply (or contain themselves)");
+        }
+        self.const_depth += 1;
+        let r = self.eval_const_inner(id);
+        self.const_depth -= 1;
+        r
+    }
+
+    fn eval_const_inner(&mut self, id: ValueId) -> Res<Val> {
         if let Some(v) = self.consts.get(&id) {
             return Ok(v.clone());
         }

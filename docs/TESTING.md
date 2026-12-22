@@ -87,6 +87,25 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `Metal samples` | compiles `samples/*.metal` on macOS and uploads the libraries and readable code |
 | `Metal info` | collects the public Metal headers and compiler versions from macOS (input for `tools/extract_api_index.py`) |
 
+## Checking the translator by running it
+
+`spirv-val` only proves that translated SPIR-V is valid. `tools/vulkan-check`
+proves that it is right: it runs every buffer-only kernel on the CPU backend and
+as SPIR-V on a Vulkan device (a software one is enough) and compares all output
+buffers. See `tools/vulkan-check/README.md`, or start the **Vulkan check**
+workflow.
+
+## Damaged-input testing
+
+Readers and translators must return errors for broken files, never crash. Apart
+from the byte-flipping tests in `tests/`, a larger check was run by hand:
+changing every byte of every sample shader in several ways (about 415,000
+damaged shaders through the translator, and about 130,000 through the
+interpreter) and looking for panics and hangs. It found two real faults, both
+now fixed and covered by regression tests: a phi node naming a block that does
+not exist, and a constant that contains itself (infinite recursion, which
+aborts the process).
+
 ## Regenerating the API coverage page
 
 ```

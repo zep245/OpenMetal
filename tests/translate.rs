@@ -133,3 +133,45 @@ fn an_if_else_with_a_phi_translates() {
     let t = translate(&m, e).unwrap();
     validate("branch", &t.words);
 }
+
+/// Make every constant float vector of the module list itself as its first member.
+/// (Index vectors such as shuffle masks are left alone: the translator reads those directly.)
+fn make_constants_contain_themselves(m: &mut Module, function: usize) -> usize {
+    use openmetal::ir::{Const, Type, ValueKind};
+    let globals = m.values.len() as u32;
+    let is_float_vector = |m: &Module, ty| matches!(m.ty(ty), Type::Vector { elem, .. } if matches!(m.ty(*elem), Type::Float));
+    let mut targets: Vec<(Option<usize>, usize)> = Vec::new(); // (function table?, index)
+    for (i, v) in m.values.iter().enumerate() {
+        if matches!(v.kind, ValueKind::Const(Const::Aggregate(_))) && is_float_vector(m, v.ty) {
+            targets.push((None, i));
+        }
+    }
+    for (i, v) in m.functions[function].values.iter().enumerate() {
+        if matches!(v.kind, ValueKind::Const(Const::Aggregate(_))) && is_float_vector(m, v.ty) {
+            targets.push((Some(function), i));
+        }
+    }
+    for (table, i) in &targets {
+        let (list, id) = match table {
+            None => (&mut m.values[*i], *i as u32),
+            Some(f) => (&mut m.functions[*f].values[*i], globals + *i as u32),
+        };
+        if let ValueKind::Const(Const::Aggregate(items)) = &mut list.kind {
+            if let Some(first) = items.first_mut() {
+                *first = id;
+            }
+        }
+    }
+    targets.len()
+}
+
+#[test]
+fn a_constant_that_contains_itself_is_an_error_not_a_crash() {
+    // Found by damaging shaders byte by byte: such a constant used to make the
+    // translator call itself until the stack overflowed (which cannot be caught).
+    let mut m = module(0);
+    let entry = m.entry_points().remove(0);
+    assert!(make_constants_contain_themselves(&mut m, entry.function) > 0, "the shader has no float vector constant");
+    let err = translate(&m, &entry).err().expect("must be refused");
+    assert!(err.to_string().contains("nested too deeply"), "{err}");
+}
