@@ -82,8 +82,11 @@ fn buffers() {
 }
 
 #[test]
-fn textures_not_yet() {
-    must_fail(include_bytes!("data/samples/06_texture.metallib"), "fs_tex", "textures");
+fn textures_and_samplers() {
+    must_translate(include_bytes!("data/samples/06_texture.metallib"), &["fs_tex"]);
+    must_translate(include_bytes!("data/samples/20_texture_read_write.metallib"), &["k_texture_copy"]);
+    must_translate(include_bytes!("data/samples/21_texture_sample_variants.metallib"), &["fs_sample_variants"]);
+    must_translate(include_bytes!("data/samples/22_depth_and_cube.metallib"), &["fs_depth_cube"]);
 }
 
 #[test]

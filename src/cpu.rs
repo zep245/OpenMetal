@@ -221,6 +221,21 @@ impl SamplerState {
     }
 }
 
+/// The settings of a `constexpr sampler` in words, for the SPIR-V translator's notes.
+pub fn describe_sampler(bits: u64) -> Res<String> {
+    let s = SamplerState::decode(bits)?;
+    let filter = |linear: bool| if linear { "linear" } else { "nearest" };
+    Ok(format!(
+        "address {:?}/{:?}, mag filter {}, min filter {}, mip filter {}{}",
+        s.address_s,
+        s.address_t,
+        filter(s.mag_linear),
+        filter(s.min_linear),
+        filter(s.mip_linear),
+        if s.compare_less_equal { ", compare less_equal" } else { "" }
+    ))
+}
+
 /// Pick the cube face a direction points at (+x, -x, +y, -y, +z, -z) and the
 /// coordinate on it, with the derivatives of that coordinate.
 fn cube_face(dir: [f32; 3], dx: [f32; 3], dy: [f32; 3]) -> (u32, [f32; 2], [f32; 2], [f32; 2]) {

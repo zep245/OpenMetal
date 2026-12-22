@@ -11,6 +11,7 @@ REPO = str(HERE.parents[1])
 AIR2SPIRV = f"{REPO}/target/release/air2spirv"
 CPURUN = f"{REPO}/target/release/examples/cpu_run"
 VKRUN = f"{HERE}/vkrun"
+VKIMG = f"{HERE}/vkimg"
 WORK = f"{REPO}/target/vulkan-check"
 ENV = dict(os.environ)
 LVP = "/usr/share/vulkan/icd.d/lvp_icd.json"  # the software driver (llvmpipe), when installed
@@ -99,6 +100,36 @@ run_case("k_static_tile", f"{S}/12_threadgroup_reduce.metallib", "k_static_tile"
          {0: zeros(3 * 64 * 4)}, {0: ("f", {})})
 run_case("k_threadgroup_atomics", f"{S}/17_threadgroup_atomics.metallib", "k_threadgroup_atomics", (4, 1, 1), (64, 1, 1),
          {0: zeros(16)}, {0: ("u", {})})
+
+# ---- D. textures: a compute kernel that reads one image, swizzles and writes another
+def run_texture_copy():
+    name = "k_texture_copy"
+    d = f"{WORK}/{name}"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+    W, H = 20, 12   # not a multiple of the 8x8 groups: the kernel checks the size itself
+    src, dst = f"{d}/src.bin", f"{d}/dst.bin"
+    open(src, "wb").write(words([rng.uniform(0, 1) for _ in range(W * H * 4)], "f"))
+    open(dst, "wb").write(zeros(W * H * 16))
+    module = f"{S}/20_texture_read_write.metallib"
+    groups, tpt = (3, 2, 1), (8, 8, 1)
+    r = subprocess.run([CPURUN, module, name, *map(str, groups), *map(str, tpt), f"tex:0:{W}x{H}:{src}", f"tex:1:{W}x{H}:{dst}"], capture_output=True, text=True)
+    if r.returncode != 0:
+        results.append((name, "CPU-ERROR", r.stderr.strip()[:140])); return
+    r = subprocess.run([AIR2SPIRV, module, "-o", d], capture_output=True, text=True)
+    spv = f"{d}/{name}.spv"
+    v = subprocess.run(["spirv-val", spv], capture_output=True, text=True) if os.path.exists(spv) else None
+    if v is None or v.returncode != 0:
+        results.append((name, "NO-SPIRV", (r.stdout + r.stderr).strip().replace("\n", " ")[:140])); return
+    r = subprocess.run([VKIMG, spv, name, *map(str, groups), *map(str, tpt), str(W), str(H), src, dst], capture_output=True, text=True, env=ENV, timeout=60)
+    if r.returncode != 0:
+        results.append((name, "VK-ERROR", r.stderr.strip()[:140])); return
+    n = W * H * 4
+    a = struct.unpack(f"<{n}f", open(f"{dst}.cpuout", "rb").read()[:n * 4])
+    b = struct.unpack(f"<{n}f", open(f"{dst}.vkout", "rb").read()[:n * 4])
+    bad = [(i, p, q) for i, (p, q) in enumerate(zip(a, b)) if abs(p - q) > 1e-5]
+    nonzero = sum(1 for p in a if p != 0)
+    if nonzero == 0: results.append((name, "DIFFERENT", "the CPU result is all zeros")); return
+    results.append((name, "SAME" if not bad else "DIFFERENT", "" if not bad else f"{len(bad)} of {n} differ, first: index {bad[0][0]} cpu={bad[0][1]} vulkan={bad[0][2]}"))
+run_texture_copy()
 
 width = max(len(r[0]) for r in results)
 same = 0

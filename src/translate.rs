@@ -43,6 +43,7 @@ pub struct Translation {
     pub bindings: Vec<Binding>,
 }
 
+#[derive(Clone, Copy)]
 enum L {
     Id(u32),
     /// zext/sext of a 32-bit integer to 64 bits, made only if really needed
@@ -53,6 +54,29 @@ enum L {
     BufferBase { var: u32, elem: TypeId },
     /// a threadgroup memory argument: an array in workgroup storage
     TgBase { var: u32, elem: TypeId },
+    /// a texture argument (its image variable and how the shader uses it)
+    Tex { var: u32, img: u32, kind: TexKind, access: TexAccess },
+    /// a sampler argument
+    Samp { var: u32 },
+    /// the result of a sample or read: the colour (Metal also returns a residency flag)
+    Sampled { color: u32 },
+    /// what `air.get_read_sampler` returns; only passed on to `read`
+    ReadSampler,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TexKind {
+    Tex2D,
+    Tex2DArray,
+    Cube,
+    Depth2D,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TexAccess {
+    Sample,
+    Read,
+    Write,
 }
 
 struct Tr<'a> {
@@ -72,6 +96,8 @@ struct Tr<'a> {
     bindings: Vec<Binding>,
     lowering: Vec<TypeId>,
     const_depth: u32,
+    /// `constexpr` samplers of the shader: global value -> variable
+    samplers: HashMap<ValueId, u32>,
 }
 
 struct OutVar {
@@ -124,6 +150,7 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         bindings: Vec::new(),
         lowering: Vec::new(),
         const_depth: 0,
+        samplers: HashMap::new(),
     };
     t.b.capability(CAP_SHADER);
 
@@ -164,8 +191,13 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
             used_slots.push(slot);
             continue;
         }
-        if kind == "air.texture" || kind == "air.sampler" {
-            return bail("textures and samplers are not supported yet (planned for a later step)");
+        if kind == "air.texture" {
+            t.texture_input(item, arg)?;
+            continue;
+        }
+        if kind == "air.sampler" {
+            t.sampler_input(item, arg)?;
+            continue;
         }
         if entry.stage == Stage::Kernel {
             let load = t.compute_input(&kind, llty, arg)?;
@@ -746,6 +778,299 @@ impl<'a> Tr<'a> {
         Ok(slot)
     }
 
+    // -------------------------------------------------------- textures
+
+    /// `texture2d<float, sample|read|write>` and friends: set 1, binding = texture index.
+    fn texture_input(&mut self, item: &IoItem, arg: ValueId) -> Res<()> {
+        let slot = item.int_after("air.location_index").ok_or_else(|| TranslateError("texture without a slot number".into()))? as u32;
+        let type_name = item.after("air.arg_type_name").unwrap_or("").to_string();
+        let (base, rest) = type_name.split_once('<').ok_or_else(|| TranslateError(format!("cannot read the texture type '{type_name}'")))?;
+        let mut parts = rest.trim_end_matches('>').split(',').map(str::trim);
+        if parts.next() != Some("float") {
+            return bail(format!("texture type '{type_name}' is not supported yet (only float textures)"));
+        }
+        let access = match parts.next().unwrap_or("sample") {
+            "sample" => TexAccess::Sample,
+            "read" => TexAccess::Read,
+            "write" => TexAccess::Write,
+            other => return bail(format!("texture access '{other}' is not supported yet")),
+        };
+        let kind = match base {
+            "texture2d" => TexKind::Tex2D,
+            "texture2d_array" => TexKind::Tex2DArray,
+            "texturecube" => TexKind::Cube,
+            "depth2d" => TexKind::Depth2D,
+            other => return bail(format!("texture type '{other}' is not supported yet")),
+        };
+        if kind != TexKind::Tex2D && access == TexAccess::Write {
+            return bail("only 2D textures can be written");
+        }
+        let f32t = self.b.type_decl(OP_TYPE_FLOAT, &[32]);
+        let dim = if kind == TexKind::Cube { 3 } else { 1 };
+        let depth = u32::from(kind == TexKind::Depth2D);
+        let arrayed = u32::from(kind == TexKind::Tex2DArray);
+        let sampled = if access == TexAccess::Write { 2 } else { 1 };
+        let img = self.b.type_decl(OP_TYPE_IMAGE, &[f32t, dim, depth, arrayed, 0, sampled, 0]);
+        let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_UNIFORM_CONSTANT, img]);
+        let var = self.b.global_variable(ptr, SC_UNIFORM_CONSTANT);
+        self.b.decorate(var, DEC_DESCRIPTOR_SET, &[1]);
+        self.b.decorate(var, DEC_BINDING, &[slot]);
+        let name = item.after("air.arg_name").unwrap_or("texture").to_string();
+        self.b.name(var, &name);
+        if access == TexAccess::Write {
+            self.b.capability(CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
+            self.b.decorate(var, DEC_NON_READABLE, &[]);
+        }
+        let kind_name = if access == TexAccess::Write { "storage image" } else { "sampled image" };
+        self.bindings.push(Binding { set: 1, binding: slot, kind: kind_name, name, read_only: access != TexAccess::Write });
+        self.vals.insert(arg, L::Tex { var, img, kind, access });
+        Ok(())
+    }
+
+    /// A sampler argument: set 2, binding = sampler index.
+    fn sampler_input(&mut self, item: &IoItem, arg: ValueId) -> Res<()> {
+        let slot = item.int_after("air.location_index").ok_or_else(|| TranslateError("sampler without a slot number".into()))? as u32;
+        let name = item.after("air.arg_name").unwrap_or("sampler").to_string();
+        let var = self.sampler_variable(slot, &name);
+        self.vals.insert(arg, L::Samp { var });
+        Ok(())
+    }
+
+    fn sampler_variable(&mut self, binding: u32, name: &str) -> u32 {
+        let st = self.b.type_decl(OP_TYPE_SAMPLER, &[]);
+        let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_UNIFORM_CONSTANT, st]);
+        let var = self.b.global_variable(ptr, SC_UNIFORM_CONSTANT);
+        self.b.decorate(var, DEC_DESCRIPTOR_SET, &[2]);
+        self.b.decorate(var, DEC_BINDING, &[binding]);
+        self.b.name(var, name);
+        self.bindings.push(Binding { set: 2, binding, kind: "sampler", name: name.to_string(), read_only: true });
+        var
+    }
+
+    /// The variable for a sampler passed to a texture call: an argument, or a
+    /// `constexpr sampler` of the shader. Vulkan cannot hold sampler settings
+    /// in the shader, so a constexpr sampler becomes a binding too (set 2,
+    /// binding 16 + n) and the note says which settings to create it with.
+    fn sampler_for(&mut self, id: ValueId) -> Res<u32> {
+        // Apple's compiler passes the sampler's global through a constant cast
+        let mut id = id;
+        while let Some(ValueKind::Const(Const::Cast(inner))) = self.m.value(self.f, id).map(|v| &v.kind) {
+            id = *inner;
+        }
+        if let Some(L::Samp { var }) = self.vals.get(&id) {
+            return Ok(*var);
+        }
+        if let Some(&v) = self.samplers.get(&id) {
+            return Ok(v);
+        }
+        let is_state = matches!(self.m.value(self.f, id).map(|v| &v.kind), Some(ValueKind::GlobalVar(n)) if n.starts_with("__air_sampler_state"));
+        if !is_state {
+            return bail("a sampler must be an argument or a constexpr sampler of the shader");
+        }
+        let bits = self
+            .m
+            .global_inits
+            .get(&id)
+            .and_then(|&init| match self.m.value(self.f, init).map(|v| &v.kind) {
+                Some(ValueKind::Const(Const::Aggregate(items))) => items.first().and_then(|&i| self.m.int_const(self.f, i)),
+                Some(ValueKind::Const(Const::Int(i))) => Some(*i),
+                Some(ValueKind::Const(Const::Data(d))) => d.first().map(|&x| x as i64),
+                _ => None,
+            })
+            .ok_or_else(|| TranslateError("cannot read the settings of a constexpr sampler".into()))? as u64;
+        let n = self.samplers.len() as u32;
+        let described = crate::cpu::describe_sampler(bits).map_err(|e| TranslateError(e.to_string()))?;
+        self.warn(&format!("constexpr sampler: create a sampler for set 2, binding {} with: {described}", 16 + n));
+        let var = self.sampler_variable(16 + n, &format!("constexpr_sampler{n}"));
+        self.samplers.insert(id, var);
+        Ok(var)
+    }
+
+    fn flag(&self, id: ValueId) -> Res<bool> {
+        match self.m.int_const(self.f, id) {
+            Some(v) => Ok(v != 0),
+            None => bail("a flag of a texture call is not a constant"),
+        }
+    }
+
+    fn is_zero(&self, id: ValueId) -> bool {
+        match self.m.value(self.f, id).map(|v| &v.kind) {
+            Some(ValueKind::Const(Const::Null)) => true,
+            Some(ValueKind::Const(Const::Float(bits))) => (*bits as u32) << 1 == 0,
+            Some(ValueKind::Const(Const::Int(i))) => *i == 0,
+            Some(ValueKind::Const(Const::Aggregate(items))) => items.iter().all(|&i| self.is_zero(i)),
+            Some(ValueKind::Const(Const::Data(d))) => d.iter().all(|&x| x == 0),
+            _ => false,
+        }
+    }
+
+    /// `air.sample_*`, `air.read_texture_2d`, `air.write_texture_2d`, `air.get_width/height_texture_2d`.
+    /// The argument positions are the ones the CPU backend uses (checked on real Apple output).
+    fn texture_call(&mut self, name: &str, args: &[ValueId], inst: &Inst) -> Res<()> {
+        if name == "air.get_read_sampler" {
+            if let Some(r) = inst.result {
+                self.vals.insert(r, L::ReadSampler);
+            }
+            return Ok(());
+        }
+        let unsupported = || TranslateError(format!("texture function '{name}' is not implemented yet"));
+        let tex_arg = *args.first().ok_or_else(unsupported)?;
+        let Some(L::Tex { var, img, kind, access }) = self.vals.get(&tex_arg).copied() else {
+            return bail("a texture function needs a texture argument of the shader");
+        };
+        let arg = |i: usize| args.get(i).copied().ok_or_else(unsupported);
+        let f32t = self.b.type_decl(OP_TYPE_FLOAT, &[32]);
+        let u32t = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
+        let v4 = self.b.type_decl(OP_TYPE_VECTOR, &[f32t, 4]);
+        let result = inst.result;
+
+        // ---- size and read/write: no sampler
+        match name {
+            "air.get_width_texture_2d" | "air.get_height_texture_2d" => {
+                if args.len() != 2 || kind != TexKind::Tex2D {
+                    return Err(unsupported());
+                }
+                self.b.capability(CAP_IMAGE_QUERY);
+                let v2u = self.b.type_decl(OP_TYPE_VECTOR, &[u32t, 2]);
+                let image = self.emit(OP_LOAD, img, &[var]);
+                let size = if access == TexAccess::Write {
+                    self.emit(OP_IMAGE_QUERY_SIZE, v2u, &[image])
+                } else {
+                    let lod = self.val(arg(1)?)?;
+                    self.emit(OP_IMAGE_QUERY_SIZE_LOD, v2u, &[image, lod])
+                };
+                let r = self.emit(OP_COMPOSITE_EXTRACT, u32t, &[size, u32::from(name.starts_with("air.get_height"))]);
+                if let Some(res) = result {
+                    self.vals.insert(res, L::Id(r));
+                }
+                return Ok(());
+            }
+            "air.read_texture_2d.v4f32" => {
+                if args.len() != 6 || kind != TexKind::Tex2D || access == TexAccess::Write {
+                    return Err(unsupported());
+                }
+                let mut coord = self.val(arg(2)?)?;
+                if !self.is_zero(arg(3)?) {
+                    let off = self.val(arg(3)?)?;
+                    let v2u = self.b.type_decl(OP_TYPE_VECTOR, &[u32t, 2]);
+                    coord = self.emit(OP_I_ADD, v2u, &[coord, off]);
+                }
+                let lod = self.val(arg(4)?)?;
+                let image = self.emit(OP_LOAD, img, &[var]);
+                let color = self.emit(OP_IMAGE_FETCH, v4, &[image, coord, 0x2, lod]);
+                if let Some(res) = result {
+                    self.vals.insert(res, L::Sampled { color });
+                }
+                return Ok(());
+            }
+            "air.write_texture_2d.v4f32" => {
+                if args.len() != 5 || kind != TexKind::Tex2D || access != TexAccess::Write {
+                    return Err(unsupported());
+                }
+                if !self.is_zero(arg(3)?) {
+                    return bail("only mip level 0 can be written");
+                }
+                let coord = self.val(arg(1)?)?;
+                let texel = self.val(arg(2)?)?;
+                let image = self.emit(OP_LOAD, img, &[var]);
+                self.code.push(enc(OP_IMAGE_WRITE, &[image, coord, texel]));
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        // ---- sampling
+        struct S {
+            argc: usize,
+            want: TexKind,
+            coord: usize,
+            layer: Option<usize>,
+            dref: Option<usize>,
+            grad: Option<(usize, usize)>,
+            min: usize,
+            off: Option<usize>,
+            explicit: Option<usize>,
+        }
+        let s = match name {
+            "air.sample_texture_2d.v4f32" => S { argc: 9, want: TexKind::Tex2D, coord: 2, layer: None, dref: None, grad: None, min: 7, off: Some(3), explicit: Some(5) },
+            "air.sample_texture_2d_array.v4f32" => S { argc: 10, want: TexKind::Tex2DArray, coord: 2, layer: Some(3), dref: None, grad: None, min: 8, off: Some(4), explicit: Some(6) },
+            "air.sample_texture_2d_grad.v4f32" => S { argc: 9, want: TexKind::Tex2D, coord: 2, layer: None, dref: None, grad: Some((3, 4)), min: 5, off: Some(6), explicit: None },
+            "air.sample_texture_cube.v4f32" => S { argc: 7, want: TexKind::Cube, coord: 2, layer: None, dref: None, grad: None, min: 5, off: None, explicit: Some(3) },
+            "air.sample_compare_depth_2d.f32" => S { argc: 11, want: TexKind::Depth2D, coord: 3, layer: None, dref: Some(4), grad: None, min: 9, off: Some(5), explicit: Some(7) },
+            _ => return Err(unsupported()),
+        };
+        if args.len() != s.argc || kind != s.want || access == TexAccess::Write {
+            return Err(unsupported());
+        }
+        let samp = self.sampler_for(arg(1)?)?;
+        // the smallest level (a clamp) is not translated unless it does nothing
+        if !self.is_zero(arg(s.min)?) {
+            return bail("a minimum LOD clamp in a sample call is not supported yet");
+        }
+        let mut coord = self.val(arg(s.coord)?)?;
+        if let Some(l) = s.layer {
+            let x = self.emit(OP_COMPOSITE_EXTRACT, f32t, &[coord, 0]);
+            let y = self.emit(OP_COMPOSITE_EXTRACT, f32t, &[coord, 1]);
+            let layer = self.val(arg(l)?)?;
+            let lf = self.emit(OP_CONVERT_U_TO_F, f32t, &[layer]);
+            let v3 = self.b.type_decl(OP_TYPE_VECTOR, &[f32t, 3]);
+            coord = self.emit(OP_COMPOSITE_CONSTRUCT, v3, &[x, y, lf]);
+        }
+        // image operands, in the order of their bits
+        let (mut mask, mut ops) = (0u32, Vec::new());
+        let mut explicit = false;
+        if let Some((dx, dy)) = s.grad {
+            mask |= 0x4;
+            ops.push(self.val(arg(dx)?)?);
+            ops.push(self.val(arg(dy)?)?);
+            explicit = true;
+        } else if let Some(e) = s.explicit {
+            explicit = self.flag(arg(e)?)?;
+            let level = arg(e + 1)?;
+            if explicit {
+                mask |= 0x2;
+                ops.push(self.val(level)?);
+            } else if !self.is_zero(level) {
+                mask |= 0x1; // bias
+                ops.push(self.val(level)?);
+            }
+        }
+        if let Some(o) = s.off {
+            // Apple passes the flag set with a zero offset when the call has no offset
+            if self.flag(arg(o)?)? && !self.is_zero(arg(o + 1)?) {
+                let off = arg(o + 1)?;
+                if self.m.value(self.f, off).map(|v| matches!(v.kind, ValueKind::Const(_))) != Some(true) {
+                    return bail("a texture offset must be a constant");
+                }
+                mask |= 0x8;
+                ops.push(self.lower_const(off)?);
+            }
+        }
+        // bias goes before lod/grad, then const offset: the loops above already push in that order
+        // except bias, which is exclusive with lod and grad
+        let image = self.emit(OP_LOAD, img, &[var]);
+        let st = self.b.type_decl(OP_TYPE_SAMPLER, &[]);
+        let sampler = self.emit(OP_LOAD, st, &[samp]);
+        let sit = self.b.type_decl(OP_TYPE_SAMPLED_IMAGE, &[img]);
+        let sampled = self.emit(OP_SAMPLED_IMAGE, sit, &[image, sampler]);
+        let (opcode, rty, mut w) = match s.dref {
+            Some(d) => {
+                let reference = self.val(arg(d)?)?;
+                (if explicit { OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD } else { OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD }, f32t, vec![sampled, coord, reference])
+            }
+            None => (if explicit { OP_IMAGE_SAMPLE_EXPLICIT_LOD } else { OP_IMAGE_SAMPLE_IMPLICIT_LOD }, v4, vec![sampled, coord]),
+        };
+        if mask != 0 {
+            w.push(mask);
+            w.extend(ops);
+        }
+        let color = self.emit(opcode, rty, &w);
+        if let Some(res) = result {
+            self.vals.insert(res, L::Sampled { color });
+        }
+        Ok(())
+    }
+
     /// `threadgroup T *p [[threadgroup(n)]]`: Metal sets its size when the work is
     /// dispatched. Vulkan needs it when the pipeline is made, so the length (in
     /// elements) is a specialization constant: id 16 + n, default 1024.
@@ -925,6 +1250,9 @@ impl<'a> Tr<'a> {
                 self.vals.insert(vid, L::Id(r));
                 self.warn("a 64-bit integer is used for more than indexing; this needs the Vulkan shaderInt64 feature");
                 return Ok(r);
+            }
+            Some(L::Tex { .. }) | Some(L::Samp { .. }) | Some(L::Sampled { .. }) | Some(L::ReadSampler) => {
+                return bail("a texture, sampler or sample result is used by something other than a texture function");
             }
             Some(L::PtrCast) => return bail("a pointer cast is used by something other than lifetime markers"),
             Some(L::BufferBase { var, elem }) => {
@@ -1204,6 +1532,13 @@ impl<'a> Tr<'a> {
                 let r = self.emit(OP_VECTOR_SHUFFLE, ty, &w);
                 put(self, r);
             }
+            Op::ExtractVal { agg, idx } if matches!(self.vals.get(agg), Some(L::Sampled { .. })) => {
+                let Some(L::Sampled { color }) = self.vals.get(agg).copied() else { unreachable!() };
+                if idx.as_slice() != [0] {
+                    return bail("the residency flag of a texture read is not supported");
+                }
+                put(self, color);
+            }
             Op::ExtractVal { agg, idx } => {
                 let v = self.val(*agg)?;
                 let ty = self.lower_type(inst.ty)?;
@@ -1227,6 +1562,23 @@ impl<'a> Tr<'a> {
                     _ => return bail("calls through function pointers are not supported"),
                 };
                 if name.starts_with("llvm.lifetime.") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg.") {
+                    return Ok(false);
+                }
+                if name == "air.get_read_sampler"
+                    || name.starts_with("air.sample_")
+                    || name.starts_with("air.read_texture")
+                    || name.starts_with("air.write_texture")
+                    || name.starts_with("air.get_width_texture")
+                    || name.starts_with("air.get_height_texture")
+                {
+                    self.texture_call(&name, args, inst)?;
+                    return Ok(false);
+                }
+                if name.starts_with("air.dfdx.") || name.starts_with("air.dfdy.") {
+                    let x = self.val(*args.first().ok_or_else(|| TranslateError("a derivative needs a value".into()))?)?;
+                    let ty = self.lower_type(inst.ty)?;
+                    let r = self.emit(if name.starts_with("air.dfdx.") { OP_DPDX } else { OP_DPDY }, ty, &[x]);
+                    put(self, r);
                     return Ok(false);
                 }
                 if name.starts_with("air.wg.barrier") {

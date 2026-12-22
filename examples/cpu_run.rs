@@ -5,8 +5,9 @@
 //!
 //! Each buffer file is loaded into the Metal buffer slot; the result is written to `<file>.cpuout`.
 //! `tg:index:bytes` sets the length of the threadgroup memory argument with that index.
+//! `tex:index:WxH:file` binds an RGBA32F texture of that size (the result is written to `<file>.cpuout`).
 
-use openmetal::cpu::{dispatch_compute, BufferSpace, Dispatch};
+use openmetal::cpu::{dispatch_compute, BufferSpace, Dispatch, TexelFormat, TextureData};
 use openmetal::ir::Module;
 use openmetal::metallib::Library;
 use std::collections::HashMap;
@@ -33,7 +34,20 @@ fn main() {
 
     let mut bufs = BufferSpace::default();
     let mut files = Vec::new();
+    let mut tex_files: Vec<(usize, String)> = Vec::new();
     for spec in &a[9..] {
+        if let Some(rest) = spec.strip_prefix("tex:") {
+            let mut it = rest.splitn(3, ':');
+            let index: u32 = it.next().and_then(|x| x.parse().ok()).expect("a texture index");
+            let (w, h) = it.next().and_then(|x| x.split_once('x')).expect("a size WxH");
+            let path = it.next().expect("a file");
+            let (width, height): (u32, u32) = (w.parse().expect("a width"), h.parse().expect("a height"));
+            let data = std::fs::read(path).expect("cannot read a texture file");
+            bufs.textures.push(TextureData { format: TexelFormat::Rgba32Float, width, height, layers: 1, levels: 1, data });
+            bufs.texture_slots.insert(index, bufs.textures.len() - 1);
+            tex_files.push((bufs.textures.len() - 1, path.to_string()));
+            continue;
+        }
         if let Some(rest) = spec.strip_prefix("tg:") {
             let (i, bytes) = rest.split_once(':').expect("threadgroup lengths are written tg:index:bytes");
             bufs.group.arg_sizes.insert(i.parse().expect("an index"), bytes.parse().expect("a length in bytes"));
@@ -48,6 +62,9 @@ fn main() {
     if let Err(e) = dispatch_compute(&module, &entry, &mut bufs, &HashMap::new(), &d) {
         eprintln!("cpu error: {e}");
         std::process::exit(3);
+    }
+    for (i, path) in &tex_files {
+        std::fs::write(format!("{path}.cpuout"), &bufs.textures[*i].data).expect("cannot write the result");
     }
     for (i, path) in files.iter().enumerate() {
         std::fs::write(format!("{path}.cpuout"), &bufs.data[i]).expect("cannot write the result");

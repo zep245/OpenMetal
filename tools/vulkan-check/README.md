@@ -9,7 +9,8 @@ compute kernel twice with the same random inputs,
 
 and compares every output buffer. It covers the 12 control-flow shaders and
 the real kernels from `tests/data/samples` that only use buffers, atomics, threadgroup
-memory and barriers (23 kernels).
+memory and barriers (23 kernels), plus `k_texture_copy`, which reads and writes images
+(`vkimg.c`, a second small runner).
 
 Kernels whose result depends on thread order are compared in a way that ignores
 the order (a sorted copy, or skipping the one value that "the last thread wins").
@@ -22,6 +23,7 @@ You need a Vulkan device. For a software one on Ubuntu:
 sudo apt-get install mesa-vulkan-drivers libvulkan-dev vulkan-tools spirv-tools gcc
 cargo build --release --examples
 gcc -O1 -o tools/vulkan-check/vkrun tools/vulkan-check/vkrun.c -lvulkan
+gcc -O1 -o tools/vulkan-check/vkimg tools/vulkan-check/vkimg.c -lvulkan
 python3 tools/vulkan-check/run.py
 ```
 
@@ -35,4 +37,6 @@ only when everything matches. The `Vulkan check` workflow does exactly this.
 - Dispatch sizes are whole multiples of the threadgroup size, because Vulkan
   runs every thread of a full group while `dispatchThreads` in Metal makes the
   last group smaller.
-- Textures and render pipelines are not covered (the translator refuses them).
+- Only the compute texture kernel is run. Sampling (`sample`, `sample_compare`, gradients, cube maps)
+  happens in fragment shaders, which need a graphics pipeline; those four shaders are checked with
+  `spirv-val` and by reading the output, not executed.

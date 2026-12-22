@@ -20,6 +20,15 @@ and every output passes `spirv-val`.
   facing, interpolated varyings (flat, no-perspective, centroid, sample).
 - Outputs: position, point size, varyings, render targets.
 - Buffers (`device` and `constant`), and compute built-ins.
+- Textures and samplers: `texture2d`, `texture2d_array`, `texturecube` and `depth2d` (float), with
+  `sample` (implicit level, explicit `level()`, `bias()`, `gradient2d()`, constant offsets),
+  `sample_compare`, `read`, `write` and `get_width/height`. Sampled and read-only textures are
+  sampled images in set 1 (binding = texture index); written textures are storage images, also set 1
+  (they need the `shaderStorageImageWriteWithoutFormat` feature). Samplers are separate bindings in
+  set 2: an argument uses its index; a `constexpr sampler` of the shader becomes binding 16 + n, and
+  the tool prints the settings to create it with (Vulkan cannot keep them in the shader).
+  Not translated: a minimum-LOD clamp, non-constant offsets, mip levels other than 0 for read/write,
+  integer and half textures, 3D, multisampled and array writes, and sparse residency.
 - Threadgroup memory (`threadgroup` variables and `[[threadgroup(n)]]` arguments), threadgroup
   barriers, and 32-bit atomics on threadgroup memory. A `[[threadgroup(n)]]` argument has no fixed
   size in Metal, so its length (in elements) is specialization constant 16 + n, default 1024.
@@ -29,7 +38,7 @@ and every output passes `spirv-val`.
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
-Anything else stops with a clear message (textures, samplers, 64-bit atomics, SIMD-group functions). The CPU backend supports all
+Anything else stops with a clear message (64-bit atomics, SIMD-group functions, the texture cases listed above). The CPU backend supports all
 of these, so for those shaders use the interpreter.
 
 ## Control flow
@@ -46,9 +55,9 @@ moves). It refuses, with a message:
 
 Every output is checked with `spirv-val` in `tests/control_flow.rs`. The
 shaders are also *run*: `tools/vulkan-check` (see its README, and the manual
-`Vulkan check` workflow) executes 23 kernels on a Vulkan device and on the CPU
+`Vulkan check` workflow) executes 24 kernels on a Vulkan device and on the CPU
 backend and compares the results. That covers branches and loops, buffer and
-threadgroup atomics, threadgroup memory and barriers.
+threadgroup atomics, threadgroup memory and barriers, and a texture read/write kernel.
 
 ## Binding convention
 
