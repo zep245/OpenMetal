@@ -19,6 +19,12 @@ if os.path.exists(LVP) and "VK_ICD_FILENAMES" not in ENV:
     ENV["VK_ICD_FILENAMES"] = LVP
 rng = random.Random(12345)
 
+missing = [p for p in (AIR2SPIRV, CPURUN, VKRUN, VKIMG) if not os.path.exists(p)]
+if missing:
+    print("missing programs (see README.md for how to build them):")
+    for p in missing: print("  " + p)
+    sys.exit(2)
+
 def words(vals, fmt):  return b"".join(struct.pack("<" + fmt, v) for v in vals)
 def zeros(n):          return bytes(n)
 

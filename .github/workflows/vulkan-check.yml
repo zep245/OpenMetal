@@ -19,12 +19,13 @@ jobs:
 
       - name: Build
         run: |
-          cargo build --release --examples
+          cargo build --release --bins --examples
           gcc -O1 -o tools/vulkan-check/vkrun tools/vulkan-check/vkrun.c -lvulkan
           gcc -O1 -o tools/vulkan-check/vkimg tools/vulkan-check/vkimg.c -lvulkan
 
       - name: Compare the CPU backend with the SPIR-V on Vulkan
-        run: python3 tools/vulkan-check/run.py | tee vulkan-check.txt
+        shell: bash
+        run: python3 tools/vulkan-check/run.py 2>&1 | tee vulkan-check.txt
 
       - name: Upload
         if: always()
