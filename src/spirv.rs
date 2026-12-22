@@ -116,6 +116,31 @@ pub const OP_DPDY: u16 = 208;
 pub const SC_UNIFORM_CONSTANT: u32 = 0;
 pub const CAP_IMAGE_QUERY: u32 = 50;
 pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
+pub const BI_NUM_SUBGROUPS: u32 = 38;
+pub const BI_SUBGROUP_ID: u32 = 40;
+pub const BI_SUBGROUP_SIZE: u32 = 36;
+pub const BI_SUBGROUP_LOCAL_INVOCATION_ID: u32 = 41;
+pub const CAP_GROUP_NON_UNIFORM: u32 = 61;
+pub const CAP_GROUP_NON_UNIFORM_VOTE: u32 = 62;
+pub const CAP_GROUP_NON_UNIFORM_ARITHMETIC: u32 = 63;
+pub const CAP_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
+pub const CAP_GROUP_NON_UNIFORM_SHUFFLE: u32 = 65;
+pub const CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE: u32 = 66;
+pub const OP_GROUP_NON_UNIFORM_ALL: u16 = 334;
+pub const OP_GROUP_NON_UNIFORM_ANY: u16 = 335;
+pub const OP_GROUP_NON_UNIFORM_BROADCAST_FIRST: u16 = 338;
+pub const OP_GROUP_NON_UNIFORM_BALLOT: u16 = 339;
+pub const OP_GROUP_NON_UNIFORM_SHUFFLE: u16 = 345;
+pub const OP_GROUP_NON_UNIFORM_SHUFFLE_UP: u16 = 347;
+pub const OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN: u16 = 348;
+pub const OP_GROUP_NON_UNIFORM_I_ADD: u16 = 349;
+pub const OP_GROUP_NON_UNIFORM_F_ADD: u16 = 350;
+pub const OP_GROUP_NON_UNIFORM_S_MIN: u16 = 353;
+pub const OP_GROUP_NON_UNIFORM_U_MIN: u16 = 354;
+pub const OP_GROUP_NON_UNIFORM_F_MIN: u16 = 355;
+pub const OP_GROUP_NON_UNIFORM_S_MAX: u16 = 356;
+pub const OP_GROUP_NON_UNIFORM_U_MAX: u16 = 357;
+pub const OP_GROUP_NON_UNIFORM_F_MAX: u16 = 358;
 pub const OP_CONTROL_BARRIER: u16 = 224;
 pub const OP_ATOMIC_LOAD: u16 = 227;
 pub const OP_ATOMIC_STORE: u16 = 228;
@@ -207,6 +232,8 @@ pub fn string_words(s: &str) -> Vec<u32> {
 
 #[derive(Default)]
 pub struct Builder {
+    /// SPIR-V version word to write (0 means 1.0); subgroup operations need 1.3
+    pub version: u32,
     next: u32,
     caps: Vec<u32>,
     exts: Vec<String>,
@@ -341,7 +368,7 @@ impl Builder {
     }
 
     pub fn finish(self) -> Vec<u32> {
-        let mut out = vec![0x0723_0203, 0x0001_0000, 0, self.next, 0];
+        let mut out = vec![0x0723_0203, if self.version == 0 { 0x0001_0000 } else { self.version }, 0, self.next, 0];
         for c in &self.caps {
             out.extend(enc(OP_CAPABILITY, &[*c]));
         }

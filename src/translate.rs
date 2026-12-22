@@ -519,6 +519,110 @@ impl<'a> Tr<'a> {
         }
     }
 
+    /// Subgroup operations need SPIR-V 1.3 (Vulkan 1.1) and their capabilities.
+    fn use_subgroups(&mut self, caps: &[u32]) {
+        self.b.version = self.b.version.max(0x0001_0300);
+        self.b.capability(CAP_GROUP_NON_UNIFORM);
+        for &c in caps {
+            self.b.capability(c);
+        }
+    }
+
+    /// A lane number or delta: a constant 16-bit value becomes a 32-bit constant.
+    fn lane_operand(&mut self, id: ValueId) -> Res<u32> {
+        match self.m.int_const(self.f, id) {
+            Some(v) => Ok(self.const_u32(v as u32)),
+            None => self.val(id),
+        }
+    }
+
+    /// `air.simd_*`: SIMD-group functions as Vulkan subgroup operations. A Metal SIMD-group has 32
+    /// lanes and a Vulkan subgroup has whatever the device uses, so results that depend on the
+    /// width (a sum, a prefix sum, a ballot) are only the same when the sizes are.
+    fn simd_call(&mut self, name: &str, args: &[ValueId], inst: &Inst) -> Res<()> {
+        let rest = &name["air.simd_".len()..];
+        let mut parts = rest.split('.');
+        let op = parts.next().unwrap_or("");
+        let unsigned = rest.split('.').any(|p| p == "u");
+        let unsupported = || TranslateError(format!("SIMD function '{name}' is not implemented yet"));
+        let arg = |i: usize| args.get(i).copied().ok_or_else(unsupported);
+        let scope = self.const_u32(3); // Subgroup
+        let rty = self.lower_type(inst.ty)?;
+        let float = matches!(self.m.ty(inst.ty), Type::Float);
+        let int32 = matches!(self.m.ty(inst.ty), Type::Int(32));
+        let reduce = |t: &mut Self, opcode: u16, group_op: u32, v: u32| -> Res<u32> {
+            t.use_subgroups(&[CAP_GROUP_NON_UNIFORM_ARITHMETIC]);
+            Ok(t.emit(opcode, rty, &[scope, group_op, v]))
+        };
+        let r = match op {
+            "sum" | "min" | "max" | "prefix_inclusive_sum" | "prefix_exclusive_sum" => {
+                if !float && !int32 {
+                    return Err(unsupported());
+                }
+                let group_op = match op {
+                    "prefix_inclusive_sum" => 1,
+                    "prefix_exclusive_sum" => 2,
+                    _ => 0,
+                };
+                let opcode = match (op, float) {
+                    ("min", true) => OP_GROUP_NON_UNIFORM_F_MIN,
+                    ("min", false) => if unsigned { OP_GROUP_NON_UNIFORM_U_MIN } else { OP_GROUP_NON_UNIFORM_S_MIN },
+                    ("max", true) => OP_GROUP_NON_UNIFORM_F_MAX,
+                    ("max", false) => if unsigned { OP_GROUP_NON_UNIFORM_U_MAX } else { OP_GROUP_NON_UNIFORM_S_MAX },
+                    (_, true) => OP_GROUP_NON_UNIFORM_F_ADD,
+                    (_, false) => OP_GROUP_NON_UNIFORM_I_ADD,
+                };
+                let v = self.val(arg(0)?)?;
+                reduce(self, opcode, group_op, v)?
+            }
+            "broadcast_first" => {
+                self.use_subgroups(&[CAP_GROUP_NON_UNIFORM_BALLOT]);
+                let v = self.val(arg(0)?)?;
+                self.emit(OP_GROUP_NON_UNIFORM_BROADCAST_FIRST, rty, &[scope, v])
+            }
+            "shuffle" | "shuffle_down" | "shuffle_up" => {
+                let (opcode, cap) = match op {
+                    "shuffle" => (OP_GROUP_NON_UNIFORM_SHUFFLE, CAP_GROUP_NON_UNIFORM_SHUFFLE),
+                    "shuffle_down" => (OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN, CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE),
+                    _ => (OP_GROUP_NON_UNIFORM_SHUFFLE_UP, CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE),
+                };
+                self.use_subgroups(&[cap]);
+                let v = self.val(arg(0)?)?;
+                let lane = self.lane_operand(arg(1)?)?;
+                self.emit(opcode, rty, &[scope, v, lane])
+            }
+            "all" | "any" => {
+                self.use_subgroups(&[CAP_GROUP_NON_UNIFORM_VOTE]);
+                let p = self.val(arg(0)?)?;
+                self.emit(if op == "all" { OP_GROUP_NON_UNIFORM_ALL } else { OP_GROUP_NON_UNIFORM_ANY }, rty, &[scope, p])
+            }
+            "ballot" => {
+                // Metal's simd_vote is 64 bits wide; SPIR-V gives 4 words (128 lanes)
+                if !matches!(self.m.ty(inst.ty), Type::Int(64)) {
+                    return Err(unsupported());
+                }
+                self.use_subgroups(&[CAP_GROUP_NON_UNIFORM_BALLOT]);
+                self.b.capability(CAP_INT64);
+                let u32t = self.b.type_decl(OP_TYPE_INT, &[32, 0]);
+                let v4 = self.b.type_decl(OP_TYPE_VECTOR, &[u32t, 4]);
+                let p = self.val(arg(0)?)?;
+                let ballot = self.emit(OP_GROUP_NON_UNIFORM_BALLOT, v4, &[scope, p]);
+                let lo = self.emit(OP_COMPOSITE_EXTRACT, u32t, &[ballot, 0]);
+                let hi = self.emit(OP_COMPOSITE_EXTRACT, u32t, &[ballot, 1]);
+                let lo64 = self.emit(OP_U_CONVERT, rty, &[lo]);
+                let hi64 = self.emit(OP_U_CONVERT, rty, &[hi]);
+                let c32 = self.const_u32(32);
+                let shifted = self.emit(OP_SHIFT_LEFT_LOGICAL, rty, &[hi64, c32]);
+                self.emit(OP_BITWISE_OR, rty, &[lo64, shifted])
+            }
+            _ => return Err(unsupported()),
+        };
+        if let Some(res) = inst.result {
+            self.vals.insert(res, L::Id(r));
+        }
+        Ok(())
+    }
+
     /// `air.wg.barrier(mem_flags, scope)`: bit 0 device memory, bit 1 threadgroup
     /// memory, bit 2 textures. The execution scope is always the workgroup.
     fn barrier(&mut self, args: &[ValueId]) -> Res<()> {
@@ -1129,8 +1233,15 @@ impl<'a> Tr<'a> {
             "air.threadgroups_per_grid" => (Some(BI_NUM_WORKGROUPS), false),
             "air.thread_index_in_threadgroup" => (Some(BI_LOCAL_INVOCATION_INDEX), true),
             "air.threads_per_threadgroup" => (None, false),
+            "air.thread_index_in_simdgroup" => (Some(BI_SUBGROUP_LOCAL_INVOCATION_ID), true),
+            "air.threads_per_simdgroup" => (Some(BI_SUBGROUP_SIZE), true),
+            "air.simdgroup_index_in_threadgroup" => (Some(BI_SUBGROUP_ID), true),
+            "air.simdgroups_per_threadgroup" => (Some(BI_NUM_SUBGROUPS), true),
             k => return bail(format!("unsupported compute input '{k}' (not implemented yet)")),
         };
+        if kind.contains("simd") {
+            self.use_subgroups(&[]);
+        }
         // how to get the argument's type out of the 3-component source
         let (adapt, arg_spv) = if scalar_source {
             if !matches!(m.ty(llty), Type::Int(32)) {
@@ -1572,6 +1683,10 @@ impl<'a> Tr<'a> {
                     || name.starts_with("air.get_height_texture")
                 {
                     self.texture_call(&name, args, inst)?;
+                    return Ok(false);
+                }
+                if name.starts_with("air.simd_") {
+                    self.simd_call(&name, args, inst)?;
                     return Ok(false);
                 }
                 if name.starts_with("air.dfdx.") || name.starts_with("air.dfdy.") {

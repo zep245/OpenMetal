@@ -107,6 +107,29 @@ run_case("k_static_tile", f"{S}/12_threadgroup_reduce.metallib", "k_static_tile"
 run_case("k_threadgroup_atomics", f"{S}/17_threadgroup_atomics.metallib", "k_threadgroup_atomics", (4, 1, 1), (64, 1, 1),
          {0: zeros(16)}, {0: ("u", {})})
 
+# ---- E. SIMD-group functions. Metal's SIMD-group has 32 lanes; a Vulkan subgroup has whatever the
+# device uses, so the CPU backend is told to use the same width for the comparison.
+def subgroup_size():
+    try:
+        out = subprocess.run(["vulkaninfo"], capture_output=True, text=True, env=ENV, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    import re
+    m = re.search(r"subgroupSize\s*=\s*(\d+)", out)
+    return int(m.group(1)) if m else None
+
+sg = subgroup_size()
+if sg is None:
+    print("note: vulkaninfo did not report a subgroup size: the SIMD-group kernels are not run")
+else:
+    for name, module, fmt in (("k_simd", "14_simd", "f"), ("k_simd_more", "18_simd_more", "f"), ("k_ballot", "19_simd_ballot", "u")):
+        # shuffle_up / shuffle_down past the edge of a SIMD-group is undefined in Metal (the CPU backend
+        # gives the lane its own value, llvmpipe wraps around), so the first and last lane of each
+        # group are left out for the kernel that does that
+        skip = [i for i in range(64) if i % sg in (0, sg - 1)] if name == "k_simd_more" else []
+        run_case(name, f"{S}/{module}.metallib", name, (1, 1, 1), (64, 1, 1),
+                 {0: zeros(64 * 4)}, {0: (fmt, {"skip": skip})}, extra=[f"simd:{sg}"])
+
 # ---- D. textures: a compute kernel that reads one image, swizzles and writes another
 def run_texture_copy():
     name = "k_texture_copy"

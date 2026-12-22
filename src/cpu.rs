@@ -276,6 +276,8 @@ pub struct BufferSpace {
     pub textures: Vec<TextureData>,
     /// Metal texture index -> position in `textures`
     pub texture_slots: HashMap<u32, usize>,
+    /// lanes in a SIMD-group; 0 means [`SIMD_WIDTH`] (32, as on Apple GPUs)
+    pub simd_width: u32,
 }
 
 /// Pixel layouts the CPU backend can read and write. Bytes are stored R, G, B, A.
@@ -444,6 +446,10 @@ pub const MAX_THREADGROUP_MEMORY: usize = 32 * 1024;
 pub const SIMD_WIDTH: u32 = 32;
 
 impl BufferSpace {
+    fn simd(&self) -> u32 {
+        if self.simd_width == 0 { SIMD_WIDTH } else { self.simd_width }
+    }
+
     fn range(&self, slot: u32, off: i64, n: usize) -> Res<(usize, usize, usize)> {
         let idx = *self.slots.get(&slot).ok_or_else(|| ExecError(format!("no buffer is bound at index {slot}")))?;
         let len = self.data[idx].len();
@@ -2159,9 +2165,10 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
             progress = true;
         }
         // SIMD-groups: every live lane of the group has reached the same function
-        for g in 0..n.div_ceil(SIMD_WIDTH as usize) {
-            let lo = g * SIMD_WIDTH as usize;
-            let lanes: Vec<usize> = (lo..(lo + SIMD_WIDTH as usize).min(n)).filter(|&t| !matches!(status[t], Status::Done)).collect();
+        let width = bufs.simd() as usize;
+        for g in 0..n.div_ceil(width) {
+            let lo = g * width;
+            let lanes: Vec<usize> = (lo..(lo + width).min(n)).filter(|&t| !matches!(status[t], Status::Done)).collect();
             let Some(&first_lane) = lanes.first() else { continue };
             let first = match &status[first_lane] {
                 Status::Simd { name, .. } => name.clone(),
@@ -2224,6 +2231,7 @@ pub fn dispatch_compute(
         return bail(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
     }
 
+    let simd = bufs.simd();
     let tpt = d.threads_per_threadgroup;
     let grid = d.grid_threads.unwrap_or([
         d.threadgroups[0].saturating_mul(tpt[0]),
@@ -2253,8 +2261,8 @@ pub fn dispatch_compute(
                                 threadgroups_per_grid: d.threadgroups,
                                 threads_per_grid: grid,
                                 thread_index_in_threadgroup: index,
-                                thread_index_in_simdgroup: index % SIMD_WIDTH,
-                                threads_per_simdgroup: SIMD_WIDTH,
+                                thread_index_in_simdgroup: index % simd,
+                                threads_per_simdgroup: simd,
                                 threadgroup_regions: slot_regions.clone(),
                                 buffer_offsets: offsets.clone(),
                                 ..Default::default()

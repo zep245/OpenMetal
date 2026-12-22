@@ -140,13 +140,9 @@ fn threadgroup_memory_and_barriers() {
 }
 
 #[test]
-fn translator_refuses_what_the_cpu_backend_runs() {
-    // SIMD functions run on the CPU backend, not in the SPIR-V translator
-    must_fail_named(include_bytes!("data/samples/14_simd.metallib"), "k_simd", "simdgroup");
-}
-
-#[test]
-fn translator_refuses_the_rest_of_the_atomic_and_simd_samples() {
-    must_fail_named(include_bytes!("data/samples/18_simd_more.metallib"), "k_simd_more", "simdgroup");
-    must_fail_named(include_bytes!("data/samples/19_simd_ballot.metallib"), "k_ballot", "air.simd_ballot");
+fn simd_group_functions() {
+    // these need SPIR-V 1.3 and the subgroup capabilities; spirv-val rejects them otherwise
+    must_translate(include_bytes!("data/samples/14_simd.metallib"), &["k_simd"]);
+    must_translate(include_bytes!("data/samples/18_simd_more.metallib"), &["k_simd_more"]);
+    must_translate(include_bytes!("data/samples/19_simd_ballot.metallib"), &["k_ballot"]);
 }

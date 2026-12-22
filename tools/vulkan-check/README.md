@@ -9,7 +9,7 @@ compute kernel twice with the same random inputs,
 
 and compares every output buffer. It covers the 12 control-flow shaders and
 the real kernels from `tests/data/samples` that only use buffers, atomics, threadgroup
-memory and barriers (23 kernels), plus `k_texture_copy`, which reads and writes images
+memory and barriers, SIMD-group functions (the CPU backend is told to use the device's subgroup size, and the lanes whose result Metal leaves undefined are skipped), plus `k_texture_copy`, which reads and writes images
 (`vkimg.c`, a second small runner).
 
 Kernels whose result depends on thread order are compared in a way that ignores

@@ -5,6 +5,7 @@
 //!
 //! Each buffer file is loaded into the Metal buffer slot; the result is written to `<file>.cpuout`.
 //! `tg:index:bytes` sets the length of the threadgroup memory argument with that index.
+//! `simd:N` sets the number of lanes in a SIMD-group (default 32).
 //! `tex:index:WxH:file` binds an RGBA32F texture of that size (the result is written to `<file>.cpuout`).
 
 use openmetal::cpu::{dispatch_compute, BufferSpace, Dispatch, TexelFormat, TextureData};
@@ -36,6 +37,10 @@ fn main() {
     let mut files = Vec::new();
     let mut tex_files: Vec<(usize, String)> = Vec::new();
     for spec in &a[9..] {
+        if let Some(n) = spec.strip_prefix("simd:") {
+            bufs.simd_width = n.parse().expect("a SIMD-group width");
+            continue;
+        }
         if let Some(rest) = spec.strip_prefix("tex:") {
             let mut it = rest.splitn(3, ':');
             let index: u32 = it.next().and_then(|x| x.parse().ok()).expect("a texture index");

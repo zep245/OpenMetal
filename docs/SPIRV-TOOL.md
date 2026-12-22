@@ -29,6 +29,15 @@ and every output passes `spirv-val`.
   the tool prints the settings to create it with (Vulkan cannot keep them in the shader).
   Not translated: a minimum-LOD clamp, non-constant offsets, mip levels other than 0 for read/write,
   integer and half textures, 3D, multisampled and array writes, and sparse residency.
+- SIMD-group functions as Vulkan subgroup operations (the module becomes SPIR-V 1.3, so Vulkan 1.1):
+  `simd_sum`, `simd_min`, `simd_max`, the inclusive and exclusive prefix sums, `simd_broadcast_first`,
+  `simd_shuffle`, `simd_shuffle_up`, `simd_shuffle_down`, `simd_all`, `simd_any` and `simd_ballot`, with
+  `thread_index_in_simdgroup`, `threads_per_simdgroup`, `simdgroup_index_in_threadgroup` and
+  `simdgroups_per_threadgroup`. The device needs the matching subgroup features (basic, vote,
+  arithmetic, ballot, shuffle, shuffle relative). A Metal SIMD-group has 32 lanes; a Vulkan subgroup
+  has the device's size (8 on llvmpipe, often 32 or 64 on GPUs), so a sum, a prefix sum or a ballot
+  is only the same when the sizes are. A shuffle that reaches past the edge of the group is undefined
+  in Metal, and the two sides differ there.
 - Threadgroup memory (`threadgroup` variables and `[[threadgroup(n)]]` arguments), threadgroup
   barriers, and 32-bit atomics on threadgroup memory. A `[[threadgroup(n)]]` argument has no fixed
   size in Metal, so its length (in elements) is specialization constant 16 + n, default 1024.
@@ -38,7 +47,7 @@ and every output passes `spirv-val`.
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
-Anything else stops with a clear message (64-bit atomics, SIMD-group functions, the texture cases listed above). The CPU backend supports all
+Anything else stops with a clear message (64-bit atomics, `air.primitive_id`, the texture cases listed above). The CPU backend supports all
 of these, so for those shaders use the interpreter.
 
 ## Control flow
@@ -55,9 +64,9 @@ moves). It refuses, with a message:
 
 Every output is checked with `spirv-val` in `tests/control_flow.rs`. The
 shaders are also *run*: `tools/vulkan-check` (see its README, and the manual
-`Vulkan check` workflow) executes 24 kernels on a Vulkan device and on the CPU
+`Vulkan check` workflow) executes 27 kernels on a Vulkan device and on the CPU
 backend and compares the results. That covers branches and loops, buffer and
-threadgroup atomics, threadgroup memory and barriers, and a texture read/write kernel.
+threadgroup atomics, threadgroup memory and barriers, a texture read/write kernel, and SIMD-group functions (the CPU backend is run with the device's subgroup size).
 
 ## Binding convention
 
