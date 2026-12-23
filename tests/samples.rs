@@ -140,6 +140,12 @@ fn threadgroup_memory_and_barriers() {
 }
 
 #[test]
+fn fragment_outputs_discard_depth_and_primitive_id() {
+    // discard_fragment (OpKill), a depth output (FragDepth) and the primitive_id input
+    must_translate(include_bytes!("data/samples/23_render_outputs.metallib"), &["fs_outputs"]);
+}
+
+#[test]
 fn simd_group_functions() {
     // these need SPIR-V 1.3 and the subgroup capabilities; spirv-val rejects them otherwise
     must_translate(include_bytes!("data/samples/14_simd.metallib"), &["k_simd"]);

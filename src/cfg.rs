@@ -77,7 +77,7 @@ pub struct Plan {
     pub syn_types: Vec<TypeId>,
 }
 
-pub fn structure(f: &Function) -> Res<Plan> {
+pub fn structure(f: &Function, kills: &HashSet<usize>) -> Res<Plan> {
     let mut c = Cfg { blocks: Vec::new(), claimed: HashSet::new(), syn_types: Vec::new() };
     for insts in &f.blocks {
         let mut phis = Vec::new();
@@ -97,6 +97,8 @@ pub fn structure(f: &Function) -> Res<Plan> {
             phis.push(Phi { result: inst.result, syn: None, ty: inst.ty, inc: v });
         }
         let term = match insts.last().map(|i| &i.op) {
+            // the block discards the fragment: it has no successor
+            Some(Op::Br(_)) if kills.contains(&c.blocks.len()) => Term::End,
             Some(Op::Br(t)) => Term::Br(*t as usize),
             Some(Op::CondBr { cond, t, f }) if t == f => {
                 let _ = cond;
@@ -117,6 +119,7 @@ pub fn structure(f: &Function) -> Res<Plan> {
         return Err("function has no blocks".into());
     }
     c.drop_unreachable();
+    c.drop_dead_phi_inputs();
 
     // every fix changes the graph, so look again after each one
     let limit = 64 + 16 * c.blocks.len();
@@ -280,6 +283,17 @@ impl Cfg {
             for p in &mut self.blocks[b].phis {
                 p.inc.retain(|(_, from)| alive[*from]);
             }
+        }
+    }
+
+    /// A phi input from a block that no longer branches here (a block that discards) is gone.
+    fn drop_dead_phi_inputs(&mut self) {
+        for b in 0..self.blocks.len() {
+            let mut phis = std::mem::take(&mut self.blocks[b].phis);
+            for p in &mut phis {
+                p.inc.retain(|(_, from)| self.succs(*from).contains(&b));
+            }
+            self.blocks[b].phis = phis;
         }
     }
 

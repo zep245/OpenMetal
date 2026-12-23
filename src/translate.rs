@@ -132,7 +132,21 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     if f.is_decl || f.blocks.is_empty() {
         return bail("entry point has no body");
     }
-    let plan = crate::cfg::structure(f).map_err(TranslateError)?;
+    // a block that calls discard_fragment ends there (OpKill); only its branch may follow the call
+    let mut kills = std::collections::HashSet::new();
+    for (bi, insts) in f.blocks.iter().enumerate() {
+        for (k, inst) in insts.iter().enumerate() {
+            let Op::Call { callee, .. } = &inst.op else { continue };
+            let Some(ValueKind::Function(fi)) = m.value(f, *callee).map(|v| &v.kind) else { continue };
+            if m.functions[*fi].name == "air.discard_fragment" {
+                if k + 2 != insts.len() || !matches!(insts[k + 1].op, Op::Br(_)) {
+                    return bail("discard_fragment must be the last thing a block does before it branches");
+                }
+                kills.insert(bi);
+            }
+        }
+    }
+    let plan = crate::cfg::structure(f, &kills).map_err(TranslateError)?;
     let mut t = Tr {
         m,
         f,
@@ -236,6 +250,13 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
             (Stage::Fragment, "air.position") => {
                 t.b.decorate(var, DEC_BUILTIN, &[BI_FRAG_COORD]);
             }
+            (Stage::Fragment, "air.primitive_id") => {
+                t.expect_int32(llty, "primitive_id")?;
+                t.b.decorate(var, DEC_BUILTIN, &[BI_PRIMITIVE_ID]);
+                t.b.decorate(var, DEC_FLAT, &[]);
+                t.b.capability(CAP_GEOMETRY);
+                t.warn("primitive_id: Vulkan only has PrimitiveId in a fragment shader when the device supports geometry shaders");
+            }
             (Stage::Fragment, "air.front_facing") => {
                 t.b.decorate(var, DEC_BUILTIN, &[BI_FRONT_FACING]);
             }
@@ -282,6 +303,7 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         ));
     }
     let mut out_loc = 0u32;
+    let mut depth_mode: Option<u32> = None;
     let mut outs: Vec<OutVar> = Vec::new();
     for (k, item) in entry.outputs.iter().enumerate() {
         let ty = t.lower_type(out_types[k])?;
@@ -305,6 +327,16 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
                     return bail("dual-source blending outputs are not supported yet");
                 }
                 t.b.decorate(var, DEC_LOCATION, &[rt]);
+            }
+            (Stage::Fragment, "air.depth") => {
+                t.b.decorate(var, DEC_BUILTIN, &[BI_FRAG_DEPTH]);
+                depth_mode = Some(if item.has("air.greater") {
+                    MODE_DEPTH_GREATER
+                } else if item.has("air.less") {
+                    MODE_DEPTH_LESS
+                } else {
+                    MODE_DEPTH_REPLACING
+                });
             }
             (_, k) => return bail(format!("unsupported shader output '{k}' (not implemented yet)")),
         }
@@ -365,6 +397,9 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
         if let Some(src) = pb.src {
             for inst in &f.blocks[src] {
                 if ended {
+                    if matches!(inst.op, Op::Br(_)) {
+                        continue; // the branch after discard_fragment: the block ends in OpKill
+                    }
                     return bail("code after the end of a block");
                 }
                 if t.inst(inst, &outs)? {
@@ -435,6 +470,13 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
     t.b.entry_point(model, fn_id, &entry.name, &interface);
     if entry.stage == Stage::Fragment {
         t.b.execution_mode(fn_id, MODE_ORIGIN_UPPER_LEFT, &[]);
+        if let Some(mode) = depth_mode {
+            // DepthGreater and DepthLess are refinements: DepthReplacing is still required
+            t.b.execution_mode(fn_id, MODE_DEPTH_REPLACING, &[]);
+            if mode != MODE_DEPTH_REPLACING {
+                t.b.execution_mode(fn_id, mode, &[]);
+            }
+        }
     }
     let warnings = std::mem::take(&mut t.warnings);
     let bindings = std::mem::take(&mut t.bindings);
@@ -1600,13 +1642,17 @@ impl<'a> Tr<'a> {
                 put(self, r);
             }
             Op::Select { cond, a, b } => {
-                if matches!(m.ty(inst.ty), Type::Vector { .. }) {
-                    let ct = m.type_of(Some(self.f), *cond);
-                    if !ct.map(|t| matches!(m.ty(t), Type::Vector { .. })).unwrap_or(false) {
-                        return bail("select with a single condition on vectors is not supported yet");
+                let mut c = self.val(*cond)?;
+                // SPIR-V 1.0 wants one condition per component: spread a single one
+                if let Type::Vector { n, .. } = m.ty(inst.ty) {
+                    let scalar = !m.type_of(Some(self.f), *cond).map(|t| matches!(m.ty(t), Type::Vector { .. })).unwrap_or(false);
+                    if scalar {
+                        let bool_ty = self.b.type_decl(OP_TYPE_BOOL, &[]);
+                        let bvec = self.b.type_decl(OP_TYPE_VECTOR, &[bool_ty, *n as u32]);
+                        c = self.emit(OP_COMPOSITE_CONSTRUCT, bvec, &vec![c; *n as usize]);
                     }
                 }
-                let (c, x, y) = (self.val(*cond)?, self.val(*a)?, self.val(*b)?);
+                let (x, y) = (self.val(*a)?, self.val(*b)?);
                 let ty = self.lower_type(inst.ty)?;
                 let r = self.emit(OP_SELECT, ty, &[c, x, y]);
                 put(self, r);
@@ -1674,6 +1720,10 @@ impl<'a> Tr<'a> {
                 };
                 if name.starts_with("llvm.lifetime.") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg.") {
                     return Ok(false);
+                }
+                if name == "air.discard_fragment" {
+                    self.code.push(enc(OP_KILL, &[]));
+                    return Ok(true);
                 }
                 if name == "air.get_read_sampler"
                     || name.starts_with("air.sample_")

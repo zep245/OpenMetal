@@ -38,6 +38,10 @@ and every output passes `spirv-val`.
   has the device's size (8 on llvmpipe, often 32 or 64 on GPUs), so a sum, a prefix sum or a ballot
   is only the same when the sizes are. A shuffle that reaches past the edge of the group is undefined
   in Metal, and the two sides differ there.
+- Fragment outputs and inputs: several render targets, a depth output (`[[depth(any|greater|less)]]`,
+  with the matching execution mode), `discard_fragment()` (OpKill, so the code after it in the same
+  block must be only the branch), `front_facing`, and `primitive_id` (Vulkan only has PrimitiveId in a
+  fragment shader when the device supports geometry shaders; the tool prints a note).
 - Threadgroup memory (`threadgroup` variables and `[[threadgroup(n)]]` arguments), threadgroup
   barriers, and 32-bit atomics on threadgroup memory. A `[[threadgroup(n)]]` argument has no fixed
   size in Metal, so its length (in elements) is specialization constant 16 + n, default 1024.
@@ -47,7 +51,7 @@ and every output passes `spirv-val`.
 - Arithmetic, comparisons, select, conversions (`air.convert.*`), vectors,
   structs, local arrays, and the common math functions.
 
-Anything else stops with a clear message (64-bit atomics, `air.primitive_id`, the texture cases listed above). The CPU backend supports all
+Anything else stops with a clear message (64-bit atomics, dual-source blending, the texture cases listed above). The CPU backend supports all
 of these, so for those shaders use the interpreter.
 
 ## Control flow
