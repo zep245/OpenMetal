@@ -28,6 +28,7 @@ This is early work. It is honest to say what is and is not there:
 | Multiple render targets, depth output, `discard_fragment` (CPU backend) | works; draw calls use only the first colour target |
 | Threadgroup memory and barriers (cooperative scheduling), all common atomics including compare-exchange, SIMD-group functions (sum, min, max, prefix sums, shuffles, vote, ballot) | works (CPU backend) |
 | Blit command encoder: buffer copy and fill (CPU backend) | works |
+| Threadgroups of a compute dispatch run on several CPU threads | works for large dispatches (8192 threads or more). Each worker runs its share on its own copy of the buffers and the changed bytes are merged in threadgroup order, so the result is the same as with one thread. Kernels that use device atomics stay on one thread. `OPENMETAL_THREADS=1` turns it off; `BufferSpace::threads` sets it in code |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
 | Real GPU backends | not planned in this repository |
 

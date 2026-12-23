@@ -24,7 +24,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 2. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
    views, events and fences, `MTLCommandBuffer` timing and error details.
 3. **Blit encoder, rest**: texture copies and buffer-to-texture copies (buffer copy and fill are done).
-4. **Faster execution**: run threadgroups on several CPU threads.
+4. **Faster execution**: threadgroups already run on several CPU threads (see README); what is left is speed inside a threadgroup (the interpreter itself).
 
 ## Then: graphics
 

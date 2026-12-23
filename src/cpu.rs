@@ -266,7 +266,7 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 /// The working copy of every buffer a dispatch can touch.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct BufferSpace {
     pub data: Vec<Vec<u8>>,
     /// Metal buffer index -> position in `data`
@@ -278,6 +278,9 @@ pub struct BufferSpace {
     pub texture_slots: HashMap<u32, usize>,
     /// lanes in a SIMD-group; 0 means [`SIMD_WIDTH`] (32, as on Apple GPUs)
     pub simd_width: u32,
+    /// worker threads for `dispatch_compute`: 0 means the `OPENMETAL_THREADS` environment variable,
+    /// or else the number of CPUs; 1 runs everything on the calling thread
+    pub threads: u32,
 }
 
 /// Pixel layouts the CPU backend can read and write. Bytes are stored R, G, B, A.
@@ -429,7 +432,7 @@ impl TextureData {
 }
 
 /// Memory shared by the threads of one threadgroup.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct GroupMem {
     /// Bytes of threadgroup memory for each `[[threadgroup(n)]]` argument.
     /// Set before a dispatch (Metal: `setThreadgroupMemoryLength:atIndex:`).
@@ -446,6 +449,17 @@ pub const MAX_THREADGROUP_MEMORY: usize = 32 * 1024;
 pub const SIMD_WIDTH: u32 = 32;
 
 impl BufferSpace {
+    fn workers(&self) -> usize {
+        if self.threads != 0 {
+            return self.threads as usize;
+        }
+        std::env::var("OPENMETAL_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+    }
+
     fn simd(&self) -> u32 {
         if self.simd_width == 0 { SIMD_WIDTH } else { self.simd_width }
     }
@@ -2209,7 +2223,7 @@ pub fn dispatch_compute(
     if entry.stage != Stage::Kernel {
         return bail("only compute kernels can be dispatched");
     }
-    let mut exec = Exec::new(m, entry.function)?;
+    let exec = Exec::new(m, entry.function)?;
 
     // threadgroup memory: the kernel's static variables first, then its arguments
     let mut region_sizes: Vec<usize> = exec.group_global_sizes.clone();
@@ -2231,52 +2245,171 @@ pub fn dispatch_compute(
         return bail(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
     }
 
-    let simd = bufs.simd();
-    let tpt = d.threads_per_threadgroup;
-    let grid = d.grid_threads.unwrap_or([
-        d.threadgroups[0].saturating_mul(tpt[0]),
-        d.threadgroups[1].saturating_mul(tpt[1]),
-        d.threadgroups[2].saturating_mul(tpt[2]),
-    ]);
-    for tgz in 0..d.threadgroups[2] {
-        for tgy in 0..d.threadgroups[1] {
-            for tgx in 0..d.threadgroups[0] {
-                let tg = [tgx, tgy, tgz];
-                // actual size of this threadgroup (smaller at the edge for dispatchThreads)
-                let mut size = tpt;
-                for k in 0..3 {
-                    size[k] = tpt[k].min(grid[k].saturating_sub(tg[k] * tpt[k]));
-                }
-                bufs.group.regions = region_sizes.iter().map(|&n| vec![0u8; n]).collect();
-                let mut states = Vec::new();
-                for lz in 0..size[2] {
-                    for ly in 0..size[1] {
-                        for lx in 0..size[0] {
-                            let index = (lz * size[1] + ly) * size[0] + lx;
-                            let ctx = ThreadCtx {
-                                thread_position_in_grid: [tg[0] * tpt[0] + lx, tg[1] * tpt[1] + ly, tg[2] * tpt[2] + lz],
-                                thread_position_in_threadgroup: [lx, ly, lz],
-                                threadgroup_position_in_grid: tg,
-                                threads_per_threadgroup: size,
-                                threadgroups_per_grid: d.threadgroups,
-                                threads_per_grid: grid,
-                                thread_index_in_threadgroup: index,
-                                thread_index_in_simdgroup: index % simd,
-                                threads_per_simdgroup: simd,
-                                threadgroup_regions: slot_regions.clone(),
-                                buffer_offsets: offsets.clone(),
-                                ..Default::default()
-                            };
-                            let args = bind_args(m, entry, &ctx)?;
-                            states.push(exec.new_state(args));
-                        }
-                    }
-                }
-                let result = run_group(&mut exec, bufs, &mut states);
-                bufs.group.regions.clear();
-                result?;
+    let plan = GroupPlan {
+        m,
+        entry,
+        offsets,
+        region_sizes: &region_sizes,
+        slot_regions: &slot_regions,
+        simd: bufs.simd(),
+        tpt: d.threads_per_threadgroup,
+        groups: d.threadgroups,
+        grid: d.grid_threads.unwrap_or([
+            d.threadgroups[0].saturating_mul(d.threads_per_threadgroup[0]),
+            d.threadgroups[1].saturating_mul(d.threads_per_threadgroup[1]),
+            d.threadgroups[2].saturating_mul(d.threads_per_threadgroup[2]),
+        ]),
+    };
+    let n_groups = (d.threadgroups[0] as u64 * d.threadgroups[1] as u64 * d.threadgroups[2] as u64) as usize;
+    let invocations = n_groups as u64 * (d.threads_per_threadgroup.iter().map(|&x| x as u64).product::<u64>());
+
+    // Threadgroups are independent, so they can run on several threads. Each worker runs a share of
+    // them on its own copy of the buffers and textures; the bytes it changed are merged afterwards,
+    // in threadgroup order. That is not enough when threadgroups talk through device atomics (they
+    // need shared memory), and not worth the copies for a small dispatch.
+    let workers = bufs.workers().min(n_groups);
+    if workers < 2 || invocations < PARALLEL_MIN_INVOCATIONS || uses_device_atomics(m) {
+        let mut exec = Exec::new(m, entry.function)?;
+        return run_group_range(&plan, &mut exec, bufs, 0, n_groups);
+    }
+    let per = n_groups.div_ceil(workers);
+    let results: Vec<Res<BufferSpace>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                let (lo, hi) = (w * per, ((w + 1) * per).min(n_groups));
+                let plan = &plan;
+                let mut local = bufs.clone();
+                scope.spawn(move || {
+                    let mut exec = Exec::new(plan.m, plan.entry.function)?;
+                    run_group_range(plan, &mut exec, &mut local, lo, hi)?;
+                    Ok(local)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(ExecError("a worker thread panicked".into())))).collect()
+    });
+    // work out every worker's changes against the untouched original, then apply them in order
+    let mut changes: Vec<(bool, usize, usize, Vec<u8>)> = Vec::new();
+    for r in results {
+        let local = r?;
+        for (i, (a, b)) in bufs.data.iter().zip(&local.data).enumerate() {
+            for (at, bytes) in changed_runs(a, b) {
+                changes.push((false, i, at, bytes));
             }
         }
+        for (i, (a, b)) in bufs.textures.iter().zip(&local.textures).enumerate() {
+            for (at, bytes) in changed_runs(&a.data, &b.data) {
+                changes.push((true, i, at, bytes));
+            }
+        }
+    }
+    for (is_texture, i, at, bytes) in changes {
+        let target = if is_texture { &mut bufs.textures[i].data } else { &mut bufs.data[i] };
+        target[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    Ok(())
+}
+
+/// A dispatch smaller than this many invocations stays on one thread.
+const PARALLEL_MIN_INVOCATIONS: u64 = 8192;
+
+/// True if any function of the module uses atomics on device memory.
+fn uses_device_atomics(m: &Module) -> bool {
+    m.functions.iter().any(|f| {
+        f.blocks.iter().flatten().any(|inst| match &inst.op {
+            Op::Call { callee, .. } => match m.value(f, *callee).map(|v| &v.kind) {
+                Some(ValueKind::Function(fi)) => {
+                    let n = &m.functions[*fi].name;
+                    n.starts_with("air.atomic.") && !n.starts_with("air.atomic.local.")
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    })
+}
+
+/// The runs of bytes where `new` differs from `old`, as (offset, bytes).
+fn changed_runs(old: &[u8], new: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    const BLOCK: usize = 4096;
+    let mut runs: Vec<(usize, Vec<u8>)> = Vec::new();
+    let n = old.len().min(new.len());
+    let mut at = 0;
+    while at < n {
+        let end = (at + BLOCK).min(n);
+        if old[at..end] != new[at..end] {
+            let mut k = at;
+            while k < end {
+                if old[k] != new[k] {
+                    let start = k;
+                    while k < end && old[k] != new[k] {
+                        k += 1;
+                    }
+                    match runs.last_mut() {
+                        Some((s, v)) if *s + v.len() == start => v.extend_from_slice(&new[start..k]),
+                        _ => runs.push((start, new[start..k].to_vec())),
+                    }
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        at = end;
+    }
+    runs
+}
+
+/// What `run_group_range` needs to know about a dispatch.
+struct GroupPlan<'a> {
+    m: &'a Module,
+    entry: &'a EntryPoint,
+    offsets: &'a HashMap<u32, i64>,
+    region_sizes: &'a [usize],
+    slot_regions: &'a HashMap<u32, u32>,
+    simd: u32,
+    tpt: [u32; 3],
+    groups: [u32; 3],
+    grid: [u32; 3],
+}
+
+/// Run threadgroups `lo..hi`, numbered with x changing fastest.
+fn run_group_range(p: &GroupPlan, exec: &mut Exec, bufs: &mut BufferSpace, lo: usize, hi: usize) -> Res<()> {
+    let (nx, ny) = (p.groups[0] as usize, p.groups[1] as usize);
+    for g in lo..hi {
+        let tg = [(g % nx) as u32, ((g / nx) % ny) as u32, (g / (nx * ny)) as u32];
+        // actual size of this threadgroup (smaller at the edge for dispatchThreads)
+        let mut size = p.tpt;
+        for k in 0..3 {
+            size[k] = p.tpt[k].min(p.grid[k].saturating_sub(tg[k] * p.tpt[k]));
+        }
+        bufs.group.regions = p.region_sizes.iter().map(|&n| vec![0u8; n]).collect();
+        let mut states = Vec::new();
+        for lz in 0..size[2] {
+            for ly in 0..size[1] {
+                for lx in 0..size[0] {
+                    let index = (lz * size[1] + ly) * size[0] + lx;
+                    let ctx = ThreadCtx {
+                        thread_position_in_grid: [tg[0] * p.tpt[0] + lx, tg[1] * p.tpt[1] + ly, tg[2] * p.tpt[2] + lz],
+                        thread_position_in_threadgroup: [lx, ly, lz],
+                        threadgroup_position_in_grid: tg,
+                        threads_per_threadgroup: size,
+                        threadgroups_per_grid: p.groups,
+                        threads_per_grid: p.grid,
+                        thread_index_in_threadgroup: index,
+                        thread_index_in_simdgroup: index % p.simd,
+                        threads_per_simdgroup: p.simd,
+                        threadgroup_regions: p.slot_regions.clone(),
+                        buffer_offsets: p.offsets.clone(),
+                        ..Default::default()
+                    };
+                    let args = bind_args(p.m, p.entry, &ctx)?;
+                    states.push(exec.new_state(args));
+                }
+            }
+        }
+        let result = run_group(exec, bufs, &mut states);
+        bufs.group.regions.clear();
+        result?;
     }
     Ok(())
 }
