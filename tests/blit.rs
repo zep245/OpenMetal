@@ -1,4 +1,4 @@
-//! The blit command encoder: buffer copy and fill.
+//! The blit command encoder: copies and fills of buffers and textures.
 
 use openmetal::runtime::*;
 
@@ -105,4 +105,161 @@ fn blit_then_compute_in_one_command_buffer() {
     enc.end_encoding();
     cb.commit();
     assert_eq!(out.read::<f32>().unwrap(), vec![11.0, 22.0, 33.0, 44.0]);
+}
+
+// ------------------------------------------------------------------ textures
+
+fn px(n: u8) -> [u8; 4] {
+    [n, n.wrapping_add(1), n.wrapping_add(2), 255]
+}
+
+fn run(queue: &CommandQueue, f: impl FnOnce(&mut BlitCommandEncoder)) {
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_blit_command_encoder().unwrap();
+    f(&mut enc);
+    enc.end_encoding();
+    cb.commit();
+    cb.wait_until_completed();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed);
+}
+
+#[test]
+fn buffer_to_texture_and_back_with_row_padding() {
+    let (device, queue) = setup();
+    let tex = device.new_texture_2d(PixelFormat::Rgba8Unorm, 4, 4).unwrap();
+    // a 2x2 block of pixels in rows of 16 bytes (8 bytes of padding), starting at offset 4
+    let mut src = vec![0xEE; 4 + 16 + 8];
+    for (i, p) in [px(10), px(20), px(30), px(40)].iter().enumerate() {
+        let (x, y) = (i % 2, i / 2);
+        src[4 + y * 16 + x * 4..4 + y * 16 + x * 4 + 4].copy_from_slice(p);
+    }
+    let buf = device.new_buffer_with_bytes(&src, StorageMode::Shared).unwrap();
+    run(&queue, |e| e.copy_from_buffer_to_texture(&buf, 4, 16, (2, 2), &tex, 0, 0, (1, 2)).unwrap());
+    let t = tex.get_bytes();
+    let at = |x: usize, y: usize| t[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].to_vec();
+    assert_eq!(at(1, 2), px(10));
+    assert_eq!(at(2, 2), px(20));
+    assert_eq!(at(1, 3), px(30));
+    assert_eq!(at(2, 3), px(40));
+    assert_eq!(at(0, 0), vec![0; 4]); // nothing else was touched
+    assert_eq!(at(3, 3), vec![0; 4]);
+
+    // and back out, with a different row pitch
+    let out = device.new_buffer(2 * 12 + 4, StorageMode::Shared).unwrap();
+    run(&queue, |e| e.copy_from_texture_to_buffer(&tex, 0, 0, (1, 2), (2, 2), &out, 4, 12).unwrap());
+    let o = out.read_bytes(0, 28).unwrap();
+    assert_eq!(&o[4..8], &px(10));
+    assert_eq!(&o[8..12], &px(20));
+    assert_eq!(&o[16..20], &px(30));
+    assert_eq!(&o[20..24], &px(40));
+}
+
+#[test]
+fn texture_to_texture_region_between_slices_and_levels() {
+    let (device, queue) = setup();
+    // 8x8, two slices, two levels
+    let a = device.new_texture_2d_array(PixelFormat::Rgba8Unorm, 8, 8, 2, 2).unwrap();
+    let b = device.new_texture_2d_array(PixelFormat::Rgba8Unorm, 8, 8, 2, 2).unwrap();
+    let level1: Vec<u8> = (0..16u8).flat_map(px).collect(); // 4x4 pixels
+    a.replace_image(1, 1, &level1).unwrap();
+    // copy the 2x3 block at (1,0) of slice 1, level 1 to (2,1) of slice 0, level 1
+    run(&queue, |e| e.copy_from_texture(&a, 1, 1, (1, 0), (2, 3), &b, 0, 1, (2, 1)).unwrap());
+    let got = b.get_image(1, 0).unwrap();
+    for dy in 0..3usize {
+        for dx in 0..2usize {
+            let from = (dy * 4 + 1 + dx) as u8;
+            let at = ((1 + dy) * 4 + 2 + dx) * 4;
+            assert_eq!(&got[at..at + 4], &px(from), "pixel {dx},{dy}");
+        }
+    }
+    assert!(got[..8].iter().all(|&x| x == 0)); // first row untouched
+    assert!(b.get_image(0, 0).unwrap().iter().all(|&x| x == 0)); // other level untouched
+}
+
+#[test]
+fn copying_whole_textures_and_ranges_of_images() {
+    let (device, queue) = setup();
+    let make = || device.new_texture_2d_array(PixelFormat::Rgba8Unorm, 4, 4, 3, 3).unwrap();
+    let (a, b) = (make(), make());
+    for level in 0..3u32 {
+        let (w, _) = (4u32 >> level, 0);
+        for layer in 0..3u32 {
+            let bytes: Vec<u8> = (0..w * w).flat_map(|i| px((level * 40 + layer * 10 + i) as u8)).collect();
+            a.replace_image(level, layer, &bytes).unwrap();
+        }
+    }
+    run(&queue, |e| e.copy_from_texture_to_texture(&a, &b).unwrap());
+    for level in 0..3 {
+        for layer in 0..3 {
+            assert_eq!(a.get_image(level, layer).unwrap(), b.get_image(level, layer).unwrap());
+        }
+    }
+    // two slices and two levels, starting at slice 1 / level 1, into slice 0 / level 0 of a new texture
+    let c = make();
+    // levels of a 4x4 texture are 4x4, 2x2, 1x1: starting at level 1 the destination (level 0) has other sizes
+    let cb = queue.new_command_buffer();
+    let mut e = cb.new_blit_command_encoder().unwrap();
+    assert!(e.copy_from_texture_images(&a, 1, 1, &c, 0, 0, 2, 2).is_err());
+    e.end_encoding();
+    // matching levels work: slices 1..3, levels 0..2 to slices 0..2, levels 0..2
+    run(&queue, |e| e.copy_from_texture_images(&a, 1, 0, &c, 0, 0, 2, 3).unwrap());
+    for level in 0..3 {
+        assert_eq!(a.get_image(level, 1).unwrap(), c.get_image(level, 0).unwrap());
+        assert_eq!(a.get_image(level, 2).unwrap(), c.get_image(level, 1).unwrap());
+    }
+}
+
+#[test]
+fn copies_inside_one_texture_work_when_they_do_not_overlap() {
+    let (device, queue) = setup();
+    let t = device.new_texture_2d_array(PixelFormat::Rgba8Unorm, 2, 2, 2, 1).unwrap();
+    let bytes: Vec<u8> = (0..4u8).flat_map(px).collect();
+    t.replace_image(0, 0, &bytes).unwrap();
+    run(&queue, |e| e.copy_from_texture_images(&t, 0, 0, &t, 1, 0, 1, 1).unwrap());
+    assert_eq!(t.get_image(0, 1).unwrap(), bytes);
+    // a region copy within one image
+    let u = device.new_texture_2d(PixelFormat::Rgba8Unorm, 4, 1).unwrap();
+    u.replace(&(0..4u8).flat_map(px).collect::<Vec<u8>>()).unwrap();
+    run(&queue, |e| e.copy_from_texture(&u, 0, 0, (0, 0), (2, 1), &u, 0, 0, (2, 0)).unwrap());
+    let g = u.get_bytes();
+    assert_eq!(&g[8..12], &px(0));
+    assert_eq!(&g[12..16], &px(1));
+}
+
+#[test]
+fn texture_copies_check_their_arguments() {
+    let (device, queue) = setup();
+    let cb = queue.new_command_buffer();
+    let mut e = cb.new_blit_command_encoder().unwrap();
+    let a = device.new_texture_2d(PixelFormat::Rgba8Unorm, 4, 4).unwrap();
+    let f = device.new_texture_2d(PixelFormat::Rgba32Float, 4, 4).unwrap();
+    let small = device.new_texture_2d(PixelFormat::Rgba8Unorm, 2, 2).unwrap();
+    let buf = device.new_buffer(64, StorageMode::Shared).unwrap();
+    // formats differ
+    assert!(e.copy_from_texture(&a, 0, 0, (0, 0), (2, 2), &f, 0, 0, (0, 0)).is_err());
+    // outside the texture (also with an overflowing origin), zero size, no such slice or level
+    assert!(e.copy_from_texture(&a, 0, 0, (3, 0), (2, 2), &a, 0, 0, (0, 2)).is_err());
+    assert!(e.copy_from_texture(&a, 0, 0, (u32::MAX, 0), (2, 2), &a, 0, 0, (0, 2)).is_err());
+    assert!(e.copy_from_texture(&a, 0, 0, (0, 0), (0, 2), &a, 0, 0, (0, 2)).is_err());
+    assert!(e.copy_from_texture(&a, 1, 0, (0, 0), (2, 2), &a, 0, 0, (0, 2)).is_err());
+    assert!(e.copy_from_texture(&a, 0, 1, (0, 0), (2, 2), &a, 0, 0, (0, 2)).is_err());
+    // overlapping regions of one image
+    assert!(e.copy_from_texture(&a, 0, 0, (0, 0), (2, 2), &a, 0, 0, (1, 1)).is_err());
+    // the destination does not fit
+    assert!(e.copy_from_texture(&a, 0, 0, (0, 0), (4, 4), &small, 0, 0, (0, 0)).is_err());
+    // buffer rows: too narrow, past the end, overflow
+    assert!(e.copy_from_buffer_to_texture(&buf, 0, 7, (2, 2), &a, 0, 0, (0, 0)).is_err());
+    assert!(e.copy_from_buffer_to_texture(&buf, 41, 16, (2, 2), &a, 0, 0, (0, 0)).is_err());
+    assert!(e.copy_from_buffer_to_texture(&buf, usize::MAX, 16, (2, 2), &a, 0, 0, (0, 0)).is_err());
+    assert!(e.copy_from_texture_to_buffer(&a, 0, 0, (0, 0), (4, 4), &buf, 8, 16).is_err());
+    // whole copies: sizes differ, ranges outside, overlapping images of one texture
+    assert!(e.copy_from_texture_to_texture(&a, &small).is_err());
+    assert!(e.copy_from_texture_images(&a, 0, 0, &a, 0, 0, 1, 1).is_err());
+    assert!(e.copy_from_texture_images(&a, 0, 0, &a, 0, 0, 2, 1).is_err());
+    assert!(e.copy_from_texture_images(&a, 0, 0, &a, 0, 0, 0, 1).is_err());
+    // synchronize
+    assert!(e.synchronize_texture(&a, 0, 0).is_ok());
+    assert!(e.synchronize_texture(&a, 1, 0).is_err());
+    assert!(e.synchronize_texture(&a, 0, 1).is_err());
+    e.end_encoding();
 }

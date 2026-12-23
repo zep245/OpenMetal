@@ -57,3 +57,9 @@ MTLBlitCommandEncoder	copyFromBuffer:sourceOffset:toBuffer:destinationOffset:siz
 MTLBlitCommandEncoder	fillBuffer:range:value:	BlitCommandEncoder::fill_buffer	implemented	
 MTLBlitCommandEncoder	synchronizeResource:	BlitCommandEncoder::synchronize_resource	partial	buffers only; a no-op apart from the storage-mode check
 MTLCommandEncoder	endEncoding	BlitCommandEncoder::end_encoding	implemented	
+MTLBlitCommandEncoder	synchronizeTexture:slice:level:	BlitCommandEncoder::synchronize_texture	partial	a no-op apart from checking the slice and level
+MTLBlitCommandEncoder	copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:	BlitCommandEncoder::copy_from_texture	partial	2D textures and arrays only (origin and size are x, y and width, height); same pixel format; regions of one image must not overlap
+MTLBlitCommandEncoder	copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:	BlitCommandEncoder::copy_from_buffer_to_texture	partial	2D textures and arrays only; sourceBytesPerImage is not taken
+MTLBlitCommandEncoder	copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:	BlitCommandEncoder::copy_from_texture_to_buffer	partial	2D textures and arrays only; destinationBytesPerImage is not taken
+MTLBlitCommandEncoder	copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:	BlitCommandEncoder::copy_from_texture_images	implemented	
+MTLBlitCommandEncoder	copyFromTexture:toTexture:	BlitCommandEncoder::copy_from_texture_to_texture	implemented	

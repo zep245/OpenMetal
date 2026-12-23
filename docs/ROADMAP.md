@@ -14,7 +14,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
   threadgroup); SIMD-group functions (sum, min, max, prefix sums, broadcast,
   shuffles, all, any, ballot).
 - Optional AIR to SPIR-V translator, with branches and loops.
-- Blit command encoder: buffer copy and fill.
+- Blit command encoder: buffer copy and fill, and texture copies (2D textures and arrays).
 
 ## Next: make the compute path complete
 
@@ -23,7 +23,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
    functions. Each waits for a real sample.
 2. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
    views, events and fences, `MTLCommandBuffer` timing and error details.
-3. **Blit encoder, rest**: texture copies and buffer-to-texture copies (buffer copy and fill are done).
+3. **Blit encoder, rest**: `generateMipmapsForTexture:`, fences and counters (the copies and fills are done).
 4. **Faster execution**: threadgroups already run on several CPU threads (see README); what is left is speed inside a threadgroup (the interpreter itself).
 
 ## Then: graphics

@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **57** of them (3.1%).
+OpenMetal implements **63** of them (3.4%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -72,6 +72,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitCommandEncoder` | `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:` | `BlitCommandEncoder::copy_from_buffer` | implemented | same-buffer ranges must not overlap, as in Metal |
 | `MTLBlitCommandEncoder` | `fillBuffer:range:value:` | `BlitCommandEncoder::fill_buffer` | implemented |  |
 | `MTLBlitCommandEncoder` | `synchronizeResource:` | `BlitCommandEncoder::synchronize_resource` | partial | buffers only; a no-op apart from the storage-mode check |
+| `MTLBlitCommandEncoder` | `synchronizeTexture:slice:level:` | `BlitCommandEncoder::synchronize_texture` | partial | a no-op apart from checking the slice and level |
+| `MTLBlitCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:` | `BlitCommandEncoder::copy_from_texture` | partial | 2D textures and arrays only (origin and size are x, y and width, height); same pixel format; regions of one image must not overlap |
+| `MTLBlitCommandEncoder` | `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:` | `BlitCommandEncoder::copy_from_buffer_to_texture` | partial | 2D textures and arrays only; sourceBytesPerImage is not taken |
+| `MTLBlitCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:` | `BlitCommandEncoder::copy_from_texture_to_buffer` | partial | 2D textures and arrays only; destinationBytesPerImage is not taken |
+| `MTLBlitCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:` | `BlitCommandEncoder::copy_from_texture_images` | implemented |  |
+| `MTLBlitCommandEncoder` | `copyFromTexture:toTexture:` | `BlitCommandEncoder::copy_from_texture_to_texture` | implemented |  |
 
 ## Coverage by area
 
@@ -80,7 +86,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 5 |
 | Device and other | 18 | 212 | 12 |
-| Command queues, buffers and encoders | 23 | 204 | 16 |
+| Command queues, buffers and encoders | 23 | 204 | 22 |
 | Textures, samplers and pixel formats | 30 | 166 | 6 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 4 |
@@ -184,7 +190,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
 | `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
 | `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
-| `MTLBlitCommandEncoder` | protocol | 24 | 3 | MTLBlitCommandEncoder.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 9 | MTLBlitCommandEncoder.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |

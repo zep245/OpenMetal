@@ -446,6 +446,25 @@ impl Texture {
         Ok(())
     }
 
+    /// `arrayLength`
+    pub fn array_length(&self) -> u32 {
+        self.inner.lock().unwrap().layers
+    }
+
+    /// `mipmapLevelCount`
+    pub fn mipmap_level_count(&self) -> u32 {
+        self.inner.lock().unwrap().levels
+    }
+
+    /// Like `getBytes:...` for one whole image (one level of one layer); rows tightly packed.
+    pub fn get_image(&self, level: u32, layer: u32) -> Result<Vec<u8>> {
+        let t = self.inner.lock().unwrap();
+        if level >= t.levels || layer >= t.layers {
+            return invalid("no such mip level or layer");
+        }
+        Ok(t.data[t.image_range(level, layer)].to_vec())
+    }
+
     /// Like `getBytes:...` for all of level 0, layer 0; rows tightly packed.
     pub fn get_bytes(&self) -> Vec<u8> {
         let t = self.inner.lock().unwrap();
@@ -1003,6 +1022,57 @@ impl ComputeCommandEncoder {
 enum BlitOp {
     Copy { src: Buffer, src_offset: usize, dst: Buffer, dst_offset: usize, size: usize },
     Fill { buffer: Buffer, start: usize, end: usize, value: u8 },
+    TexToTex { src: Texture, dst: Texture, from: TexRegion, to: TexRegion },
+    BufToTex { buf: Buffer, offset: usize, bytes_per_row: usize, tex: Texture, to: TexRegion },
+    TexToBuf { tex: Texture, from: TexRegion, buf: Buffer, offset: usize, bytes_per_row: usize },
+    /// whole images: `count` slices and `levels` levels, with the same sizes on both sides
+    Images { src: Texture, dst: Texture, src_slice: u32, src_level: u32, dst_slice: u32, dst_level: u32, slices: u32, levels: u32 },
+}
+
+/// A rectangle of one image of a texture.
+#[derive(Clone, Copy)]
+struct TexRegion {
+    slice: u32,
+    level: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl TexRegion {
+    /// Where row `row` of the region starts in the texture's bytes.
+    fn row_start(&self, t: &TextureData, row: u32) -> usize {
+        let (lw, _) = t.level_size(self.level);
+        t.image_range(self.level, self.slice).start + ((self.y + row) as usize * lw as usize + self.x as usize) * t.format.bytes_per_pixel()
+    }
+}
+
+fn check_region(t: &Texture, slice: u32, level: u32, origin: (u32, u32), size: (u32, u32)) -> Result<TexRegion> {
+    let d = t.inner.lock().unwrap();
+    if slice >= d.layers || level >= d.levels {
+        return invalid("no such mip level or slice");
+    }
+    if size.0 == 0 || size.1 == 0 {
+        return invalid("a copy needs a size greater than zero");
+    }
+    let (lw, lh) = d.level_size(level);
+    if origin.0.checked_add(size.0).map_or(true, |e| e > lw) || origin.1.checked_add(size.1).map_or(true, |e| e > lh) {
+        return invalid("the region is outside the texture level");
+    }
+    Ok(TexRegion { slice, level, x: origin.0, y: origin.1, w: size.0, h: size.1 })
+}
+
+fn check_buffer_rows(b: &Buffer, offset: usize, bytes_per_row: usize, region: &TexRegion, bpp: usize) -> Result<()> {
+    let row = region.w as usize * bpp;
+    if bytes_per_row < row {
+        return invalid("bytes per row is less than the width of the region in bytes");
+    }
+    let end = (region.h as usize - 1).checked_mul(bytes_per_row).and_then(|n| n.checked_add(row)).and_then(|n| n.checked_add(offset));
+    if end.map_or(true, |e| e > b.length()) {
+        return invalid("the rows are outside the buffer");
+    }
+    Ok(())
 }
 
 impl BlitOp {
@@ -1021,6 +1091,55 @@ impl BlitOp {
             }
             BlitOp::Fill { buffer, start, end, value } => {
                 buffer.inner.data.lock().unwrap()[*start..*end].fill(*value);
+            }
+            BlitOp::TexToTex { src, dst, from, to } => {
+                let bpp;
+                let rows: Vec<Vec<u8>> = {
+                    let s = src.inner.lock().unwrap();
+                    bpp = s.format.bytes_per_pixel();
+                    (0..from.h).map(|r| { let o = from.row_start(&s, r); s.data[o..o + from.w as usize * bpp].to_vec() }).collect()
+                };
+                let mut d = dst.inner.lock().unwrap();
+                for (r, row) in rows.iter().enumerate() {
+                    let o = to.row_start(&d, r as u32);
+                    d.data[o..o + row.len()].copy_from_slice(row);
+                }
+            }
+            BlitOp::BufToTex { buf, offset, bytes_per_row, tex, to } => {
+                let b = buf.inner.data.lock().unwrap();
+                let mut t = tex.inner.lock().unwrap();
+                let row = to.w as usize * t.format.bytes_per_pixel();
+                for r in 0..to.h {
+                    let o = to.row_start(&t, r);
+                    let from = offset + r as usize * bytes_per_row;
+                    t.data[o..o + row].copy_from_slice(&b[from..from + row]);
+                }
+            }
+            BlitOp::TexToBuf { tex, from, buf, offset, bytes_per_row } => {
+                let t = tex.inner.lock().unwrap();
+                let mut b = buf.inner.data.lock().unwrap();
+                let row = from.w as usize * t.format.bytes_per_pixel();
+                for r in 0..from.h {
+                    let o = from.row_start(&t, r);
+                    let at = offset + r as usize * bytes_per_row;
+                    b[at..at + row].copy_from_slice(&t.data[o..o + row]);
+                }
+            }
+            BlitOp::Images { src, dst, src_slice, src_level, dst_slice, dst_level, slices, levels } => {
+                let mut images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+                {
+                    let s = src.inner.lock().unwrap();
+                    for l in 0..*levels {
+                        for k in 0..*slices {
+                            images.push((l, k, s.data[s.image_range(src_level + l, src_slice + k)].to_vec()));
+                        }
+                    }
+                }
+                let mut d = dst.inner.lock().unwrap();
+                for (l, k, bytes) in images {
+                    let range = d.image_range(dst_level + l, dst_slice + k);
+                    d.data[range].copy_from_slice(&bytes);
+                }
             }
         }
         Ok(())
@@ -1060,6 +1179,141 @@ impl BlitCommandEncoder {
             _ => return invalid("the fill range is outside the buffer"),
         };
         self.ops.push(BlitOp::Fill { buffer: buffer.clone(), start, end, value });
+        Ok(())
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
+    /// for 2D textures and arrays: the origin is (x, y) and the size is (width, height).
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture(
+        &mut self,
+        src: &Texture,
+        src_slice: u32,
+        src_level: u32,
+        src_origin: (u32, u32),
+        src_size: (u32, u32),
+        dst: &Texture,
+        dst_slice: u32,
+        dst_level: u32,
+        dst_origin: (u32, u32),
+    ) -> Result<()> {
+        if src.pixel_format() != dst.pixel_format() {
+            return invalid("the textures must have the same pixel format");
+        }
+        let from = check_region(src, src_slice, src_level, src_origin, src_size)?;
+        let to = check_region(dst, dst_slice, dst_level, dst_origin, src_size)?;
+        if Arc::ptr_eq(&src.inner, &dst.inner) && from.slice == to.slice && from.level == to.level {
+            let overlap = from.x < to.x + to.w && to.x < from.x + from.w && from.y < to.y + to.h && to.y < from.y + from.h;
+            if overlap {
+                return invalid("source and destination regions overlap in the same image");
+            }
+        }
+        self.ops.push(BlitOp::TexToTex { src: src.clone(), dst: dst.clone(), from, to });
+        Ok(())
+    }
+
+    /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
+    /// for 2D textures and arrays. The bytes per image only matters for 3D textures, so it is not taken.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_buffer_to_texture(
+        &mut self,
+        src: &Buffer,
+        src_offset: usize,
+        src_bytes_per_row: usize,
+        src_size: (u32, u32),
+        dst: &Texture,
+        dst_slice: u32,
+        dst_level: u32,
+        dst_origin: (u32, u32),
+    ) -> Result<()> {
+        let to = check_region(dst, dst_slice, dst_level, dst_origin, src_size)?;
+        check_buffer_rows(src, src_offset, src_bytes_per_row, &to, dst.pixel_format().bytes_per_pixel())?;
+        self.ops.push(BlitOp::BufToTex { buf: src.clone(), offset: src_offset, bytes_per_row: src_bytes_per_row, tex: dst.clone(), to });
+        Ok(())
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:`
+    /// for 2D textures and arrays. The bytes per image only matters for 3D textures, so it is not taken.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture_to_buffer(
+        &mut self,
+        src: &Texture,
+        src_slice: u32,
+        src_level: u32,
+        src_origin: (u32, u32),
+        src_size: (u32, u32),
+        dst: &Buffer,
+        dst_offset: usize,
+        dst_bytes_per_row: usize,
+    ) -> Result<()> {
+        let from = check_region(src, src_slice, src_level, src_origin, src_size)?;
+        check_buffer_rows(dst, dst_offset, dst_bytes_per_row, &from, src.pixel_format().bytes_per_pixel())?;
+        self.ops.push(BlitOp::TexToBuf { tex: src.clone(), from, buf: dst.clone(), offset: dst_offset, bytes_per_row: dst_bytes_per_row });
+        Ok(())
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture_images(
+        &mut self,
+        src: &Texture,
+        src_slice: u32,
+        src_level: u32,
+        dst: &Texture,
+        dst_slice: u32,
+        dst_level: u32,
+        slice_count: u32,
+        level_count: u32,
+    ) -> Result<()> {
+        if src.pixel_format() != dst.pixel_format() {
+            return invalid("the textures must have the same pixel format");
+        }
+        if slice_count == 0 || level_count == 0 {
+            return invalid("a copy needs at least one slice and one level");
+        }
+        // lock one texture at a time: they can be the same one
+        let info = |t: &Texture| {
+            let g = t.inner.lock().unwrap();
+            (g.layers, g.levels, (0..g.levels).map(|l| g.level_size(l)).collect::<Vec<_>>())
+        };
+        let ((s_layers, s_levels, s_sizes), (d_layers, d_levels, d_sizes)) = (info(src), info(dst));
+        let fits = |layers: u32, levels: u32, slice: u32, level: u32| {
+            slice.checked_add(slice_count).map_or(false, |e| e <= layers) && level.checked_add(level_count).map_or(false, |e| e <= levels)
+        };
+        if !fits(s_layers, s_levels, src_slice, src_level) || !fits(d_layers, d_levels, dst_slice, dst_level) {
+            return invalid("the slices or levels are outside the texture");
+        }
+        for l in 0..level_count as usize {
+            if s_sizes[src_level as usize + l] != d_sizes[dst_level as usize + l] {
+                return invalid("the mip levels have different sizes");
+            }
+        }
+        if Arc::ptr_eq(&src.inner, &dst.inner) {
+            let apart = |a: u32, b: u32, n: u32| a + n <= b || b + n <= a;
+            if !apart(src_slice, dst_slice, slice_count) && !apart(src_level, dst_level, level_count) {
+                return invalid("source and destination overlap in the same texture");
+            }
+        }
+        self.ops.push(BlitOp::Images { src: src.clone(), dst: dst.clone(), src_slice, src_level, dst_slice, dst_level, slices: slice_count, levels: level_count });
+        Ok(())
+    }
+
+    /// `copyFromTexture:toTexture:`: every slice and level; the textures must match in size, format,
+    /// slices and levels.
+    pub fn copy_from_texture_to_texture(&mut self, src: &Texture, dst: &Texture) -> Result<()> {
+        let (layers, levels) = (src.array_length(), src.mipmap_level_count());
+        if (src.width(), src.height(), layers, levels) != (dst.width(), dst.height(), dst.array_length(), dst.mipmap_level_count()) {
+            return invalid("the textures must have the same size, slice count and level count");
+        }
+        self.copy_from_texture_images(src, 0, 0, dst, 0, 0, layers, levels)
+    }
+
+    /// `synchronizeTexture:slice:level:`. Textures are always coherent on the CPU backend, so this
+    /// only checks the slice and level.
+    pub fn synchronize_texture(&mut self, texture: &Texture, slice: u32, level: u32) -> Result<()> {
+        if slice >= texture.array_length() || level >= texture.mipmap_level_count() {
+            return invalid("no such mip level or slice");
+        }
         Ok(())
     }
 
