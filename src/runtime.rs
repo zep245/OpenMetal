@@ -159,6 +159,11 @@ impl Device {
         Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
     }
 
+    /// `newFence`
+    pub fn new_fence(&self) -> Fence {
+        Fence { inner: Arc::new(FenceInner { device: self.clone(), label: Mutex::new(None), updated: Mutex::new(false) }) }
+    }
+
     /// `newEvent`
     pub fn new_event(&self) -> Event {
         Event::new(self.clone())
@@ -760,6 +765,8 @@ impl CommandBuffer {
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
             pass: Some(RenderPass { target: target.clone(), clear, draws: Vec::new() }),
+            fence_waits: Vec::new(),
+            fence_updates: Vec::new(),
         })
     }
 
@@ -795,6 +802,7 @@ impl CommandBuffer {
             textures: HashMap::new(),
             tg_memory: HashMap::new(),
             calls: Vec::new(),
+            fences: Vec::new(),
             ended: false,
         })
     }
@@ -850,6 +858,11 @@ impl CommandBuffer {
                 Command::Compute(c) => c.run(),
                 Command::Render(r) => r.run(),
                 Command::Blit(b) => b.run(),
+                Command::UpdateFence(f) => {
+                    f.update();
+                    Ok(())
+                }
+                Command::WaitFence(f) => f.check_updated(),
                 Command::Signal { event, value } => {
                     event.set(*value);
                     Ok(())
@@ -971,6 +984,51 @@ impl CommandBuffer {
     /// `encodeWaitForEvent:value:`: the commands after it wait until the event's value is at least `value`.
     pub fn encode_wait_for_event(&self, event: &Event, value: u64) -> Result<()> {
         self.encode_event(event, value, false)
+    }
+}
+
+// ------------------------------------------------------------------ fences
+
+struct FenceInner {
+    device: Device,
+    label: Mutex<Option<String>>,
+    updated: Mutex<bool>,
+}
+
+/// `MTLFence`: orders passes of one queue. Commands run in the order they were encoded, so a fence
+/// only has to be updated before it is waited on; waiting for one that was not updated is an
+/// error of the command buffer (Metal would hang).
+#[derive(Clone)]
+pub struct Fence {
+    inner: Arc<FenceInner>,
+}
+
+impl Fence {
+    /// `device`
+    pub fn device(&self) -> Device {
+        self.inner.device.clone()
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.inner.label.lock().unwrap().clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&self, label: &str) {
+        *self.inner.label.lock().unwrap() = Some(label.to_string());
+    }
+
+    fn update(&self) {
+        *self.inner.updated.lock().unwrap() = true;
+    }
+
+    fn check_updated(&self) -> Result<()> {
+        if *self.inner.updated.lock().unwrap() {
+            Ok(())
+        } else {
+            Err(Error::Execution("waitForFence: the fence was not updated by an earlier pass".into()))
+        }
     }
 }
 
@@ -1287,6 +1345,9 @@ enum Command {
     Signal { event: Event, value: u64 },
     /// `encodeWaitForEvent:value:`
     Wait { event: Event, value: u64 },
+    /// `updateFence:` and `waitForFence:` outside a blit pass (compute and render encoders)
+    UpdateFence(Fence),
+    WaitFence(Fence),
 }
 
 struct ComputeCall {
@@ -1318,10 +1379,22 @@ pub struct ComputeCommandEncoder {
     textures: HashMap<u32, Texture>,
     tg_memory: HashMap<u32, usize>,
     calls: Vec<ComputeCall>,
+    /// fence commands, with the number of dispatches before each
+    fences: Vec<(usize, Command)>,
     ended: bool,
 }
 
 impl ComputeCommandEncoder {
+    /// `updateFence:`: the fence is updated when the dispatches before it have run.
+    pub fn update_fence(&mut self, fence: &Fence) {
+        self.fences.push((self.calls.len(), Command::UpdateFence(fence.clone())));
+    }
+
+    /// `waitForFence:`: an error of the command buffer if the fence was not updated before.
+    pub fn wait_for_fence(&mut self, fence: &Fence) {
+        self.fences.push((self.calls.len(), Command::WaitFence(fence.clone())));
+    }
+
     /// `setComputePipelineState:`
     pub fn set_compute_pipeline_state(&mut self, pipeline: &ComputePipelineState) {
         self.pipeline = Some(pipeline.clone());
@@ -1440,7 +1513,14 @@ impl ComputeCommandEncoder {
         }
         self.ended = true;
         let mut c = self.cb.inner.lock().unwrap();
-        c.commands.extend(std::mem::take(&mut self.calls).into_iter().map(Command::Compute));
+        let mut fences = std::mem::take(&mut self.fences).into_iter().peekable();
+        for (i, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
+            while let Some((_, cmd)) = fences.next_if(|(at, _)| *at <= i) {
+                c.commands.push(cmd);
+            }
+            c.commands.push(Command::Compute(call));
+        }
+        c.commands.extend(fences.map(|(_, cmd)| cmd));
         c.encoder_open = false;
     }
 }
@@ -1455,6 +1535,9 @@ enum BlitOp {
     TexToBuf { tex: Texture, from: TexRegion, buf: Buffer, offset: usize, bytes_per_row: usize },
     /// whole images: `count` slices and `levels` levels, with the same sizes on both sides
     Images { src: Texture, dst: Texture, src_slice: u32, src_level: u32, dst_slice: u32, dst_level: u32, slices: u32, levels: u32 },
+    Mipmaps(Texture),
+    UpdateFence(Fence),
+    WaitFence(Fence),
 }
 
 /// A rectangle of one image of a texture.
@@ -1551,6 +1634,50 @@ impl BlitOp {
                     let o = from.row_start(&t, r);
                     let at = offset + r as usize * bytes_per_row;
                     b[at..at + row].copy_from_slice(&t.data[o..o + row]);
+                }
+            }
+            BlitOp::UpdateFence(f) => f.update(),
+            BlitOp::WaitFence(f) => f.check_updated()?,
+            BlitOp::Mipmaps(tex) => {
+                let mut t = tex.inner.lock().unwrap();
+                let (layers, levels, format) = (t.layers, t.levels, t.format);
+                for layer in 0..layers {
+                    for level in 1..levels {
+                        let (sw, sh) = t.level_size(level - 1);
+                        let (dw, dh) = t.level_size(level);
+                        let src = t.data[t.image_range(level - 1, layer)].to_vec();
+                        let bpp = format.bytes_per_pixel();
+                        let mut out = Vec::with_capacity(dw as usize * dh as usize * bpp);
+                        for y in 0..dh {
+                            for x in 0..dw {
+                                // a 2x2 box, clamped at the edge of an odd-sized level
+                                let xs = [(2 * x).min(sw - 1), (2 * x + 1).min(sw - 1)];
+                                let ys = [(2 * y).min(sh - 1), (2 * y + 1).min(sh - 1)];
+                                let at = |px: u32, py: u32| (py as usize * sw as usize + px as usize) * bpp;
+                                match format {
+                                    PixelFormat::Rgba8Unorm => {
+                                        for c in 0..4 {
+                                            let sum: u32 = ys.iter().flat_map(|&py| xs.iter().map(move |&px| (px, py))).map(|(px, py)| src[at(px, py) + c] as u32).sum();
+                                            out.push(((sum + 2) / 4) as u8);
+                                        }
+                                    }
+                                    PixelFormat::Rgba32Float => {
+                                        for c in 0..4 {
+                                            let sum: f32 = ys
+                                                .iter()
+                                                .flat_map(|&py| xs.iter().map(move |&px| (px, py)))
+                                                .map(|(px, py)| f32::from_le_bytes(src[at(px, py) + c * 4..][..4].try_into().unwrap()))
+                                                .sum();
+                                            out.extend((sum / 4.0).to_le_bytes());
+                                        }
+                                    }
+                                    PixelFormat::Depth32Float => unreachable!("checked when the command is encoded"),
+                                }
+                            }
+                        }
+                        let range = t.image_range(level, layer);
+                        t.data[range].copy_from_slice(&out);
+                    }
                 }
             }
             BlitOp::Images { src, dst, src_slice, src_level, dst_slice, dst_level, slices, levels } => {
@@ -1736,6 +1863,26 @@ impl BlitCommandEncoder {
         self.copy_from_texture_images(src, 0, 0, dst, 0, 0, layers, levels)
     }
 
+    /// `generateMipmapsForTexture:`: every level below level 0 is made from the one above it with a
+    /// 2x2 box filter (an odd edge repeats its last row or column). Not for depth formats.
+    pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<()> {
+        if texture.pixel_format() == PixelFormat::Depth32Float {
+            return invalid("mipmaps cannot be generated for a depth texture");
+        }
+        self.ops.push(BlitOp::Mipmaps(texture.clone()));
+        Ok(())
+    }
+
+    /// `updateFence:`: the fence is updated when the commands before it have run.
+    pub fn update_fence(&mut self, fence: &Fence) {
+        self.ops.push(BlitOp::UpdateFence(fence.clone()));
+    }
+
+    /// `waitForFence:`: an error of the command buffer if the fence was not updated before.
+    pub fn wait_for_fence(&mut self, fence: &Fence) {
+        self.ops.push(BlitOp::WaitFence(fence.clone()));
+    }
+
     /// `synchronizeTexture:slice:level:`. Textures are always coherent on the CPU backend, so this
     /// only checks the slice and level.
     pub fn synchronize_texture(&mut self, texture: &Texture, slice: u32, level: u32) -> Result<()> {
@@ -1854,9 +2001,22 @@ pub struct RenderCommandEncoder {
     vertex: StageBindings,
     fragment: StageBindings,
     pass: Option<RenderPass>,
+    fence_waits: Vec<Fence>,
+    fence_updates: Vec<Fence>,
 }
 
 impl RenderCommandEncoder {
+    /// `updateFence:afterStages:`: the fence is updated after the whole pass (the stages are not
+    /// told apart).
+    pub fn update_fence(&mut self, fence: &Fence) {
+        self.fence_updates.push(fence.clone());
+    }
+
+    /// `waitForFence:beforeStages:`: waits before the whole pass (the stages are not told apart).
+    pub fn wait_for_fence(&mut self, fence: &Fence) {
+        self.fence_waits.push(fence.clone());
+    }
+
     /// `setRenderPipelineState:`
     pub fn set_render_pipeline_state(&mut self, pipeline: &RenderPipelineState) {
         self.pipeline = Some(pipeline.clone());
@@ -1910,7 +2070,9 @@ impl RenderCommandEncoder {
     fn finish(&mut self) {
         if let Some(pass) = self.pass.take() {
             let mut c = self.cb.inner.lock().unwrap();
+            c.commands.extend(std::mem::take(&mut self.fence_waits).into_iter().map(Command::WaitFence));
             c.commands.push(Command::Render(pass));
+            c.commands.extend(std::mem::take(&mut self.fence_updates).into_iter().map(Command::UpdateFence));
             c.encoder_open = false;
         }
     }

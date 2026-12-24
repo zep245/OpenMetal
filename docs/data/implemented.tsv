@@ -94,3 +94,13 @@ MTLHeap	usedSize	Heap::used_size	implemented	buffers are rounded up to 256 bytes
 MTLHeap	currentAllocatedSize	Heap::current_allocated_size	implemented	
 MTLHeap	maxAvailableSizeWithAlignment:	Heap::max_available_size_with_alignment	implemented	
 MTLHeap	newBufferWithLength:options:	Heap::new_buffer	partial	options are a storage mode, which must match the heap's; Ok(None) is Metal's nil
+MTLBlitCommandEncoder	generateMipmapsForTexture:	BlitCommandEncoder::generate_mipmaps	partial	2x2 box filter; not for depth formats
+MTLBlitCommandEncoder	updateFence:	BlitCommandEncoder::update_fence	implemented	
+MTLBlitCommandEncoder	waitForFence:	BlitCommandEncoder::wait_for_fence	partial	waiting for a fence that was not updated before fails the command buffer (Metal would hang)
+MTLComputeCommandEncoder	updateFence:	ComputeCommandEncoder::update_fence	implemented	
+MTLComputeCommandEncoder	waitForFence:	ComputeCommandEncoder::wait_for_fence	partial	waiting for a fence that was not updated before fails the command buffer (Metal would hang)
+MTLRenderCommandEncoder	updateFence:afterStages:	RenderCommandEncoder::update_fence	partial	no stages: the fence is updated after the whole pass
+MTLRenderCommandEncoder	waitForFence:beforeStages:	RenderCommandEncoder::wait_for_fence	partial	no stages: waits before the whole pass; an unupdated fence fails the command buffer
+MTLDevice	newFence	Device::new_fence	implemented	
+MTLFence	device	Fence::device	implemented	
+MTLFence	label	Fence::label	implemented	with Fence::set_label

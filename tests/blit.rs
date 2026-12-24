@@ -263,3 +263,70 @@ fn texture_copies_check_their_arguments() {
     assert!(e.synchronize_texture(&a, 0, 1).is_err());
     e.end_encoding();
 }
+
+// ------------------------------------------------------------------ mipmaps
+
+#[test]
+fn generates_mipmaps_with_a_box_filter() {
+    let (device, queue) = setup();
+    // 4x4 RGBA8, three levels: 4x4, 2x2, 1x1
+    let tex = device.new_texture_2d_array(PixelFormat::Rgba8Unorm, 4, 4, 1, 3).unwrap();
+    let level0: Vec<u8> = (0..16u8).flat_map(|i| [i * 10, 255 - i * 10, i, 255]).collect();
+    tex.replace_image(0, 0, &level0).unwrap();
+    run(&queue, |e| e.generate_mipmaps(&tex).unwrap());
+    let l1 = tex.get_image(1, 0).unwrap();
+    // pixel (0,0) of level 1 is the average of the pixels 0, 1, 4 and 5 (rounded)
+    let avg = |idx: [usize; 4], c: usize| ((idx.iter().map(|&i| level0[i * 4 + c] as u32).sum::<u32>() + 2) / 4) as u8;
+    for (px, idx) in [[0, 1, 4, 5], [2, 3, 6, 7], [8, 9, 12, 13], [10, 11, 14, 15]].iter().enumerate() {
+        for c in 0..4 {
+            assert_eq!(l1[px * 4 + c], avg(*idx, c), "level 1 pixel {px} channel {c}");
+        }
+    }
+    // level 2 is made from level 1, not from level 0
+    let l2 = tex.get_image(2, 0).unwrap();
+    for c in 0..4 {
+        let want = ((0..4).map(|p| l1[p * 4 + c] as u32).sum::<u32>() + 2) / 4;
+        assert_eq!(l2[c] as u32, want);
+    }
+    assert_eq!(tex.get_image(0, 0).unwrap(), level0, "level 0 is unchanged");
+}
+
+#[test]
+fn mipmaps_of_float_arrays_and_odd_sizes() {
+    let (device, queue) = setup();
+    // 5x3 floats, two layers: levels 5x3, 2x1, 1x1; each layer is filtered by itself
+    let tex = device.new_texture_2d_array(PixelFormat::Rgba32Float, 5, 3, 2, 3).unwrap();
+    let image = |layer: f32| -> Vec<u8> { (0..15).flat_map(|i| [i as f32 + layer * 100.0, 0.5, -1.0, 1.0]).flat_map(|f: f32| f.to_le_bytes()).collect() };
+    tex.replace_image(0, 0, &image(0.0)).unwrap();
+    tex.replace_image(0, 1, &image(1.0)).unwrap();
+    run(&queue, |e| e.generate_mipmaps(&tex).unwrap());
+    let f = |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+    for layer in 0..2u32 {
+        let l1 = tex.get_image(1, layer).unwrap();
+        assert_eq!(l1.len(), 2 * 16);
+        let base = layer as f32 * 100.0;
+        // level 1 pixel (0,0): source pixels (0,0) (1,0) (0,1) (1,1) = 0, 1, 5, 6
+        assert_eq!(f(&l1, 0), base + (0.0 + 1.0 + 5.0 + 6.0) / 4.0);
+        // pixel (1,0): x = 2, 3 (4 would be 2*2) -> pixels 2, 3, 7, 8
+        assert_eq!(f(&l1, 4), base + (2.0 + 3.0 + 7.0 + 8.0) / 4.0);
+        assert_eq!(f(&l1, 1), 0.5);
+        assert_eq!(f(&l1, 2), -1.0);
+        let l2 = tex.get_image(2, layer).unwrap();
+        assert_eq!(f(&l2, 0), (f(&l1, 0) + f(&l1, 4)) / 2.0, "an odd row repeats its last row");
+    }
+}
+
+#[test]
+fn mipmap_generation_checks_the_format() {
+    let (device, queue) = setup();
+    let depth = device.new_texture_2d(PixelFormat::Depth32Float, 4, 4).unwrap();
+    let cb = queue.new_command_buffer();
+    let mut e = cb.new_blit_command_encoder().unwrap();
+    assert!(e.generate_mipmaps(&depth).is_err());
+    // one level: nothing to do, and no error
+    let flat = device.new_texture_2d(PixelFormat::Rgba8Unorm, 4, 4).unwrap();
+    assert!(e.generate_mipmaps(&flat).is_ok());
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed);
+}

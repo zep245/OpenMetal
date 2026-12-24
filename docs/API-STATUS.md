@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **94** of them (5.1%).
+OpenMetal implements **104** of them (5.7%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -109,19 +109,29 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLHeap` | `currentAllocatedSize` | `Heap::current_allocated_size` | implemented |  |
 | `MTLHeap` | `maxAvailableSizeWithAlignment:` | `Heap::max_available_size_with_alignment` | implemented |  |
 | `MTLHeap` | `newBufferWithLength:options:` | `Heap::new_buffer` | partial | options are a storage mode, which must match the heap's; Ok(None) is Metal's nil |
+| `MTLBlitCommandEncoder` | `generateMipmapsForTexture:` | `BlitCommandEncoder::generate_mipmaps` | partial | 2x2 box filter; not for depth formats |
+| `MTLBlitCommandEncoder` | `updateFence:` | `BlitCommandEncoder::update_fence` | implemented |  |
+| `MTLBlitCommandEncoder` | `waitForFence:` | `BlitCommandEncoder::wait_for_fence` | partial | waiting for a fence that was not updated before fails the command buffer (Metal would hang) |
+| `MTLComputeCommandEncoder` | `updateFence:` | `ComputeCommandEncoder::update_fence` | implemented |  |
+| `MTLComputeCommandEncoder` | `waitForFence:` | `ComputeCommandEncoder::wait_for_fence` | partial | waiting for a fence that was not updated before fails the command buffer (Metal would hang) |
+| `MTLRenderCommandEncoder` | `updateFence:afterStages:` | `RenderCommandEncoder::update_fence` | partial | no stages: the fence is updated after the whole pass |
+| `MTLRenderCommandEncoder` | `waitForFence:beforeStages:` | `RenderCommandEncoder::wait_for_fence` | partial | no stages: waits before the whole pass; an unupdated fence fails the command buffer |
+| `MTLDevice` | `newFence` | `Device::new_fence` | implemented |  |
+| `MTLFence` | `device` | `Fence::device` | implemented |  |
+| `MTLFence` | `label` | `Fence::label` | implemented | with Fence::set_label |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 5 |
-| Device and other | 18 | 212 | 15 |
-| Command queues, buffers and encoders | 23 | 204 | 34 |
+| Render pipelines and render encoding | 22 | 354 | 7 |
+| Device and other | 18 | 212 | 16 |
+| Command queues, buffers and encoders | 23 | 204 | 37 |
 | Textures, samplers and pixel formats | 30 | 166 | 6 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
-| Buffers, heaps and resources | 28 | 140 | 20 |
-| Compute pipelines and compute encoding | 9 | 99 | 10 |
+| Buffers, heaps and resources | 28 | 140 | 22 |
+| Compute pipelines and compute encoding | 9 | 99 | 12 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -221,7 +231,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
 | `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
 | `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
-| `MTLBlitCommandEncoder` | protocol | 24 | 9 | MTLBlitCommandEncoder.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 12 | MTLBlitCommandEncoder.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
@@ -235,7 +245,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 7 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 9 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
@@ -251,7 +261,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 15 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 16 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -259,7 +269,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLSharedEventListener` | interface | 4 | 0 | MTLEvent.h |
 | `MTLSharedEvent` | protocol | 4 | 3 | MTLEvent.h |
 | `MTLSharedEventHandle` | interface | 1 | 0 | MTLEvent.h |
-| `MTLFence` | protocol | 2 | 0 | MTLFence.h |
+| `MTLFence` | protocol | 2 | 2 | MTLFence.h |
 | `MTLFunctionConstantValues` | interface | 4 | 0 | MTLFunctionConstantValues.h |
 | `MTLFunctionDescriptor` | interface | 6 | 0 | MTLFunctionDescriptor.h |
 | `MTLIntersectionFunctionDescriptor` | interface | 0 | 0 | MTLFunctionDescriptor.h |
@@ -306,7 +316,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 5 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 7 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |

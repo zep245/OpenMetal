@@ -250,3 +250,123 @@ fn heaps_run_out_and_check_arguments() {
     heap.set_label("textures");
     assert_eq!(heap.label().as_deref(), Some("textures"));
 }
+
+// ------------------------------------------------------------------- fences
+
+fn run_add(queue: &CommandQueue, device: &Device, a: &Buffer, b: &Buffer, out: &Buffer, wait: Option<&Fence>, update: Option<&Fence>) -> CommandBuffer {
+    let lib = device.new_library_with_data(include_bytes!("data/samples/07_compute.metallib")).unwrap();
+    let pipeline = device.new_compute_pipeline_state(&lib.new_function("k_add").unwrap()).unwrap();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    if let Some(f) = wait {
+        enc.wait_for_fence(f);
+    }
+    enc.set_compute_pipeline_state(&pipeline);
+    enc.set_buffer(Some(a), 0, 0).unwrap();
+    enc.set_buffer(Some(b), 0, 1).unwrap();
+    enc.set_buffer(Some(out), 0, 2).unwrap();
+    enc.dispatch_threads(Size::d1(4), Size::d1(4)).unwrap();
+    if let Some(f) = update {
+        enc.update_fence(f);
+    }
+    enc.end_encoding();
+    cb
+}
+
+#[test]
+fn a_fence_orders_a_blit_pass_before_a_compute_pass() {
+    let (device, queue) = setup();
+    let fence = device.new_fence();
+    fence.set_label("staging");
+    assert_eq!(fence.label().as_deref(), Some("staging"));
+    assert_eq!(fence.device().name(), device.name());
+    let staging = device.new_buffer_with_bytes(&[1.0f32, 2.0, 3.0, 4.0].iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>(), StorageMode::Shared).unwrap();
+    let a = device.new_buffer(16, StorageMode::Shared).unwrap();
+    let b = device.new_buffer(16, StorageMode::Shared).unwrap();
+    b.write(&[10.0f32, 20.0, 30.0, 40.0]).unwrap();
+    let out = device.new_buffer(16, StorageMode::Shared).unwrap();
+    // one command buffer: the blit pass updates the fence, the compute pass waits for it
+    let cb = queue.new_command_buffer();
+    let mut blit = cb.new_blit_command_encoder().unwrap();
+    blit.copy_from_buffer(&staging, 0, &a, 0, 16).unwrap();
+    blit.update_fence(&fence);
+    blit.end_encoding();
+    let compute = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
+    cb.commit();
+    compute.commit(); // a second command buffer on the same queue can wait for the same fence
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    assert_eq!(compute.status(), CommandBufferStatus::Completed, "{:?}", compute.error());
+    assert_eq!(out.read::<f32>().unwrap(), vec![11.0, 22.0, 33.0, 44.0]);
+}
+
+#[test]
+fn waiting_for_a_fence_nobody_updated_is_an_error() {
+    let (device, queue) = setup();
+    let fence = device.new_fence();
+    let (a, b, out) = (device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap());
+    let cb = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Error);
+    assert!(cb.error().unwrap().to_string().contains("fence"));
+    // the wait came before the dispatch, so the dispatch did not run
+    // (and a blit pass that waits is checked the same way)
+    let cb = queue.new_command_buffer();
+    let mut blit = cb.new_blit_command_encoder().unwrap();
+    blit.wait_for_fence(&fence);
+    blit.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Error);
+}
+
+#[test]
+fn fences_work_with_a_render_pass() {
+    let (device, queue) = setup();
+    let fence = device.new_fence();
+    let library = device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let pipeline = device.new_render_pipeline_state(&library.new_function("vs").unwrap(), &library.new_function("fs").unwrap()).unwrap();
+    let target = device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_render_command_encoder(&target, [0.0, 0.0, 1.0, 1.0]).unwrap();
+    enc.set_render_pipeline_state(&pipeline);
+    enc.draw_triangles(0, 3).unwrap();
+    enc.update_fence(&fence);
+    enc.end_encoding();
+    // a compute pass in the same command buffer waits for the render pass
+    let (a, b, out) = (device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap());
+    let compute = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
+    cb.commit();
+    compute.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    assert_eq!(compute.status(), CommandBufferStatus::Completed, "{:?}", compute.error());
+    // a render pass that waits for a fence nobody updated fails the command buffer
+    let other = device.new_fence();
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_render_command_encoder(&target, [0.0, 0.0, 0.0, 1.0]).unwrap();
+    enc.wait_for_fence(&other);
+    enc.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Error);
+}
+
+#[test]
+fn fence_updates_in_the_middle_of_a_compute_pass_keep_their_place() {
+    let (device, queue) = setup();
+    let fence = device.new_fence();
+    let lib = device.new_library_with_data(include_bytes!("data/samples/07_compute.metallib")).unwrap();
+    let pipeline = device.new_compute_pipeline_state(&lib.new_function("k_add").unwrap()).unwrap();
+    let (a, b, out) = (device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap());
+    // wait, dispatch, update, dispatch: the wait comes first, so with nothing updated it fails at once
+    let cb = queue.new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&pipeline);
+    enc.set_buffer(Some(&a), 0, 0).unwrap();
+    enc.set_buffer(Some(&b), 0, 1).unwrap();
+    enc.set_buffer(Some(&out), 0, 2).unwrap();
+    enc.dispatch_threads(Size::d1(4), Size::d1(4)).unwrap();
+    enc.update_fence(&fence);
+    enc.wait_for_fence(&fence); // updated by this very pass, before the wait
+    enc.dispatch_threads(Size::d1(4), Size::d1(4)).unwrap();
+    enc.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+}
