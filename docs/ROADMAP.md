@@ -15,6 +15,8 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
   shuffles, all, any, ballot).
 - Optional AIR to SPIR-V translator, with branches and loops.
 - Blit command encoder: buffer copy and fill, and texture copies (2D textures and arrays).
+- The render command encoder on top of the rasterizer: several colour attachments and a depth attachment,
+  viewport, scissor, culling, winding, depth test and instanced draws.
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
 
@@ -33,10 +35,13 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 6. **Textures and samplers**: `MTLTexture`, descriptors, pixel formats, the
    `air.sample_texture_*` and `air.read_texture_*` functions, filtering.
-7. **Render pipelines and a software rasterizer**: vertex fetch, primitive
-   assembly, clipping, interpolation, depth and stencil, blending, render
-   passes. Draw calls then run end to end and produce images.
-8. **Render command encoder** and the rest of the render API.
+7. **Render pipelines and a software rasterizer** (triangle lists, clipping,
+   interpolation, depth test and render passes are done): blending, stencil,
+   other primitive types (strips, lines, points), indexed draws, vertex
+   descriptors, multisampling.
+8. **Render command encoder, rest**: the pieces above, then indirect draws,
+   `setVertex*` for textures and samplers, `setFragmentSamplerState`, and
+   the rest of the render API.
 
 ## Then: independence from Apple's compiler
 

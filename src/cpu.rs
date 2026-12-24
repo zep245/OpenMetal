@@ -389,7 +389,7 @@ impl TextureData {
         Ok((y as usize * self.width as usize + x as usize) * self.format.bytes_per_pixel())
     }
 
-    fn read(&self, x: i64, y: i64) -> Res<[f32; 4]> {
+    pub(crate) fn read(&self, x: i64, y: i64) -> Res<[f32; 4]> {
         Ok(self.decode_at(self.offset(x, y)?))
     }
 

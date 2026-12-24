@@ -104,3 +104,12 @@ MTLRenderCommandEncoder	waitForFence:beforeStages:	RenderCommandEncoder::wait_fo
 MTLDevice	newFence	Device::new_fence	implemented	
 MTLFence	device	Fence::device	implemented	
 MTLFence	label	Fence::label	implemented	with Fence::set_label
+MTLRenderCommandEncoder	setViewport:	RenderCommandEncoder::set_viewport	implemented	
+MTLRenderCommandEncoder	setScissorRect:	RenderCommandEncoder::set_scissor_rect	implemented	must lie inside the attachments
+MTLRenderCommandEncoder	setCullMode:	RenderCommandEncoder::set_cull_mode	implemented	
+MTLRenderCommandEncoder	setFrontFacingWinding:	RenderCommandEncoder::set_front_facing_winding	implemented	
+MTLRenderCommandEncoder	setDepthStencilState:	RenderCommandEncoder::set_depth_stencil_state	partial	depth only: no stencil
+MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:instanceCount:	RenderCommandEncoder::draw_triangles_instanced	partial	triangle lists only
+MTLDevice	newDepthStencilStateWithDescriptor:	Device::new_depth_stencil_state	partial	depth only: no stencil
+MTLDepthStencilDescriptor	depthCompareFunction	DepthStencilDescriptor::depth_compare	implemented	a struct field
+MTLDepthStencilDescriptor	depthWriteEnabled	DepthStencilDescriptor::depth_write_enabled	implemented	a struct field

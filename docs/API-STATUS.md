@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **104** of them (5.7%).
+OpenMetal implements **113** of them (6.2%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -119,16 +119,25 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDevice` | `newFence` | `Device::new_fence` | implemented |  |
 | `MTLFence` | `device` | `Fence::device` | implemented |  |
 | `MTLFence` | `label` | `Fence::label` | implemented | with Fence::set_label |
+| `MTLRenderCommandEncoder` | `setViewport:` | `RenderCommandEncoder::set_viewport` | implemented |  |
+| `MTLRenderCommandEncoder` | `setScissorRect:` | `RenderCommandEncoder::set_scissor_rect` | implemented | must lie inside the attachments |
+| `MTLRenderCommandEncoder` | `setCullMode:` | `RenderCommandEncoder::set_cull_mode` | implemented |  |
+| `MTLRenderCommandEncoder` | `setFrontFacingWinding:` | `RenderCommandEncoder::set_front_facing_winding` | implemented |  |
+| `MTLRenderCommandEncoder` | `setDepthStencilState:` | `RenderCommandEncoder::set_depth_stencil_state` | partial | depth only: no stencil |
+| `MTLRenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:` | `RenderCommandEncoder::draw_triangles_instanced` | partial | triangle lists only |
+| `MTLDevice` | `newDepthStencilStateWithDescriptor:` | `Device::new_depth_stencil_state` | partial | depth only: no stencil |
+| `MTLDepthStencilDescriptor` | `depthCompareFunction` | `DepthStencilDescriptor::depth_compare` | implemented | a struct field |
+| `MTLDepthStencilDescriptor` | `depthWriteEnabled` | `DepthStencilDescriptor::depth_write_enabled` | implemented | a struct field |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 7 |
-| Device and other | 18 | 212 | 16 |
+| Render pipelines and render encoding | 22 | 354 | 13 |
+| Device and other | 18 | 212 | 17 |
 | Command queues, buffers and encoders | 23 | 204 | 37 |
-| Textures, samplers and pixel formats | 30 | 166 | 6 |
+| Textures, samplers and pixel formats | 30 | 166 | 8 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 22 |
 | Compute pipelines and compute encoding | 9 | 99 | 12 |
@@ -257,11 +266,11 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCounterSampleBufferDescriptor` | interface | 4 | 0 | MTLCounters.h |
 | `MTLCounterSampleBuffer` | protocol | 4 | 0 | MTLCounters.h |
 | `MTLStencilDescriptor` | interface | 6 | 0 | MTLDepthStencil.h |
-| `MTLDepthStencilDescriptor` | interface | 5 | 0 | MTLDepthStencil.h |
+| `MTLDepthStencilDescriptor` | interface | 5 | 2 | MTLDepthStencil.h |
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 16 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 17 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -316,7 +325,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 7 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 13 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |

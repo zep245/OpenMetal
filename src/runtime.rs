@@ -159,6 +159,11 @@ impl Device {
         Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
     }
 
+    /// `newDepthStencilStateWithDescriptor:`
+    pub fn new_depth_stencil_state(&self, descriptor: &DepthStencilDescriptor) -> DepthStencilState {
+        DepthStencilState { compare: descriptor.depth_compare, write: descriptor.depth_write_enabled }
+    }
+
     /// `newFence`
     pub fn new_fence(&self) -> Fence {
         Fence { inner: Arc::new(FenceInner { device: self.clone(), label: Mutex::new(None), updated: Mutex::new(false) }) }
@@ -744,18 +749,57 @@ impl CommandBuffer {
     /// `renderCommandEncoderWithDescriptor:` with one colour attachment that is
     /// cleared to `clear` and stored.
     pub fn new_render_command_encoder(&self, target: &Texture, clear: [f32; 4]) -> Result<RenderCommandEncoder> {
+        let mut descriptor = RenderPassDescriptor::default();
+        descriptor.set_color_attachment(0, target, Some(clear));
+        self.new_render_command_encoder_with_descriptor(&descriptor)
+    }
+
+    /// `renderCommandEncoderWithDescriptor:`: any number of colour attachments and a depth
+    /// attachment, all of the same size.
+    pub fn new_render_command_encoder_with_descriptor(&self, descriptor: &RenderPassDescriptor) -> Result<RenderCommandEncoder> {
+        let mut colors = Vec::new();
+        let mut size: Option<(u32, u32)> = None;
+        let mut check_size = |t: &Texture| -> Result<()> {
+            let d = t.inner.lock().unwrap();
+            match size {
+                None => size = Some((d.width, d.height)),
+                Some(s) if s != (d.width, d.height) => return invalid("all attachments of a render pass must have the same size"),
+                _ => {}
+            }
+            Ok(())
+        };
+        for (i, a) in descriptor.colors.iter().enumerate() {
+            let Some(a) = a else { continue };
+            if a.texture.pixel_format() == PixelFormat::Depth32Float {
+                return invalid("a depth texture cannot be a colour target");
+            }
+            check_size(&a.texture)?;
+            colors.push((i as u32, a.texture.clone(), a.clear_color));
+        }
+        let depth = match &descriptor.depth {
+            Some(d) => {
+                if d.texture.pixel_format() != PixelFormat::Depth32Float {
+                    return invalid("the depth attachment must be a Depth32Float texture");
+                }
+                check_size(&d.texture)?;
+                Some((d.texture.clone(), d.clear_depth))
+            }
+            None => None,
+        };
+        let Some((width, height)) = size else { return invalid("a render pass needs at least one attachment") };
+        let mut seen: Vec<&Texture> = Vec::new();
+        for t in colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)) {
+            if seen.iter().any(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
+                return invalid("a texture is used by two attachments");
+            }
+            seen.push(t);
+        }
         let mut c = self.inner.lock().unwrap();
         if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
             return invalid("the command buffer was already committed");
         }
         if c.encoder_open {
             return invalid("another encoder is still open: call end_encoding first");
-        }
-        {
-            let t = target.inner.lock().unwrap();
-            if t.format == PixelFormat::Depth32Float {
-                return invalid("a depth texture cannot be a colour target");
-            }
         }
         c.encoder_open = true;
         drop(c);
@@ -764,7 +808,9 @@ impl CommandBuffer {
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
-            pass: Some(RenderPass { target: target.clone(), clear, draws: Vec::new() }),
+            pass: Some(RenderPass { colors, depth, width, height, draws: Vec::new() }),
+            fixed: raster::Fixed::default(),
+            depth_state: None,
             fence_waits: Vec::new(),
             fence_updates: Vec::new(),
         })
@@ -1953,27 +1999,121 @@ struct StageBindings {
     textures: HashMap<u32, Texture>,
 }
 
+pub use crate::raster::{Compare, CullMode, Viewport, Winding};
+
+/// `MTLDepthStencilDescriptor`: the depth half. There is no stencil yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthStencilDescriptor {
+    /// `depthCompareFunction`: a fragment passes when its depth compares like this with the stored one
+    pub depth_compare: Compare,
+    /// `depthWriteEnabled`
+    pub depth_write_enabled: bool,
+}
+
+impl Default for DepthStencilDescriptor {
+    /// Metal's defaults: always pass, and do not write.
+    fn default() -> Self {
+        DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: false }
+    }
+}
+
+/// `MTLDepthStencilState`
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthStencilState {
+    compare: Compare,
+    write: bool,
+}
+
+impl DepthStencilState {
+    /// `depthCompareFunction`
+    pub fn depth_compare(&self) -> Compare {
+        self.compare
+    }
+
+    /// `depthWriteEnabled`
+    pub fn depth_write_enabled(&self) -> bool {
+        self.write
+    }
+}
+
+/// `MTLRenderPassColorAttachmentDescriptor`: a texture, and `Some(colour)` for the clear load action
+/// (`None` keeps what is in the texture). The result is always stored.
+#[derive(Clone)]
+pub struct ColorAttachment {
+    pub texture: Texture,
+    pub clear_color: Option<[f32; 4]>,
+}
+
+/// `MTLRenderPassDepthAttachmentDescriptor`: a `Depth32Float` texture, and `Some(depth)` to clear it.
+#[derive(Clone)]
+pub struct DepthAttachment {
+    pub texture: Texture,
+    pub clear_depth: Option<f32>,
+}
+
+/// `MTLRenderPassDescriptor`
+#[derive(Clone, Default)]
+pub struct RenderPassDescriptor {
+    /// `colorAttachments`: the index is the fragment function's `[[color(n)]]`
+    pub colors: Vec<Option<ColorAttachment>>,
+    /// `depthAttachment`
+    pub depth: Option<DepthAttachment>,
+}
+
+impl RenderPassDescriptor {
+    /// `colorAttachments[index]`
+    pub fn set_color_attachment(&mut self, index: usize, texture: &Texture, clear_color: Option<[f32; 4]>) {
+        if self.colors.len() <= index {
+            self.colors.resize(index + 1, None);
+        }
+        self.colors[index] = Some(ColorAttachment { texture: texture.clone(), clear_color });
+    }
+
+    /// `depthAttachment`
+    pub fn set_depth_attachment(&mut self, texture: &Texture, clear_depth: Option<f32>) {
+        self.depth = Some(DepthAttachment { texture: texture.clone(), clear_depth });
+    }
+}
+
 struct DrawCall {
     pipeline: RenderPipelineState,
     vertex: StageBindings,
     fragment: StageBindings,
+    fixed: raster::Fixed,
     start: u32,
     count: u32,
+    instances: u32,
 }
 
 struct RenderPass {
-    target: Texture,
-    clear: [f32; 4],
+    /// (colour index, texture, clear colour)
+    colors: Vec<(u32, Texture, Option<[f32; 4]>)>,
+    depth: Option<(Texture, Option<f32>)>,
+    width: u32,
+    height: u32,
     draws: Vec<DrawCall>,
 }
 
 impl RenderPass {
     fn run(&self) -> Result<()> {
-        // load action clear
-        let mut target = self.target.inner.lock().unwrap().clone();
-        for y in 0..target.height {
-            for x in 0..target.width {
-                target.write(i64::from(x), i64::from(y), self.clear).map_err(|e| Error::Execution(e.to_string()))?;
+        let exec = |e: crate::cpu::ExecError| Error::Execution(e.to_string());
+        // the attachments are worked on as copies and stored at the end
+        let mut colors: Vec<(u32, TextureData)> = self.colors.iter().map(|(i, t, _)| (*i, t.inner.lock().unwrap().clone())).collect();
+        let mut depth: Option<TextureData> = self.depth.as_ref().map(|(t, _)| t.inner.lock().unwrap().clone());
+        for ((_, data), (_, _, clear)) in colors.iter_mut().zip(&self.colors) {
+            if let Some(c) = clear {
+                for y in 0..data.height {
+                    for x in 0..data.width {
+                        data.write(i64::from(x), i64::from(y), *c).map_err(exec)?;
+                    }
+                }
+            }
+        }
+        if let (Some(data), Some((_, Some(d)))) = (depth.as_mut(), self.depth.as_ref()) {
+            for y in 0..data.height {
+                for x in 0..data.width {
+                    data.write(i64::from(x), i64::from(y), [*d, 0.0, 0.0, 0.0]).map_err(exec)?;
+                }
             }
         }
         for draw in &self.draws {
@@ -1982,15 +2122,26 @@ impl RenderPass {
             let inner = &draw.pipeline.inner;
             let mut vs = raster::StageInput { module: &inner.vertex.0, entry: &inner.vertex.1, bufs: &mut vertex.space, offsets: &vertex.offsets };
             let mut fs = raster::StageInput { module: &inner.fragment.0, entry: &inner.fragment.1, bufs: &mut fragment.space, offsets: &fragment.offsets };
-            raster::draw_triangles(&mut vs, &mut fs, &mut target, draw.start, draw.count).map_err(|e| Error::Execution(e.to_string()))?;
+            let mut targets = raster::Targets { colors: colors.iter_mut().map(|(i, t)| (*i, t)).collect(), depth: depth.as_mut(), width: self.width, height: self.height };
+            raster::draw_triangles(&mut vs, &mut fs, &mut targets, &draw.fixed, draw.start, draw.count, draw.instances).map_err(exec)?;
             // the two stages have separate copies, so vertex writes would be lost
             if vertex.changed() {
                 return Err(Error::Execution("vertex functions that write buffers are not supported yet".into()));
             }
             fragment.store();
         }
-        *self.target.inner.lock().unwrap() = target;
+        for ((_, data), (_, texture, _)) in colors.into_iter().zip(&self.colors) {
+            *texture.inner.lock().unwrap() = data;
+        }
+        if let (Some(data), Some((texture, _))) = (depth, &self.depth) {
+            *texture.inner.lock().unwrap() = data;
+        }
         Ok(())
+    }
+
+    /// Is `texture` one of the attachments?
+    fn uses(&self, texture: &Texture) -> bool {
+        self.colors.iter().any(|(_, t, _)| Arc::ptr_eq(&t.inner, &texture.inner)) || self.depth.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
     }
 }
 
@@ -2001,11 +2152,44 @@ pub struct RenderCommandEncoder {
     vertex: StageBindings,
     fragment: StageBindings,
     pass: Option<RenderPass>,
+    /// viewport, scissor, culling and winding; the depth test is added at each draw
+    fixed: raster::Fixed,
+    depth_state: Option<DepthStencilState>,
     fence_waits: Vec<Fence>,
     fence_updates: Vec<Fence>,
 }
 
 impl RenderCommandEncoder {
+    /// `setViewport:` (pixels of the attachments, y down from the top)
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.fixed.viewport = Some(viewport);
+    }
+
+    /// `setScissorRect:`: x, y, width and height in pixels; it must lie inside the attachments.
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
+        let (w, h) = self.pass.as_ref().map_or((0, 0), |p| (p.width, p.height));
+        if x.checked_add(width).map_or(true, |e| e > w) || y.checked_add(height).map_or(true, |e| e > h) {
+            return invalid("the scissor rectangle is outside the render attachments");
+        }
+        self.fixed.scissor = Some([x, y, width, height]);
+        Ok(())
+    }
+
+    /// `setCullMode:` (the default is `CullMode::None`)
+    pub fn set_cull_mode(&mut self, mode: CullMode) {
+        self.fixed.cull = mode;
+    }
+
+    /// `setFrontFacingWinding:` (the default is clockwise)
+    pub fn set_front_facing_winding(&mut self, winding: Winding) {
+        self.fixed.winding = winding;
+    }
+
+    /// `setDepthStencilState:`. Without one there is no depth test and no depth writes.
+    pub fn set_depth_stencil_state(&mut self, state: &DepthStencilState) {
+        self.depth_state = Some(*state);
+    }
+
     /// `updateFence:afterStages:`: the fence is updated after the whole pass (the stages are not
     /// told apart).
     pub fn update_fence(&mut self, fence: &Fence) {
@@ -2045,8 +2229,8 @@ impl RenderCommandEncoder {
         if index >= MAX_TEXTURE_BINDINGS {
             return invalid("texture index is out of range");
         }
-        if self.pass.as_ref().is_some_and(|p| Arc::ptr_eq(&p.target.inner, &texture.inner)) {
-            return invalid("the render target cannot also be read by the pass");
+        if self.pass.as_ref().is_some_and(|p| p.uses(texture)) {
+            return invalid("an attachment of the render pass cannot also be read by it");
         }
         self.fragment.textures.insert(index, texture.clone());
         Ok(())
@@ -2054,8 +2238,19 @@ impl RenderCommandEncoder {
 
     /// `drawPrimitives:vertexStart:vertexCount:` for `MTLPrimitiveTypeTriangle`.
     pub fn draw_triangles(&mut self, vertex_start: u32, vertex_count: u32) -> Result<()> {
+        self.draw_triangles_instanced(vertex_start, vertex_count, 1)
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:` for `MTLPrimitiveTypeTriangle`.
+    pub fn draw_triangles_instanced(&mut self, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
         let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
-        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), start: vertex_start, count: vertex_count };
+        let mut fixed = self.fixed;
+        // the depth test only exists when there is a depth attachment
+        fixed.depth = match (&self.pass, self.depth_state) {
+            (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),
+            _ => None,
+        };
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, start: vertex_start, count: vertex_count, instances: instance_count };
         if let Some(pass) = &mut self.pass {
             pass.draws.push(draw);
         }
