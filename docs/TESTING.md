@@ -61,6 +61,7 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `src/layout.rs` (unit tests) | layout rules against Apple's reported sizes |
 | `tests/metallib.rs` | the container, hashes, bitcode, interface strings; damaged files never panic |
 | `tests/control_flow.rs` | branches and loops in the SPIR-V translator (small LLVM programs, checked with `spirv-val`) |
+| `tests/events.rs` | events and a command buffer that waits for one (including from another thread), listeners, timing and handlers, debug groups, `didModifyRange:`, heaps (placement, reuse, running out) |
 | `tests/blit.rs` | the blit encoder: buffer and texture copies, fills, argument checks |
 | `tests/parallel.rs` | threadgroups on several threads: same results as one thread (including a non-uniform edge group, threadgroup memory and barriers), errors from a worker, device atomics staying correct |
 | `tests/translate.rs` | entry point metadata; the optional SPIR-V translator; damaged bitcode |

@@ -1,0 +1,252 @@
+//! Events, command buffer timing and ordering, heaps, and `didModifyRange`.
+
+use openmetal::runtime::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+fn setup() -> (Device, CommandQueue) {
+    let device = Device::system_default();
+    let queue = device.new_command_queue();
+    (device, queue)
+}
+
+/// A command buffer that fills `buffer` with `value`, between an optional wait and an optional signal.
+fn fill(queue: &CommandQueue, buffer: &Buffer, value: u8, wait: Option<(&Event, u64)>, signal: Option<(&Event, u64)>) -> CommandBuffer {
+    let cb = queue.new_command_buffer();
+    if let Some((e, v)) = wait {
+        cb.encode_wait_for_event(e, v).unwrap();
+    }
+    let mut enc = cb.new_blit_command_encoder().unwrap();
+    enc.fill_buffer(buffer, 0, buffer.length(), value).unwrap();
+    enc.end_encoding();
+    if let Some((e, v)) = signal {
+        cb.encode_signal_event(e, v).unwrap();
+    }
+    cb
+}
+
+#[test]
+fn event_values_and_waiting_with_a_timeout() {
+    let (device, _) = setup();
+    let e = device.new_shared_event();
+    assert_eq!(e.signaled_value(), 0);
+    assert!(e.wait_until_signaled_value(0, 0));
+    assert!(!e.wait_until_signaled_value(3, 20));
+    e.set_signaled_value(5);
+    assert_eq!(e.signaled_value(), 5);
+    assert!(e.wait_until_signaled_value(3, 0));
+    e.set_label("done");
+    assert_eq!(e.label().as_deref(), Some("done"));
+    assert_eq!(e.device().name(), device.name());
+    // another thread signals while this one waits
+    let e2 = e.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        e2.set_signaled_value(9);
+    });
+    assert!(e.wait_until_signaled_value(9, 5000));
+    t.join().unwrap();
+}
+
+#[test]
+fn a_command_buffer_waits_for_a_later_signal() {
+    let (device, queue) = setup();
+    let event = device.new_event();
+    let buf = device.new_buffer(8, StorageMode::Shared).unwrap();
+    let other = device.new_buffer(8, StorageMode::Shared).unwrap();
+    // `second` waits for the value 1, which only `first` signals, and is committed first
+    let second = fill(&queue, &buf, 7, Some((&event, 1)), None);
+    second.commit();
+    assert_eq!(second.status(), CommandBufferStatus::Scheduled);
+    assert_eq!(buf.read_bytes(0, 8).unwrap(), vec![0; 8], "nothing ran yet");
+    let first = fill(&queue, &other, 3, None, Some((&event, 1)));
+    first.commit();
+    assert_eq!(first.status(), CommandBufferStatus::Completed);
+    assert_eq!(second.status(), CommandBufferStatus::Completed);
+    assert_eq!(buf.read_bytes(0, 8).unwrap(), vec![7; 8]);
+    assert_eq!(other.read_bytes(0, 8).unwrap(), vec![3; 8]);
+    assert_eq!(event.signaled_value(), 1);
+}
+
+#[test]
+fn a_wait_that_is_already_satisfied_does_not_stop() {
+    let (device, queue) = setup();
+    let event = device.new_event();
+    event.set_signaled_value(4);
+    let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
+    let cb = fill(&queue, &buf, 1, Some((&event, 3)), None);
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed);
+    assert_eq!(buf.read_bytes(0, 4).unwrap(), vec![1; 4]);
+}
+
+#[test]
+fn wait_until_completed_blocks_until_the_event_is_signalled() {
+    let (device, queue) = setup();
+    let event = device.new_event();
+    let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
+    let cb = fill(&queue, &buf, 9, Some((&event, 2)), None);
+    cb.commit();
+    let done = Arc::new(AtomicBool::new(false));
+    let (cb2, done2) = (cb.clone(), done.clone());
+    let t = std::thread::spawn(move || {
+        cb2.wait_until_completed();
+        done2.store(true, Ordering::SeqCst);
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!done.load(Ordering::SeqCst), "it must still be waiting");
+    event.set_signaled_value(2);
+    t.join().unwrap();
+    assert!(done.load(Ordering::SeqCst));
+    assert_eq!(cb.status(), CommandBufferStatus::Completed);
+}
+
+#[test]
+fn handlers_run_in_order_and_times_are_set() {
+    let (device, queue) = setup();
+    let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
+    let cb = fill(&queue, &buf, 1, None, None);
+    assert_eq!((cb.kernel_start_time(), cb.kernel_end_time(), cb.gpu_start_time(), cb.gpu_end_time()), (0.0, 0.0, 0.0, 0.0));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (l1, l2) = (log.clone(), log.clone());
+    cb.add_completed_handler(move |c| l2.lock().unwrap().push(format!("completed {:?}", c.status())));
+    cb.add_scheduled_handler(move |c| l1.lock().unwrap().push(format!("scheduled {:?}", c.status())));
+    cb.wait_until_scheduled(); // not committed: returns at once
+    cb.commit();
+    cb.wait_until_scheduled();
+    cb.wait_until_completed();
+    assert_eq!(*log.lock().unwrap(), vec!["scheduled Scheduled".to_string(), "completed Completed".to_string()]);
+    assert!(cb.kernel_start_time() > 1.0e9, "seconds since 1970");
+    assert!(cb.kernel_end_time() >= cb.kernel_start_time());
+    assert_eq!(cb.gpu_start_time(), cb.kernel_start_time());
+    assert_eq!(cb.gpu_end_time(), cb.kernel_end_time());
+    assert_eq!(cb.command_queue().device().name(), device.name());
+    assert_eq!(cb.device().name(), device.name());
+}
+
+#[test]
+fn listeners_run_once_when_the_value_is_reached() {
+    let (device, _) = setup();
+    let e = device.new_shared_event();
+    let count = Arc::new(AtomicUsize::new(0));
+    let c1 = count.clone();
+    e.notify_listener(2, move |ev, v| {
+        assert_eq!(v, 2);
+        assert!(ev.signaled_value() >= 2);
+        c1.fetch_add(1, Ordering::SeqCst);
+    });
+    e.set_signaled_value(1);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    e.set_signaled_value(2);
+    e.set_signaled_value(3);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    // a value that was already reached runs at once
+    let c2 = count.clone();
+    e.notify_listener(1, move |_, _| {
+        c2.fetch_add(10, Ordering::SeqCst);
+    });
+    assert_eq!(count.load(Ordering::SeqCst), 11);
+}
+
+#[test]
+fn event_and_debug_group_calls_are_checked() {
+    let (device, queue) = setup();
+    let event = device.new_event();
+    let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
+    // pop without push
+    let cb = queue.new_command_buffer();
+    assert!(cb.pop_debug_group().is_err());
+    // an open encoder blocks event encoding
+    let enc = cb.new_blit_command_encoder().unwrap();
+    assert!(cb.encode_signal_event(&event, 1).is_err());
+    assert!(cb.encode_wait_for_event(&event, 1).is_err());
+    enc.end_encoding();
+    // a group left open fails the commit
+    cb.push_debug_group("pass");
+    cb.push_debug_group("inner");
+    cb.pop_debug_group().unwrap();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Error);
+    assert!(cb.error().unwrap().to_string().contains("debug group"));
+    // events cannot be encoded after commit
+    let done = fill(&queue, &buf, 1, None, None);
+    done.commit();
+    assert!(done.encode_signal_event(&event, 1).is_err());
+    // balanced groups are fine
+    let ok = queue.new_command_buffer();
+    ok.push_debug_group("a");
+    ok.pop_debug_group().unwrap();
+    ok.commit();
+    assert_eq!(ok.status(), CommandBufferStatus::Completed);
+}
+
+#[test]
+fn did_modify_range_is_for_managed_buffers() {
+    let (device, _) = setup();
+    let managed = device.new_buffer(64, StorageMode::Managed).unwrap();
+    assert!(managed.did_modify_range(0, 64).is_ok());
+    assert!(managed.did_modify_range(16, 16).is_ok());
+    assert!(managed.did_modify_range(60, 8).is_err());
+    assert!(managed.did_modify_range(usize::MAX, 2).is_err());
+    let shared = device.new_buffer(64, StorageMode::Shared).unwrap();
+    assert!(shared.did_modify_range(0, 8).is_err());
+    let private = device.new_buffer(64, StorageMode::Private).unwrap();
+    assert!(private.did_modify_range(0, 8).is_err());
+}
+
+#[test]
+fn heaps_place_buffers_and_reuse_freed_space() {
+    let (device, _) = setup();
+    let heap = device.new_heap(4096, StorageMode::Shared).unwrap();
+    assert_eq!((heap.size(), heap.used_size(), heap.storage_mode()), (4096, 0, StorageMode::Shared));
+    assert_eq!(heap.max_available_size_with_alignment(16), 4096);
+    let a = heap.new_buffer(100, StorageMode::Shared).unwrap().unwrap();
+    let b = heap.new_buffer(300, StorageMode::Shared).unwrap().unwrap();
+    let c = heap.new_buffer(256, StorageMode::Shared).unwrap().unwrap();
+    assert_eq!((a.heap_offset(), b.heap_offset(), c.heap_offset()), (0, 256, 768));
+    assert_eq!((a.length(), b.length()), (100, 300));
+    assert_eq!(heap.used_size(), 256 + 512 + 256);
+    assert_eq!(heap.current_allocated_size(), heap.used_size());
+    assert_eq!(a.heap().unwrap().size(), 4096);
+    // free the middle one: a small buffer goes into its place, a big one does not fit there
+    drop(b);
+    assert_eq!(heap.used_size(), 256 + 256);
+    let big = heap.new_buffer(600, StorageMode::Shared).unwrap().unwrap();
+    assert_eq!(big.heap_offset(), 1024, "it does not fit in the gap, so it goes after the last buffer");
+    let small = heap.new_buffer(200, StorageMode::Shared).unwrap().unwrap();
+    assert_eq!(small.heap_offset(), 256);
+    // memory of heap buffers works like any buffer
+    small.write(&[1u8, 2, 3]).unwrap();
+    assert_eq!(small.read_bytes(0, 3).unwrap(), vec![1, 2, 3]);
+    // a buffer that is not in a heap
+    let plain = device.new_buffer(16, StorageMode::Shared).unwrap();
+    assert!(plain.heap().is_none());
+    assert_eq!(plain.heap_offset(), 0);
+}
+
+#[test]
+fn heaps_run_out_and_check_arguments() {
+    let (device, _) = setup();
+    let heap = device.new_heap(1024, StorageMode::Private).unwrap();
+    let a = heap.new_buffer(512, StorageMode::Private).unwrap().unwrap();
+    let b = heap.new_buffer(512, StorageMode::Private).unwrap().unwrap();
+    assert_eq!(heap.max_available_size_with_alignment(256), 0);
+    assert!(heap.new_buffer(1, StorageMode::Private).unwrap().is_none(), "full: nil, as in Metal");
+    drop(a);
+    assert_eq!(heap.max_available_size_with_alignment(256), 512);
+    assert_eq!(heap.max_available_size_with_alignment(1024), 512, "offset 0 is aligned to anything");
+    assert!(heap.new_buffer(512, StorageMode::Private).unwrap().is_some());
+    // the storage mode has to match, and zero sizes are refused
+    assert!(heap.new_buffer(16, StorageMode::Shared).is_err());
+    assert!(heap.new_buffer(0, StorageMode::Private).is_err());
+    assert!(device.new_heap(0, StorageMode::Shared).is_err());
+    drop(b);
+    // alignment: with one buffer in the first 256 bytes, an aligned start at 512 leaves half
+    let h2 = device.new_heap(1024, StorageMode::Shared).unwrap();
+    let _x = h2.new_buffer(100, StorageMode::Shared).unwrap().unwrap();
+    assert_eq!(h2.max_available_size_with_alignment(256), 768);
+    assert_eq!(h2.max_available_size_with_alignment(512), 512);
+    heap.set_label("textures");
+    assert_eq!(heap.label().as_deref(), Some("textures"));
+}

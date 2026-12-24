@@ -15,14 +15,18 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
   shuffles, all, any, ballot).
 - Optional AIR to SPIR-V translator, with branches and loops.
 - Blit command encoder: buffer copy and fill, and texture copies (2D textures and arrays).
+- Events and shared events, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
+  debug groups.
 
 ## Next: make the compute path complete
 
 1. **The remaining odd corners of atomics and SIMD-groups**: the strong
    compare-exchange, float atomics, integer SIMD min and max, quad-group
    functions. Each waits for a real sample.
-2. **More of `MTLDevice` and `MTLBuffer`**: heaps, `didModifyRange:`, buffer
-   views, events and fences, `MTLCommandBuffer` timing and error details.
+2. **More of `MTLDevice` and `MTLBuffer`** (events, heaps of buffers, `didModifyRange:`,
+   timing and debug groups are done): textures in heaps, buffer views
+   (`newTextureWithDescriptor:offset:bytesPerRow:`), fences (`updateFence:` and
+   `waitForFence:` on the encoders), `MTLCommandBuffer` error details and logs.
 3. **Blit encoder, rest**: `generateMipmapsForTexture:`, fences and counters (the copies and fills are done).
 4. **Faster execution**: threadgroups already run on several CPU threads (see README); what is left is speed inside a threadgroup (the interpreter itself).
 

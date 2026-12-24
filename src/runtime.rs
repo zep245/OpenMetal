@@ -63,7 +63,8 @@ use crate::ir::{EntryPoint, Module, Stage};
 use crate::metallib::{FunctionType as RawType, Library as RawLibrary};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Largest buffer index a shader can use (Metal allows 31 argument buffer slots).
 pub const MAX_BUFFER_BINDINGS: u32 = 31;
@@ -156,6 +157,27 @@ impl Device {
     /// `MTLCreateSystemDefaultDevice()`
     pub fn system_default() -> Device {
         Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
+    }
+
+    /// `newEvent`
+    pub fn new_event(&self) -> Event {
+        Event::new(self.clone())
+    }
+
+    /// `newSharedEvent`. Every event here can be used as a shared event.
+    pub fn new_shared_event(&self) -> SharedEvent {
+        Event::new(self.clone())
+    }
+
+    /// `newHeapWithDescriptor:` (a placement-free heap: buffers are placed automatically).
+    pub fn new_heap(&self, size: usize, mode: StorageMode) -> Result<Heap> {
+        if size == 0 {
+            return invalid("a heap needs a size greater than zero");
+        }
+        if size as u64 > self.max_buffer_length() {
+            return invalid("heap is larger than maxBufferLength");
+        }
+        Ok(Heap { inner: Arc::new(HeapInner { device: self.clone(), size, mode, label: Mutex::new(None), live: Mutex::new(Vec::new()) }) })
     }
 
     /// `MTLCopyAllDevices()`
@@ -329,12 +351,44 @@ struct BufferInner {
     length: usize,
     mode: StorageMode,
     label: Mutex<Option<String>>,
+    /// the heap this buffer was made from, and where in it
+    heap: Option<(Arc<HeapInner>, usize)>,
+}
+
+impl Drop for BufferInner {
+    fn drop(&mut self) {
+        if let Some((heap, offset)) = &self.heap {
+            heap.free(*offset);
+        }
+    }
 }
 
 impl Buffer {
     fn make(data: Vec<u8>, mode: StorageMode) -> Buffer {
         let length = data.len();
-        Buffer { inner: Arc::new(BufferInner { data: Mutex::new(data), length, mode, label: Mutex::new(None) }) }
+        Buffer { inner: Arc::new(BufferInner { data: Mutex::new(data), length, mode, label: Mutex::new(None), heap: None }) }
+    }
+
+    /// `didModifyRange:` after the CPU changed bytes of a managed buffer. Managed buffers are always
+    /// coherent here, so this only checks the call.
+    pub fn did_modify_range(&self, location: usize, length: usize) -> Result<()> {
+        if self.inner.mode != StorageMode::Managed {
+            return invalid("didModifyRange is only for buffers in managed storage");
+        }
+        if location.checked_add(length).map_or(true, |e| e > self.inner.length) {
+            return invalid("the range is outside the buffer");
+        }
+        Ok(())
+    }
+
+    /// `heap`: the heap this buffer was made from, if any.
+    pub fn heap(&self) -> Option<Heap> {
+        self.inner.heap.as_ref().map(|(h, _)| Heap { inner: h.clone() })
+    }
+
+    /// `heapOffset`: where in its heap this buffer is (0 for a buffer that is not in a heap).
+    pub fn heap_offset(&self) -> usize {
+        self.inner.heap.as_ref().map_or(0, |(_, o)| *o)
     }
 
     /// `length`
@@ -593,9 +647,15 @@ impl CommandQueue {
                 error: None,
                 commands: Vec::new(),
                 handlers: Vec::new(),
+                scheduled_handlers: Vec::new(),
                 encoder_open: false,
                 label: None,
+                groups: Vec::new(),
+                started: None,
+                finished: None,
             })),
+            changed: Arc::new(Condvar::new()),
+            queue: self.clone(),
         }
     }
 }
@@ -618,14 +678,28 @@ struct CbInner {
     error: Option<Error>,
     commands: Vec<Command>,
     handlers: Vec<Handler>,
+    scheduled_handlers: Vec<Handler>,
     encoder_open: bool,
     label: Option<String>,
+    /// open debug groups
+    groups: Vec<String>,
+    /// when the commands started and ended, in seconds since 1970
+    started: Option<f64>,
+    finished: Option<f64>,
+}
+
+/// Seconds since 1970, as a `CFTimeInterval`-like number.
+fn now_seconds() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// `MTLCommandBuffer`
 #[derive(Clone)]
 pub struct CommandBuffer {
     inner: Arc<Mutex<CbInner>>,
+    /// signalled whenever the status changes
+    changed: Arc<Condvar>,
+    queue: CommandQueue,
 }
 
 impl CommandBuffer {
@@ -726,29 +800,67 @@ impl CommandBuffer {
     }
 
     /// `commit`: runs the recorded commands. Problems are reported through
-    /// [`status`](Self::status) and [`error`](Self::error), as in Metal.
+    /// [`status`](Self::status) and [`error`](Self::error), as in Metal. The commands run on the
+    /// calling thread; if one waits for an event that has not reached its value, the command buffer
+    /// stops there and carries on, on the thread that signals the event.
     pub fn commit(&self) {
         let calls = {
             let mut c = self.inner.lock().unwrap();
             if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
                 c.status = CommandBufferStatus::Error;
                 c.error = Some(Error::InvalidArgument("the command buffer was committed twice".into()));
+                self.changed.notify_all();
                 return;
             }
             if c.encoder_open {
                 c.status = CommandBufferStatus::Error;
                 c.error = Some(Error::InvalidArgument("an encoder was not ended before commit".into()));
+                self.changed.notify_all();
+                return;
+            }
+            if !c.groups.is_empty() {
+                c.status = CommandBufferStatus::Error;
+                c.error = Some(Error::InvalidArgument("a debug group was pushed but not popped".into()));
+                self.changed.notify_all();
                 return;
             }
             c.status = CommandBufferStatus::Committed;
-            std::mem::take(&mut c.commands)
+            Arc::new(std::mem::take(&mut c.commands))
         };
+        self.run(calls, 0);
+    }
+
+    /// Run `calls[from..]`; stops early at a wait that is not yet satisfied.
+    fn run(&self, calls: Arc<Vec<Command>>, from: usize) {
+        if from == 0 {
+            let handlers = {
+                let mut c = self.inner.lock().unwrap();
+                c.status = CommandBufferStatus::Scheduled;
+                c.started = Some(now_seconds());
+                std::mem::take(&mut c.scheduled_handlers)
+            };
+            self.changed.notify_all();
+            for h in handlers {
+                h(self);
+            }
+        }
         let mut failure = None;
-        for call in &calls {
-            let result = match call {
+        for i in from..calls.len() {
+            let result = match &calls[i] {
                 Command::Compute(c) => c.run(),
                 Command::Render(r) => r.run(),
                 Command::Blit(b) => b.run(),
+                Command::Signal { event, value } => {
+                    event.set(*value);
+                    Ok(())
+                }
+                Command::Wait { event, value } => {
+                    let (cb, rest) = (self.clone(), calls.clone());
+                    if event.register(*value, Box::new(move || cb.run(rest, i + 1))).is_none() {
+                        return; // resumed by `Event::set`
+                    }
+                    Ok(())
+                }
             };
             if let Err(e) = result {
                 failure = Some(e);
@@ -764,16 +876,328 @@ impl CommandBuffer {
                 }
                 None => c.status = CommandBufferStatus::Completed,
             }
+            c.finished = Some(now_seconds().max(c.started.unwrap_or(0.0)));
             std::mem::take(&mut c.handlers)
         };
+        self.changed.notify_all();
         for h in handlers {
             h(self);
         }
     }
 
-    /// `waitUntilCompleted`. The CPU backend runs commands inside `commit`,
-    /// so there is nothing left to wait for.
-    pub fn wait_until_completed(&self) {}
+    /// `waitUntilScheduled`: returns at once for a command buffer that was not committed.
+    pub fn wait_until_scheduled(&self) {
+        let mut c = self.inner.lock().unwrap();
+        while c.status == CommandBufferStatus::Committed {
+            c = self.changed.wait(c).unwrap();
+        }
+    }
+
+    /// `waitUntilCompleted`: blocks while the command buffer waits for an event; returns at once
+    /// for a command buffer that was not committed.
+    pub fn wait_until_completed(&self) {
+        let mut c = self.inner.lock().unwrap();
+        while matches!(c.status, CommandBufferStatus::Committed | CommandBufferStatus::Scheduled) {
+            c = self.changed.wait(c).unwrap();
+        }
+    }
+
+    /// `addScheduledHandler:` (called when the commands start to run)
+    pub fn add_scheduled_handler(&self, handler: impl FnOnce(&CommandBuffer) + Send + 'static) {
+        self.inner.lock().unwrap().scheduled_handlers.push(Box::new(handler));
+    }
+
+    /// `commandQueue`
+    pub fn command_queue(&self) -> CommandQueue {
+        self.queue.clone()
+    }
+
+    /// `device`
+    pub fn device(&self) -> Device {
+        self.queue.device.clone()
+    }
+
+    /// `kernelStartTime`: seconds since 1970 when the commands started; 0 before that.
+    pub fn kernel_start_time(&self) -> f64 {
+        self.inner.lock().unwrap().started.unwrap_or(0.0)
+    }
+
+    /// `kernelEndTime`: seconds since 1970 when the commands finished; 0 before that.
+    pub fn kernel_end_time(&self) -> f64 {
+        self.inner.lock().unwrap().finished.unwrap_or(0.0)
+    }
+
+    /// `GPUStartTime`. The CPU backend has no separate GPU, so this is the kernel start time.
+    pub fn gpu_start_time(&self) -> f64 {
+        self.kernel_start_time()
+    }
+
+    /// `GPUEndTime`. The CPU backend has no separate GPU, so this is the kernel end time.
+    pub fn gpu_end_time(&self) -> f64 {
+        self.kernel_end_time()
+    }
+
+    /// `pushDebugGroup:`
+    pub fn push_debug_group(&self, label: &str) {
+        self.inner.lock().unwrap().groups.push(label.to_string());
+    }
+
+    /// `popDebugGroup`: there must be a group to pop.
+    pub fn pop_debug_group(&self) -> Result<()> {
+        match self.inner.lock().unwrap().groups.pop() {
+            Some(_) => Ok(()),
+            None => invalid("popDebugGroup without a matching pushDebugGroup"),
+        }
+    }
+
+    fn encode_event(&self, event: &Event, value: u64, signal: bool) -> Result<()> {
+        let mut c = self.inner.lock().unwrap();
+        if !matches!(c.status, CommandBufferStatus::NotEnqueued | CommandBufferStatus::Enqueued) {
+            return invalid("the command buffer was already committed");
+        }
+        if c.encoder_open {
+            return invalid("an encoder is still open: call end_encoding first");
+        }
+        let event = event.clone();
+        c.commands.push(if signal { Command::Signal { event, value } } else { Command::Wait { event, value } });
+        Ok(())
+    }
+
+    /// `encodeSignalEvent:value:`: sets the event's value when the commands before it have run.
+    pub fn encode_signal_event(&self, event: &Event, value: u64) -> Result<()> {
+        self.encode_event(event, value, true)
+    }
+
+    /// `encodeWaitForEvent:value:`: the commands after it wait until the event's value is at least `value`.
+    pub fn encode_wait_for_event(&self, event: &Event, value: u64) -> Result<()> {
+        self.encode_event(event, value, false)
+    }
+}
+
+// ------------------------------------------------------------------ events
+
+type Waiter = Box<dyn FnOnce() + Send>;
+
+struct EventState {
+    value: u64,
+    waiters: Vec<(u64, Waiter)>,
+}
+
+struct EventInner {
+    device: Device,
+    label: Mutex<Option<String>>,
+    state: Mutex<EventState>,
+    changed: Condvar,
+}
+
+/// `MTLEvent`, and `MTLSharedEvent` (every event here has the shared-event methods).
+#[derive(Clone)]
+pub struct Event {
+    inner: Arc<EventInner>,
+}
+
+/// `MTLSharedEvent`
+pub type SharedEvent = Event;
+
+impl Event {
+    fn new(device: Device) -> Event {
+        Event { inner: Arc::new(EventInner { device, label: Mutex::new(None), state: Mutex::new(EventState { value: 0, waiters: Vec::new() }), changed: Condvar::new() }) }
+    }
+
+    /// `device`
+    pub fn device(&self) -> Device {
+        self.inner.device.clone()
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.inner.label.lock().unwrap().clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&self, label: &str) {
+        *self.inner.label.lock().unwrap() = Some(label.to_string());
+    }
+
+    /// `signaledValue`
+    pub fn signaled_value(&self) -> u64 {
+        self.inner.state.lock().unwrap().value
+    }
+
+    /// `setSignaledValue:`: command buffers and listeners waiting for a value up to this one go on.
+    pub fn set_signaled_value(&self, value: u64) {
+        self.set(value);
+    }
+
+    fn set(&self, value: u64) {
+        let ready: Vec<Waiter> = {
+            let mut s = self.inner.state.lock().unwrap();
+            s.value = value;
+            let (ready, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut s.waiters).into_iter().partition(|(v, _)| *v <= value);
+            s.waiters = keep;
+            ready.into_iter().map(|(_, f)| f).collect()
+        };
+        self.inner.changed.notify_all();
+        for f in ready {
+            f();
+        }
+    }
+
+    /// Run `f` later, when the value reaches `value`. If it already has, `f` comes back unused
+    /// and the caller decides what to do with it.
+    fn register(&self, value: u64, f: Waiter) -> Option<Waiter> {
+        let mut s = self.inner.state.lock().unwrap();
+        if s.value >= value {
+            return Some(f);
+        }
+        s.waiters.push((value, f));
+        None
+    }
+
+    /// `waitUntilSignaledValue:timeoutMS:`: true if the event reached `value` in time.
+    pub fn wait_until_signaled_value(&self, value: u64, timeout_ms: u64) -> bool {
+        let s = self.inner.state.lock().unwrap();
+        let (s, _) = self.inner.changed.wait_timeout_while(s, Duration::from_millis(timeout_ms), |s| s.value < value).unwrap();
+        s.value >= value
+    }
+
+    /// `notifyListener:atValue:block:`: `block` runs once, when the value reaches `value`
+    /// (at once if it already has), on the thread that signals.
+    pub fn notify_listener(&self, value: u64, block: impl FnOnce(&Event, u64) + Send + 'static) {
+        let event = self.clone();
+        let run: Waiter = Box::new(move || block(&event, value));
+        if let Some(run) = self.register(value, run) {
+            run();
+        }
+    }
+}
+
+// ------------------------------------------------------------------- heaps
+
+struct HeapInner {
+    device: Device,
+    size: usize,
+    mode: StorageMode,
+    label: Mutex<Option<String>>,
+    /// (offset, length) of the live buffers, sorted by offset
+    live: Mutex<Vec<(usize, usize)>>,
+}
+
+/// Buffers made from a heap start at a multiple of this.
+const HEAP_ALIGNMENT: usize = 256;
+
+fn align_up(n: usize, a: usize) -> usize {
+    n.div_ceil(a) * a
+}
+
+impl HeapInner {
+    /// The first place of `len` bytes (a multiple of the alignment) that is free.
+    fn place(&self, len: usize) -> Option<usize> {
+        let mut live = self.live.lock().unwrap();
+        let mut at = 0;
+        let mut slot = None;
+        for (i, &(o, l)) in live.iter().enumerate() {
+            let start = align_up(at, HEAP_ALIGNMENT);
+            if start + len <= o {
+                slot = Some((i, start));
+                break;
+            }
+            at = o + l;
+        }
+        let (i, start) = match slot {
+            Some(x) => x,
+            None => {
+                let start = align_up(at, HEAP_ALIGNMENT);
+                if start + len > self.size {
+                    return None;
+                }
+                (live.len(), start)
+            }
+        };
+        live.insert(i, (start, len));
+        Some(start)
+    }
+
+    fn free(&self, offset: usize) {
+        self.live.lock().unwrap().retain(|&(o, _)| o != offset);
+    }
+}
+
+/// `MTLHeap`
+#[derive(Clone)]
+pub struct Heap {
+    inner: Arc<HeapInner>,
+}
+
+impl Heap {
+    /// `device`
+    pub fn device(&self) -> Device {
+        self.inner.device.clone()
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.inner.label.lock().unwrap().clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&self, label: &str) {
+        *self.inner.label.lock().unwrap() = Some(label.to_string());
+    }
+
+    /// `storageMode`
+    pub fn storage_mode(&self) -> StorageMode {
+        self.inner.mode
+    }
+
+    /// `size`
+    pub fn size(&self) -> usize {
+        self.inner.size
+    }
+
+    /// `usedSize`: the bytes taken by the buffers that are alive (each rounded up to 256).
+    pub fn used_size(&self) -> usize {
+        self.inner.live.lock().unwrap().iter().map(|&(_, l)| l).sum()
+    }
+
+    /// `currentAllocatedSize`
+    pub fn current_allocated_size(&self) -> usize {
+        self.used_size()
+    }
+
+    /// `maxAvailableSizeWithAlignment:`: the biggest buffer that still fits, when it must start at a
+    /// multiple of `alignment`.
+    pub fn max_available_size_with_alignment(&self, alignment: usize) -> usize {
+        let a = alignment.max(HEAP_ALIGNMENT).next_power_of_two();
+        let live = self.inner.live.lock().unwrap();
+        let mut best = 0;
+        let mut at = 0;
+        for &(o, l) in live.iter() {
+            let start = align_up(at, a);
+            if start < o {
+                best = best.max(o - start);
+            }
+            at = o + l;
+        }
+        let start = align_up(at, a);
+        if start < self.inner.size {
+            best = best.max(self.inner.size - start);
+        }
+        best
+    }
+
+    /// `newBufferWithLength:options:`: `Ok(None)` when there is no room, as Metal returns nil.
+    pub fn new_buffer(&self, length: usize, mode: StorageMode) -> Result<Option<Buffer>> {
+        if length == 0 {
+            return invalid("a buffer needs a length greater than zero");
+        }
+        if mode != self.inner.mode {
+            return invalid("a buffer in a heap must have the storage mode of the heap");
+        }
+        let Some(offset) = self.inner.place(align_up(length, HEAP_ALIGNMENT)) else { return Ok(None) };
+        let inner = BufferInner { data: Mutex::new(vec![0u8; length]), length, mode, label: Mutex::new(None), heap: Some((self.inner.clone(), offset)) };
+        Ok(Some(Buffer { inner: Arc::new(inner) }))
+    }
 }
 
 // ----------------------------------------------------------------- encoder
@@ -859,6 +1283,10 @@ enum Command {
     Compute(ComputeCall),
     Render(RenderPass),
     Blit(BlitOp),
+    /// `encodeSignalEvent:value:`
+    Signal { event: Event, value: u64 },
+    /// `encodeWaitForEvent:value:`
+    Wait { event: Event, value: u64 },
 }
 
 struct ComputeCall {

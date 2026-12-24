@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **63** of them (3.4%).
+OpenMetal implements **94** of them (5.1%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -78,6 +78,37 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:` | `BlitCommandEncoder::copy_from_texture_to_buffer` | partial | 2D textures and arrays only; destinationBytesPerImage is not taken |
 | `MTLBlitCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:` | `BlitCommandEncoder::copy_from_texture_images` | implemented |  |
 | `MTLBlitCommandEncoder` | `copyFromTexture:toTexture:` | `BlitCommandEncoder::copy_from_texture_to_texture` | implemented |  |
+| `MTLBuffer` | `didModifyRange:` | `Buffer::did_modify_range` | implemented | managed buffers are always coherent here: only the call is checked |
+| `MTLResource` | `heap` | `Buffer::heap` | partial | buffers only |
+| `MTLResource` | `heapOffset` | `Buffer::heap_offset` | partial | buffers only |
+| `MTLCommandBuffer` | `device` | `CommandBuffer::device` | implemented |  |
+| `MTLCommandBuffer` | `commandQueue` | `CommandBuffer::command_queue` | implemented |  |
+| `MTLCommandBuffer` | `kernelStartTime` | `CommandBuffer::kernel_start_time` | implemented | seconds since 1970; 0 before the commands start |
+| `MTLCommandBuffer` | `kernelEndTime` | `CommandBuffer::kernel_end_time` | implemented | seconds since 1970; 0 before the commands finish |
+| `MTLCommandBuffer` | `GPUStartTime` | `CommandBuffer::gpu_start_time` | partial | the CPU backend has no separate GPU: same as kernelStartTime |
+| `MTLCommandBuffer` | `GPUEndTime` | `CommandBuffer::gpu_end_time` | partial | the CPU backend has no separate GPU: same as kernelEndTime |
+| `MTLCommandBuffer` | `addScheduledHandler:` | `CommandBuffer::add_scheduled_handler` | implemented |  |
+| `MTLCommandBuffer` | `waitUntilScheduled` | `CommandBuffer::wait_until_scheduled` | implemented |  |
+| `MTLCommandBuffer` | `encodeWaitForEvent:value:` | `CommandBuffer::encode_wait_for_event` | implemented | a command buffer stops at an unsatisfied wait and goes on when the event is signalled |
+| `MTLCommandBuffer` | `encodeSignalEvent:value:` | `CommandBuffer::encode_signal_event` | implemented |  |
+| `MTLCommandBuffer` | `pushDebugGroup:` | `CommandBuffer::push_debug_group` | implemented | a group left open fails the commit |
+| `MTLCommandBuffer` | `popDebugGroup` | `CommandBuffer::pop_debug_group` | implemented |  |
+| `MTLDevice` | `newEvent` | `Device::new_event` | implemented |  |
+| `MTLDevice` | `newSharedEvent` | `Device::new_shared_event` | implemented |  |
+| `MTLDevice` | `newHeapWithDescriptor:` | `Device::new_heap` | partial | takes a size and a storage mode instead of a descriptor; buffers only |
+| `MTLEvent` | `device` | `Event::device` | implemented |  |
+| `MTLEvent` | `label` | `Event::label` | implemented | with Event::set_label |
+| `MTLSharedEvent` | `signaledValue` | `Event::signaled_value` | implemented | with Event::set_signaled_value |
+| `MTLSharedEvent` | `waitUntilSignaledValue:timeoutMS:` | `Event::wait_until_signaled_value` | implemented |  |
+| `MTLSharedEvent` | `notifyListener:atValue:block:` | `Event::notify_listener` | partial | the block runs on the thread that signals; there is no listener object |
+| `MTLHeap` | `device` | `Heap::device` | implemented |  |
+| `MTLHeap` | `label` | `Heap::label` | implemented | with Heap::set_label |
+| `MTLHeap` | `storageMode` | `Heap::storage_mode` | implemented |  |
+| `MTLHeap` | `size` | `Heap::size` | implemented |  |
+| `MTLHeap` | `usedSize` | `Heap::used_size` | implemented | buffers are rounded up to 256 bytes |
+| `MTLHeap` | `currentAllocatedSize` | `Heap::current_allocated_size` | implemented |  |
+| `MTLHeap` | `maxAvailableSizeWithAlignment:` | `Heap::max_available_size_with_alignment` | implemented |  |
+| `MTLHeap` | `newBufferWithLength:options:` | `Heap::new_buffer` | partial | options are a storage mode, which must match the heap's; Ok(None) is Metal's nil |
 
 ## Coverage by area
 
@@ -85,11 +116,11 @@ Every name below was checked against the real Metal headers: a name that is not 
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 5 |
-| Device and other | 18 | 212 | 12 |
-| Command queues, buffers and encoders | 23 | 204 | 22 |
+| Device and other | 18 | 212 | 15 |
+| Command queues, buffers and encoders | 23 | 204 | 34 |
 | Textures, samplers and pixel formats | 30 | 166 | 6 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
-| Buffers, heaps and resources | 28 | 140 | 4 |
+| Buffers, heaps and resources | 28 | 140 | 20 |
 | Compute pipelines and compute encoding | 9 | 99 | 10 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
@@ -194,13 +225,13 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
-| `MTLBuffer` | protocol | 11 | 2 | MTLBuffer.h |
+| `MTLBuffer` | protocol | 11 | 3 | MTLBuffer.h |
 | `MTLCaptureDescriptor` | interface | 3 | 0 | MTLCaptureManager.h |
 | `MTLCaptureManager` | interface | 13 | 0 | MTLCaptureManager.h |
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
 | `MTLCommandBufferDescriptor` | interface | 3 | 0 | MTLCommandBuffer.h |
 | `MTLCommandBufferEncoderInfo` | protocol | 3 | 0 | MTLCommandBuffer.h |
-| `MTLCommandBuffer` | protocol | 38 | 10 | MTLCommandBuffer.h |
+| `MTLCommandBuffer` | protocol | 38 | 22 | MTLCommandBuffer.h |
 | `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
@@ -220,13 +251,13 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 12 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 15 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
-| `MTLEvent` | protocol | 2 | 0 | MTLEvent.h |
+| `MTLEvent` | protocol | 2 | 2 | MTLEvent.h |
 | `MTLSharedEventListener` | interface | 4 | 0 | MTLEvent.h |
-| `MTLSharedEvent` | protocol | 4 | 0 | MTLEvent.h |
+| `MTLSharedEvent` | protocol | 4 | 3 | MTLEvent.h |
 | `MTLSharedEventHandle` | interface | 1 | 0 | MTLEvent.h |
 | `MTLFence` | protocol | 2 | 0 | MTLFence.h |
 | `MTLFunctionConstantValues` | interface | 4 | 0 | MTLFunctionConstantValues.h |
@@ -244,7 +275,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLFunctionStitchingGraph` | interface | 5 | 0 | MTLFunctionStitching.h |
 | `MTLStitchedLibraryDescriptor` | interface | 4 | 0 | MTLFunctionStitching.h |
 | `MTLHeapDescriptor` | interface | 8 | 0 | MTLHeap.h |
-| `MTLHeap` | protocol | 20 | 0 | MTLHeap.h |
+| `MTLHeap` | protocol | 20 | 8 | MTLHeap.h |
 | `MTLIOCommandBuffer` | protocol | 17 | 0 | MTLIOCommandBuffer.h |
 | `MTLIOCommandQueue` | protocol | 4 | 0 | MTLIOCommandQueue.h |
 | `MTLIOScratchBuffer` | protocol | 1 | 0 | MTLIOCommandQueue.h |
@@ -297,7 +328,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLMeshRenderPipelineDescriptor` | interface | 30 | 0 | MTLRenderPipeline.h |
 | `MTLResidencySetDescriptor` | interface | 2 | 0 | MTLResidencySet.h |
 | `MTLResidencySet` | protocol | 14 | 0 | MTLResidencySet.h |
-| `MTLResource` | protocol | 13 | 2 | MTLResource.h |
+| `MTLResource` | protocol | 13 | 4 | MTLResource.h |
 | `MTLResourceStateCommandEncoder` | protocol | 5 | 0 | MTLResourceStateCommandEncoder.h |
 | `MTLResourceStatePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLResourceStatePass.h |
 | `MTLResourceStatePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLResourceStatePass.h |
