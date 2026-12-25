@@ -293,7 +293,21 @@ impl Device {
     pub fn new_render_pipeline_state(&self, vertex: &Function, fragment: &Function) -> Result<RenderPipelineState> {
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
-        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex, fragment }) })
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex, fragment, colors: [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS] }) })
+    }
+
+    /// `newRenderPipelineStateWithDescriptor:error:`
+    pub fn new_render_pipeline_state_with_descriptor(&self, descriptor: &RenderPipelineDescriptor) -> Result<RenderPipelineState> {
+        let vertex = descriptor.vertex_function.as_ref().ok_or_else(|| Error::Pipeline("the descriptor has no vertex function".into()))?;
+        let fragment = descriptor.fragment_function.as_ref().ok_or_else(|| Error::Pipeline("the descriptor has no fragment function".into()))?;
+        if descriptor.color_attachments.len() > raster::MAX_COLOR_ATTACHMENTS {
+            return Err(Error::Pipeline(format!("a pipeline has at most {} colour attachments", raster::MAX_COLOR_ATTACHMENTS)));
+        }
+        let mut colors = [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS];
+        colors[..descriptor.color_attachments.len()].copy_from_slice(&descriptor.color_attachments);
+        let vertex = load_stage(vertex, Stage::Vertex)?;
+        let fragment = load_stage(fragment, Stage::Fragment)?;
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex, fragment, colors }) })
     }
 
     /// `newComputePipelineStateWithFunction:error:`
@@ -1974,6 +1988,8 @@ impl Drop for BlitCommandEncoder {
 struct RenderInner {
     vertex: (Module, EntryPoint),
     fragment: (Module, EntryPoint),
+    /// blending and write mask of each colour attachment
+    colors: [RenderPipelineColorAttachmentDescriptor; raster::MAX_COLOR_ATTACHMENTS],
 }
 
 /// `MTLRenderPipelineState`
@@ -1999,7 +2015,20 @@ struct StageBindings {
     textures: HashMap<u32, Texture>,
 }
 
-pub use crate::raster::{Compare, CullMode, Viewport, Winding};
+pub use crate::raster::{BlendFactor, BlendOperation, Compare, CullMode, Viewport, Winding};
+
+/// `MTLRenderPipelineColorAttachmentDescriptor` (with the write mask): blending and which channels
+/// of one colour attachment are written. The defaults are Metal's.
+pub type RenderPipelineColorAttachmentDescriptor = crate::raster::ColorState;
+
+/// `MTLRenderPipelineDescriptor`: the functions, and the colour state of each attachment (the index
+/// is the fragment function's `[[color(n)]]`; attachments past the end have the defaults).
+#[derive(Default)]
+pub struct RenderPipelineDescriptor {
+    pub vertex_function: Option<Function>,
+    pub fragment_function: Option<Function>,
+    pub color_attachments: Vec<RenderPipelineColorAttachmentDescriptor>,
+}
 
 /// `MTLDepthStencilDescriptor`: the depth half. There is no stencil yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2175,6 +2204,11 @@ impl RenderCommandEncoder {
         Ok(())
     }
 
+    /// `setBlendColorRed:green:blue:alpha:`: the colour of the `BlendColor` factors (default all zero)
+    pub fn set_blend_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
+        self.fixed.blend_color = [red, green, blue, alpha];
+    }
+
     /// `setCullMode:` (the default is `CullMode::None`)
     pub fn set_cull_mode(&mut self, mode: CullMode) {
         self.fixed.cull = mode;
@@ -2245,6 +2279,7 @@ impl RenderCommandEncoder {
     pub fn draw_triangles_instanced(&mut self, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
         let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
         let mut fixed = self.fixed;
+        fixed.colors = pipeline.inner.colors;
         // the depth test only exists when there is a depth attachment
         fixed.depth = match (&self.pass, self.depth_state) {
             (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),

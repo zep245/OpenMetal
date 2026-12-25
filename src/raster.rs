@@ -4,7 +4,8 @@
 //! clockwise triangles are front facing, pixels are sampled at their centres
 //! with the top-left rule, and depth outside 0..1 is clipped. Triangles are
 //! clipped against the near plane (and w > 0) before they are drawn, so they
-//! can reach behind the camera. There is no blending or multisampling.
+//! can reach behind the camera. Colours can be blended and masked per attachment; there is no
+//! multisampling.
 
 use crate::cpu::{fragment_outputs, run_function, run_quad, BufferSpace, ExecError, Res, TextureData, ThreadCtx, Val};
 use crate::ir::{EntryPoint, IoItem, Module};
@@ -80,6 +81,74 @@ pub struct Viewport {
     pub zfar: f64,
 }
 
+/// `MTLBlendFactor`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlendFactor {
+    Zero,
+    One,
+    SourceColor,
+    OneMinusSourceColor,
+    SourceAlpha,
+    OneMinusSourceAlpha,
+    DestinationColor,
+    OneMinusDestinationColor,
+    DestinationAlpha,
+    OneMinusDestinationAlpha,
+    SourceAlphaSaturated,
+    BlendColor,
+    OneMinusBlendColor,
+    BlendAlpha,
+    OneMinusBlendAlpha,
+}
+
+/// `MTLBlendOperation`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlendOperation {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    /// the smaller of the source and destination values (the factors are not used)
+    Min,
+    /// the larger of the source and destination values (the factors are not used)
+    Max,
+}
+
+/// What happens to the colour a fragment writes to one attachment
+/// (`MTLRenderPipelineColorAttachmentDescriptor`, and the write mask).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorState {
+    /// `blendingEnabled`
+    pub blending_enabled: bool,
+    pub source_rgb_blend_factor: BlendFactor,
+    pub destination_rgb_blend_factor: BlendFactor,
+    pub rgb_blend_operation: BlendOperation,
+    pub source_alpha_blend_factor: BlendFactor,
+    pub destination_alpha_blend_factor: BlendFactor,
+    pub alpha_blend_operation: BlendOperation,
+    /// `writeMask`: which of red, green, blue and alpha are written
+    pub write_mask: [bool; 4],
+}
+
+impl Default for ColorState {
+    /// Metal's defaults: no blending (when it is turned on: source One, destination Zero, Add), all
+    /// channels written.
+    fn default() -> ColorState {
+        ColorState {
+            blending_enabled: false,
+            source_rgb_blend_factor: BlendFactor::One,
+            destination_rgb_blend_factor: BlendFactor::Zero,
+            rgb_blend_operation: BlendOperation::Add,
+            source_alpha_blend_factor: BlendFactor::One,
+            destination_alpha_blend_factor: BlendFactor::Zero,
+            alpha_blend_operation: BlendOperation::Add,
+            write_mask: [true; 4],
+        }
+    }
+}
+
+/// How many colour attachments a pass can have.
+pub const MAX_COLOR_ATTACHMENTS: usize = 8;
+
 /// The fixed-function state of a draw call.
 #[derive(Debug, Clone, Copy)]
 pub struct Fixed {
@@ -91,12 +160,103 @@ pub struct Fixed {
     pub scissor: Option<[u32; 4]>,
     /// depth test (compare function, write enabled); `None`: no test and no writes
     pub depth: Option<(Compare, bool)>,
+    /// blending and write mask of each colour attachment, by `[[color(n)]]`
+    pub colors: [ColorState; MAX_COLOR_ATTACHMENTS],
+    /// `setBlendColorRed:green:blue:alpha:`
+    pub blend_color: [f32; 4],
 }
 
 impl Default for Fixed {
     fn default() -> Fixed {
-        Fixed { cull: CullMode::None, winding: Winding::Clockwise, viewport: None, scissor: None, depth: None }
+        Fixed {
+            cull: CullMode::None,
+            winding: Winding::Clockwise,
+            viewport: None,
+            scissor: None,
+            depth: None,
+            colors: [ColorState::default(); MAX_COLOR_ATTACHMENTS],
+            blend_color: [0.0; 4],
+        }
     }
+}
+
+/// The blend factor of the colour channels, for a source colour `s` and a destination colour `d`.
+fn factor_rgb(f: BlendFactor, s: [f32; 4], d: [f32; 4], bc: [f32; 4]) -> [f32; 3] {
+    let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+    let inv = |c: [f32; 3]| c.map(|x| 1.0 - x);
+    let all = |x: f32| [x; 3];
+    match f {
+        BlendFactor::Zero => all(0.0),
+        BlendFactor::One => all(1.0),
+        BlendFactor::SourceColor => rgb(s),
+        BlendFactor::OneMinusSourceColor => inv(rgb(s)),
+        BlendFactor::SourceAlpha => all(s[3]),
+        BlendFactor::OneMinusSourceAlpha => all(1.0 - s[3]),
+        BlendFactor::DestinationColor => rgb(d),
+        BlendFactor::OneMinusDestinationColor => inv(rgb(d)),
+        BlendFactor::DestinationAlpha => all(d[3]),
+        BlendFactor::OneMinusDestinationAlpha => all(1.0 - d[3]),
+        BlendFactor::SourceAlphaSaturated => all(s[3].min(1.0 - d[3])),
+        BlendFactor::BlendColor => rgb(bc),
+        BlendFactor::OneMinusBlendColor => inv(rgb(bc)),
+        BlendFactor::BlendAlpha => all(bc[3]),
+        BlendFactor::OneMinusBlendAlpha => all(1.0 - bc[3]),
+    }
+}
+
+/// The blend factor of the alpha channel: the colour factors use the alpha of their colour.
+fn factor_alpha(f: BlendFactor, s: [f32; 4], d: [f32; 4], bc: [f32; 4]) -> f32 {
+    match f {
+        BlendFactor::Zero => 0.0,
+        BlendFactor::One | BlendFactor::SourceAlphaSaturated => 1.0,
+        BlendFactor::SourceColor | BlendFactor::SourceAlpha => s[3],
+        BlendFactor::OneMinusSourceColor | BlendFactor::OneMinusSourceAlpha => 1.0 - s[3],
+        BlendFactor::DestinationColor | BlendFactor::DestinationAlpha => d[3],
+        BlendFactor::OneMinusDestinationColor | BlendFactor::OneMinusDestinationAlpha => 1.0 - d[3],
+        BlendFactor::BlendColor | BlendFactor::BlendAlpha => bc[3],
+        BlendFactor::OneMinusBlendColor | BlendFactor::OneMinusBlendAlpha => 1.0 - bc[3],
+    }
+}
+
+/// One channel: `s` and `d` are the source and destination values, `sf` and `df` their factors.
+fn combine(op: BlendOperation, s: f32, sf: f32, d: f32, df: f32) -> f32 {
+    match op {
+        BlendOperation::Add => s * sf + d * df,
+        BlendOperation::Subtract => s * sf - d * df,
+        BlendOperation::ReverseSubtract => d * df - s * sf,
+        BlendOperation::Min => s.min(d),
+        BlendOperation::Max => s.max(d),
+    }
+}
+
+/// Write the colour a fragment produced: blended with what is in the target, and only the channels
+/// the write mask lets through.
+fn write_color(target: &mut TextureData, x: i64, y: i64, mut src: [f32; 4], state: &ColorState, blend_color: [f32; 4]) -> Res<()> {
+    if !state.blending_enabled && state.write_mask == [true; 4] {
+        return target.write(x, y, src);
+    }
+    let dst = target.read(x, y)?;
+    let mut out = src;
+    if state.blending_enabled {
+        // a fixed-point target holds 0..1, and the source is clamped to it before it is blended
+        if target.format == crate::cpu::TexelFormat::Rgba8Unorm {
+            src = src.map(|c| c.clamp(0.0, 1.0));
+        }
+        let sf = factor_rgb(state.source_rgb_blend_factor, src, dst, blend_color);
+        let df = factor_rgb(state.destination_rgb_blend_factor, src, dst, blend_color);
+        for c in 0..3 {
+            out[c] = combine(state.rgb_blend_operation, src[c], sf[c], dst[c], df[c]);
+        }
+        let saf = factor_alpha(state.source_alpha_blend_factor, src, dst, blend_color);
+        let daf = factor_alpha(state.destination_alpha_blend_factor, src, dst, blend_color);
+        out[3] = combine(state.alpha_blend_operation, src[3], saf, dst[3], daf);
+    }
+    for c in 0..4 {
+        if !state.write_mask[c] {
+            out[c] = dst[c];
+        }
+    }
+    target.write(x, y, out)
 }
 
 /// What a draw writes into. Colour attachments are numbered like the fragment function's `[[color(n)]]`.
@@ -359,7 +519,11 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
                     let Some(colour) = out.colors.get(index) else { continue };
                     let c: Option<Vec<f32>> = colour.components().and_then(|c| c.iter().map(Val::as_f32).collect());
                     match c.as_deref() {
-                        Some(&[r, g, b, a]) => target.write(px, py, [r, g, b, a])?,
+                        Some(&[r, g, b, a]) => {
+                            let default = ColorState::default();
+                            let state = fixed.colors.get(*index as usize).unwrap_or(&default);
+                            write_color(target, px, py, [r, g, b, a], state, fixed.blend_color)?
+                        }
                         _ => return err("the colour output must be a float4 or half4"),
                     }
                 }
@@ -374,6 +538,29 @@ mod tests {
     use super::*;
     use crate::cpu::TexelFormat;
     use crate::metallib::Library;
+
+    #[test]
+    fn a_fixed_point_target_clamps_the_source_before_it_is_blended() {
+        let target = |format, data| TextureData { format, width: 1, height: 1, layers: 1, levels: 1, data };
+        let state = ColorState {
+            blending_enabled: true,
+            source_rgb_blend_factor: BlendFactor::One,
+            destination_rgb_blend_factor: BlendFactor::One,
+            rgb_blend_operation: BlendOperation::Subtract,
+            ..Default::default()
+        };
+        // source red 2.0 minus destination red 128/255. In an 8-bit target the source is clamped to 1.0
+        // first, so the result is 127/255 (unclamped it would be 1.5, stored as 255)
+        let mut t = target(TexelFormat::Rgba8Unorm, vec![128, 0, 0, 255]);
+        write_color(&mut t, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
+        assert_eq!(t.data[0], 127);
+        // in a float target nothing is clamped: 2.0 - 128/255
+        let bytes: Vec<u8> = [128.0f32 / 255.0, 0.0, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+        let mut f = target(TexelFormat::Rgba32Float, bytes);
+        write_color(&mut f, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
+        let red = f32::from_le_bytes(f.data[..4].try_into().unwrap());
+        assert!((red - (2.0 - 128.0 / 255.0)).abs() < 1e-6, "{red}");
+    }
 
     /// The sample shaders have no vertex colours that differ, so the vertices are made by hand.
     #[test]

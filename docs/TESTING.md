@@ -62,7 +62,7 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `tests/metallib.rs` | the container, hashes, bitcode, interface strings; damaged files never panic |
 | `tests/control_flow.rs` | branches and loops in the SPIR-V translator (small LLVM programs, checked with `spirv-val`) |
 | `tests/events.rs` | events and a command buffer that waits for one (including from another thread), listeners, timing and handlers, debug groups, `didModifyRange:`, fences on the blit, compute and render encoders, heaps (placement, reuse, running out) |
-| `tests/render.rs` | draw calls end to end: the sample triangle, scissor, viewport, culling and winding, the depth test and depth attachments, load and clear actions, several colour attachments with a depth output, instanced draws, checks of render pass descriptors |
+| `tests/render.rs` | draw calls end to end: the sample triangle, scissor, viewport, culling and winding, the depth test and depth attachments, load and clear actions, several colour attachments with a depth output, instanced draws, checks of render pass descriptors, blending (every factor and operation, separate colour and alpha equations, the blend colour, write masks, per-attachment state) and pipeline descriptors |
 | `tests/blit.rs` | the blit encoder: buffer and texture copies, fills, mipmap generation, argument checks |
 | `tests/parallel.rs` | threadgroups on several threads: same results as one thread (including a non-uniform edge group, threadgroup memory and barriers), errors from a worker, device atomics staying correct |
 | `tests/translate.rs` | entry point metadata; the optional SPIR-V translator; damaged bitcode |

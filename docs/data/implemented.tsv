@@ -45,7 +45,7 @@ MTLTexture	replaceRegion:mipmapLevel:withBytes:bytesPerRow:	Texture::replace	par
 MTLTexture	getBytes:bytesPerRow:fromRegion:mipmapLevel:	Texture::get_bytes	partial	whole texture only
 MTLComputeCommandEncoder	setTexture:atIndex:	ComputeCommandEncoder::set_texture	implemented	
 MTLTexture	replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:	Texture::replace_image	partial	whole images only
-MTLDevice	newRenderPipelineStateWithDescriptor:error:	Device::new_render_pipeline_state	partial	one vertex and one fragment function; no descriptor object
+MTLDevice	newRenderPipelineStateWithDescriptor:error:	Device::new_render_pipeline_state_with_descriptor	partial	functions and the colour attachments' blending and write mask; no vertex descriptor, sample count or depth/stencil formats (also Device::new_render_pipeline_state for two functions)
 MTLCommandBuffer	renderCommandEncoderWithDescriptor:	CommandBuffer::new_render_command_encoder	partial	one colour attachment, cleared and stored
 MTLRenderCommandEncoder	setRenderPipelineState:	RenderCommandEncoder::set_render_pipeline_state	implemented	
 MTLRenderCommandEncoder	setVertexBuffer:offset:atIndex:	RenderCommandEncoder::set_vertex_buffer	implemented	
@@ -113,3 +113,15 @@ MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:instanceCount:	Re
 MTLDevice	newDepthStencilStateWithDescriptor:	Device::new_depth_stencil_state	partial	depth only: no stencil
 MTLDepthStencilDescriptor	depthCompareFunction	DepthStencilDescriptor::depth_compare	implemented	a struct field
 MTLDepthStencilDescriptor	depthWriteEnabled	DepthStencilDescriptor::depth_write_enabled	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	blendingEnabled	RenderPipelineColorAttachmentDescriptor::blending_enabled	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	sourceRGBBlendFactor	RenderPipelineColorAttachmentDescriptor::source_rgb_blend_factor	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	destinationRGBBlendFactor	RenderPipelineColorAttachmentDescriptor::destination_rgb_blend_factor	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	rgbBlendOperation	RenderPipelineColorAttachmentDescriptor::rgb_blend_operation	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	sourceAlphaBlendFactor	RenderPipelineColorAttachmentDescriptor::source_alpha_blend_factor	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	destinationAlphaBlendFactor	RenderPipelineColorAttachmentDescriptor::destination_alpha_blend_factor	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	alphaBlendOperation	RenderPipelineColorAttachmentDescriptor::alpha_blend_operation	implemented	a struct field
+MTLRenderPipelineColorAttachmentDescriptor	writeMask	RenderPipelineColorAttachmentDescriptor::write_mask	implemented	a struct field; four flags for red, green, blue and alpha
+MTLRenderPipelineDescriptor	vertexFunction	RenderPipelineDescriptor::vertex_function	implemented	a struct field
+MTLRenderPipelineDescriptor	fragmentFunction	RenderPipelineDescriptor::fragment_function	implemented	a struct field
+MTLRenderPipelineDescriptor	colorAttachments	RenderPipelineDescriptor::color_attachments	partial	a list of up to 8 attachment descriptors
+MTLRenderCommandEncoder	setBlendColorRed:green:blue:alpha:	RenderCommandEncoder::set_blend_color	implemented	

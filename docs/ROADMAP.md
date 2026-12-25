@@ -17,6 +17,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Blit command encoder: buffer copy and fill, and texture copies (2D textures and arrays).
 - The render command encoder on top of the rasterizer: several colour attachments and a depth attachment,
   viewport, scissor, culling, winding, depth test and instanced draws.
+- Blending and write masks per colour attachment (`RenderPipelineDescriptor`).
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
 
@@ -36,7 +37,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 6. **Textures and samplers**: `MTLTexture`, descriptors, pixel formats, the
    `air.sample_texture_*` and `air.read_texture_*` functions, filtering.
 7. **Render pipelines and a software rasterizer** (triangle lists, clipping,
-   interpolation, depth test and render passes are done): blending, stencil,
+   interpolation, depth test, blending and render passes are done): stencil,
    other primitive types (strips, lines, points), indexed draws, vertex
    descriptors, multisampling.
 8. **Render command encoder, rest**: the pieces above, then indirect draws,

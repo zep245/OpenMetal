@@ -328,3 +328,232 @@ fn render_pass_descriptors_are_checked() {
     assert!(e.set_fragment_texture(&c4, 0).is_ok());
     e.end_encoding();
 }
+
+// ------------------------------------------------------------------------- blending
+
+fn pipeline_with(s: &Setup, colors: Vec<RenderPipelineColorAttachmentDescriptor>) -> RenderPipelineState {
+    let library = s.device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let descriptor = RenderPipelineDescriptor {
+        vertex_function: Some(library.new_function("vs").unwrap()),
+        fragment_function: Some(library.new_function("fs").unwrap()),
+        color_attachments: colors,
+    };
+    s.device.new_render_pipeline_state_with_descriptor(&descriptor).unwrap()
+}
+
+fn float_pixel(t: &Texture, x: usize, y: usize) -> [f32; 4] {
+    let b = t.get_bytes();
+    std::array::from_fn(|c| f32::from_le_bytes(b[((y * 8 + x) * 4 + c) * 4..][..4].try_into().unwrap()))
+}
+
+/// Draw the red sample triangle, colour (1, 0, 0, 1), into an 8x8 float target cleared to `clear`;
+/// `draws` times, with the blend colour `blend_color`. Returns the pixel at (3, 3), inside it.
+fn blended(s: &Setup, state: RenderPipelineColorAttachmentDescriptor, clear: [f32; 4], blend_color: [f32; 4], draws: usize) -> [f32; 4] {
+    let target = s.device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
+    let pipeline = pipeline_with(s, vec![state]);
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, clear).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.set_blend_color(blend_color[0], blend_color[1], blend_color[2], blend_color[3]);
+    for _ in 0..draws {
+        e.draw_triangles(0, 3).unwrap();
+    }
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    assert_eq!(float_pixel(&target, 0, 0), clear, "outside the triangle nothing changes");
+    float_pixel(&target, 3, 3)
+}
+
+fn close(a: [f32; 4], b: [f32; 4]) {
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6), "{a:?} != {b:?}");
+}
+
+fn add(src: BlendFactor, dst: BlendFactor) -> RenderPipelineColorAttachmentDescriptor {
+    RenderPipelineColorAttachmentDescriptor {
+        blending_enabled: true,
+        source_rgb_blend_factor: src,
+        destination_rgb_blend_factor: dst,
+        rgb_blend_operation: BlendOperation::Add,
+        source_alpha_blend_factor: src,
+        destination_alpha_blend_factor: dst,
+        alpha_blend_operation: BlendOperation::Add,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_blend_factor() {
+    let s = setup();
+    // source (1, 0, 0, 1) is multiplied by Zero and added to the destination (0.2, 0.4, 0.6, 0.8)
+    // times the factor, so the result shows the factor applied to the destination
+    let (clear, bc) = ([0.2, 0.4, 0.6, 0.8], [0.1, 0.2, 0.3, 0.4]);
+    let cases: [(BlendFactor, [f32; 4]); 15] = [
+        (BlendFactor::Zero, [0.0, 0.0, 0.0, 0.0]),
+        (BlendFactor::One, [0.2, 0.4, 0.6, 0.8]),
+        (BlendFactor::SourceColor, [0.2, 0.0, 0.0, 0.8]),
+        (BlendFactor::OneMinusSourceColor, [0.0, 0.4, 0.6, 0.0]),
+        (BlendFactor::SourceAlpha, [0.2, 0.4, 0.6, 0.8]),
+        (BlendFactor::OneMinusSourceAlpha, [0.0, 0.0, 0.0, 0.0]),
+        (BlendFactor::DestinationColor, [0.04, 0.16, 0.36, 0.64]),
+        (BlendFactor::OneMinusDestinationColor, [0.16, 0.24, 0.24, 0.16]),
+        (BlendFactor::DestinationAlpha, [0.16, 0.32, 0.48, 0.64]),
+        (BlendFactor::OneMinusDestinationAlpha, [0.04, 0.08, 0.12, 0.16]),
+        (BlendFactor::SourceAlphaSaturated, [0.04, 0.08, 0.12, 0.8]), // min(1, 1 - 0.8) on colour, 1 on alpha
+        (BlendFactor::BlendColor, [0.02, 0.08, 0.18, 0.32]),
+        (BlendFactor::OneMinusBlendColor, [0.18, 0.32, 0.42, 0.48]),
+        (BlendFactor::BlendAlpha, [0.08, 0.16, 0.24, 0.32]),
+        (BlendFactor::OneMinusBlendAlpha, [0.12, 0.24, 0.36, 0.48]),
+    ];
+    for (factor, want) in cases {
+        let got = blended(&s, add(BlendFactor::Zero, factor), clear, bc, 1);
+        close(got, want);
+    }
+    // and on the source side: Zero on the destination leaves source * factor
+    close(blended(&s, add(BlendFactor::BlendColor, BlendFactor::Zero), clear, bc, 1), [0.1, 0.0, 0.0, 0.4]);
+    close(blended(&s, add(BlendFactor::DestinationColor, BlendFactor::Zero), clear, bc, 1), [0.2, 0.0, 0.0, 0.8]);
+}
+
+#[test]
+fn every_blend_operation() {
+    let s = setup();
+    let clear = [0.25, 0.5, 0.75, 0.5];
+    let with = |op| RenderPipelineColorAttachmentDescriptor { rgb_blend_operation: op, alpha_blend_operation: op, ..add(BlendFactor::One, BlendFactor::One) };
+    // source is (1, 0, 0, 1); the target is a float format, so nothing is clamped
+    close(blended(&s, with(BlendOperation::Add), clear, [0.0; 4], 1), [1.25, 0.5, 0.75, 1.5]);
+    close(blended(&s, with(BlendOperation::Subtract), clear, [0.0; 4], 1), [0.75, -0.5, -0.75, 0.5]);
+    close(blended(&s, with(BlendOperation::ReverseSubtract), clear, [0.0; 4], 1), [-0.75, 0.5, 0.75, -0.5]);
+    close(blended(&s, with(BlendOperation::Min), clear, [0.0; 4], 1), [0.25, 0.0, 0.0, 0.5]);
+    close(blended(&s, with(BlendOperation::Max), clear, [0.0; 4], 1), [1.0, 0.5, 0.75, 1.0]);
+    // min and max do not use the factors
+    let zero_factors = RenderPipelineColorAttachmentDescriptor { rgb_blend_operation: BlendOperation::Max, alpha_blend_operation: BlendOperation::Min, ..add(BlendFactor::Zero, BlendFactor::Zero) };
+    close(blended(&s, zero_factors, clear, [0.0; 4], 1), [1.0, 0.5, 0.75, 0.5]);
+    // draws accumulate: two additive draws on a black target
+    close(blended(&s, add(BlendFactor::One, BlendFactor::One), [0.0; 4], [0.0; 4], 2), [2.0, 0.0, 0.0, 2.0]);
+}
+
+#[test]
+fn colour_and_alpha_have_their_own_equations() {
+    let s = setup();
+    let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    // colour: source * blend colour + destination * (1 - blend colour); alpha: source - destination
+    let state = RenderPipelineColorAttachmentDescriptor {
+        blending_enabled: true,
+        source_rgb_blend_factor: BlendFactor::BlendColor,
+        destination_rgb_blend_factor: BlendFactor::OneMinusBlendColor,
+        rgb_blend_operation: BlendOperation::Add,
+        source_alpha_blend_factor: BlendFactor::One,
+        destination_alpha_blend_factor: BlendFactor::One,
+        alpha_blend_operation: BlendOperation::Subtract,
+        ..Default::default()
+    };
+    let pipeline = pipeline_with(&s, vec![state]);
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.0, 0.0, 1.0, 0.5]).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.set_blend_color(0.5, 0.25, 0.75, 0.5);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    let p = target.get_bytes();
+    // r = 1 * 0.5 + 0 * 0.5 = 0.5 -> 128 (127.5 rounds to even); g = 0; b = 0 * 0.75 + 1 * 0.25 -> 64;
+    // a = 1 * 1 - 1 * (128/255), the stored clear alpha: 127/255 (the colour factors would give 0 or 191)
+    assert_eq!(p[(3 * 8 + 3) * 4..][..4], [128, 0, 64, 127]);
+    assert_eq!(p[..4], [0, 0, 255, 128], "outside the triangle");
+}
+
+#[test]
+fn a_fixed_point_target_stores_values_above_one_as_one() {
+    let s = setup();
+    let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    // Add with One/One and a destination of 0.5: red 1.0 + 0.5 would be 1.5 and is stored as 1.0
+    let pipeline = pipeline_with(&s, vec![add(BlendFactor::One, BlendFactor::One)]);
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.5, 0.5, 0.5, 0.5]).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(target.get_bytes()[(3 * 8 + 3) * 4..][..4], [255, 128, 128, 255]);
+}
+
+#[test]
+fn the_write_mask_keeps_the_other_channels() {
+    let s = setup();
+    let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    // no blending: only red and blue are written
+    let state = RenderPipelineColorAttachmentDescriptor { write_mask: [true, false, true, false], ..Default::default() };
+    let pipeline = pipeline_with(&s, vec![state]);
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.2, 0.4, 0.6, 0.8]).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    let p = target.get_bytes();
+    assert_eq!(p[(3 * 8 + 3) * 4..][..4], [255, 102, 0, 204], "red and blue are the source's, green and alpha stay");
+    assert_eq!(p[..4], [51, 102, 153, 204]);
+    // a mask that writes nothing leaves the picture as it was cleared
+    let none = pipeline_with(&s, vec![RenderPipelineColorAttachmentDescriptor { write_mask: [false; 4], ..Default::default() }]);
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.2, 0.4, 0.6, 0.8]).unwrap();
+    e.set_render_pipeline_state(&none);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert!(target.get_bytes().chunks(4).all(|c| c == [51, 102, 153, 204]));
+}
+
+#[test]
+fn blending_off_ignores_the_factors() {
+    let s = setup();
+    // the factors say "drop the source", but blending is not enabled
+    let state = RenderPipelineColorAttachmentDescriptor { blending_enabled: false, ..add(BlendFactor::Zero, BlendFactor::One) };
+    close(blended(&s, state, [0.2, 0.4, 0.6, 0.8], [0.0; 4], 1), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn each_attachment_has_its_own_blend_state() {
+    let s = setup();
+    let vs_lib = s.device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let fs_lib = s.device.new_library_with_data(include_bytes!("data/samples/23_render_outputs.metallib")).unwrap();
+    // colour(0) is plain; colour(1) (written as (0, 0, 0, 1)) is added to what is there
+    let descriptor = RenderPipelineDescriptor {
+        vertex_function: Some(vs_lib.new_function("vs").unwrap()),
+        fragment_function: Some(fs_lib.new_function("fs_outputs").unwrap()),
+        color_attachments: vec![RenderPipelineColorAttachmentDescriptor::default(), add(BlendFactor::One, BlendFactor::One)],
+    };
+    let pipeline = s.device.new_render_pipeline_state_with_descriptor(&descriptor).unwrap();
+    let c0 = s.device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
+    let c1 = s.device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
+    let mut pass = RenderPassDescriptor::default();
+    pass.set_color_attachment(0, &c0, Some([0.5; 4]));
+    pass.set_color_attachment(1, &c1, Some([0.5; 4]));
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder_with_descriptor(&pass).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.set_front_facing_winding(Winding::CounterClockwise);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    close(float_pixel(&c0, 3, 3), [1.0, 0.0, 0.0, 1.0]); // replaced
+    close(float_pixel(&c1, 3, 3), [0.5, 0.5, 0.5, 1.5]); // (0, 0, 0, 1) + (0.5, 0.5, 0.5, 0.5)
+}
+
+#[test]
+fn pipeline_descriptors_are_checked() {
+    let s = setup();
+    let library = s.device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let with = |colors: usize, vertex: bool, fragment: bool| RenderPipelineDescriptor {
+        vertex_function: vertex.then(|| library.new_function("vs").unwrap()),
+        fragment_function: fragment.then(|| library.new_function("fs").unwrap()),
+        color_attachments: vec![RenderPipelineColorAttachmentDescriptor::default(); colors],
+    };
+    assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, true, true)).is_ok());
+    assert!(s.device.new_render_pipeline_state_with_descriptor(&with(8, true, true)).is_ok());
+    assert!(s.device.new_render_pipeline_state_with_descriptor(&with(9, true, true)).is_err());
+    assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, false, true)).is_err());
+    assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, true, false)).is_err());
+}

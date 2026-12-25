@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **113** of them (6.2%).
+OpenMetal implements **125** of them (6.8%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -61,7 +61,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLTexture` | `getBytes:bytesPerRow:fromRegion:mipmapLevel:` | `Texture::get_bytes` | partial | whole texture only |
 | `MTLComputeCommandEncoder` | `setTexture:atIndex:` | `ComputeCommandEncoder::set_texture` | implemented |  |
 | `MTLTexture` | `replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:` | `Texture::replace_image` | partial | whole images only |
-| `MTLDevice` | `newRenderPipelineStateWithDescriptor:error:` | `Device::new_render_pipeline_state` | partial | one vertex and one fragment function; no descriptor object |
+| `MTLDevice` | `newRenderPipelineStateWithDescriptor:error:` | `Device::new_render_pipeline_state_with_descriptor` | partial | functions and the colour attachments' blending and write mask; no vertex descriptor, sample count or depth/stencil formats (also Device::new_render_pipeline_state for two functions) |
 | `MTLCommandBuffer` | `renderCommandEncoderWithDescriptor:` | `CommandBuffer::new_render_command_encoder` | partial | one colour attachment, cleared and stored |
 | `MTLRenderCommandEncoder` | `setRenderPipelineState:` | `RenderCommandEncoder::set_render_pipeline_state` | implemented |  |
 | `MTLRenderCommandEncoder` | `setVertexBuffer:offset:atIndex:` | `RenderCommandEncoder::set_vertex_buffer` | implemented |  |
@@ -128,16 +128,28 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDevice` | `newDepthStencilStateWithDescriptor:` | `Device::new_depth_stencil_state` | partial | depth only: no stencil |
 | `MTLDepthStencilDescriptor` | `depthCompareFunction` | `DepthStencilDescriptor::depth_compare` | implemented | a struct field |
 | `MTLDepthStencilDescriptor` | `depthWriteEnabled` | `DepthStencilDescriptor::depth_write_enabled` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `blendingEnabled` | `RenderPipelineColorAttachmentDescriptor::blending_enabled` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `sourceRGBBlendFactor` | `RenderPipelineColorAttachmentDescriptor::source_rgb_blend_factor` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `destinationRGBBlendFactor` | `RenderPipelineColorAttachmentDescriptor::destination_rgb_blend_factor` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `rgbBlendOperation` | `RenderPipelineColorAttachmentDescriptor::rgb_blend_operation` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `sourceAlphaBlendFactor` | `RenderPipelineColorAttachmentDescriptor::source_alpha_blend_factor` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `destinationAlphaBlendFactor` | `RenderPipelineColorAttachmentDescriptor::destination_alpha_blend_factor` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `alphaBlendOperation` | `RenderPipelineColorAttachmentDescriptor::alpha_blend_operation` | implemented | a struct field |
+| `MTLRenderPipelineColorAttachmentDescriptor` | `writeMask` | `RenderPipelineColorAttachmentDescriptor::write_mask` | implemented | a struct field; four flags for red, green, blue and alpha |
+| `MTLRenderPipelineDescriptor` | `vertexFunction` | `RenderPipelineDescriptor::vertex_function` | implemented | a struct field |
+| `MTLRenderPipelineDescriptor` | `fragmentFunction` | `RenderPipelineDescriptor::fragment_function` | implemented | a struct field |
+| `MTLRenderPipelineDescriptor` | `colorAttachments` | `RenderPipelineDescriptor::color_attachments` | partial | a list of up to 8 attachment descriptors |
+| `MTLRenderCommandEncoder` | `setBlendColorRed:green:blue:alpha:` | `RenderCommandEncoder::set_blend_color` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 13 |
+| Render pipelines and render encoding | 22 | 354 | 17 |
 | Device and other | 18 | 212 | 17 |
 | Command queues, buffers and encoders | 23 | 204 | 37 |
-| Textures, samplers and pixel formats | 30 | 166 | 8 |
+| Textures, samplers and pixel formats | 30 | 166 | 16 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 22 |
 | Compute pipelines and compute encoding | 9 | 99 | 12 |
@@ -325,7 +337,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 13 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 14 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
@@ -334,10 +346,10 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderPassSampleBufferAttachmentDescriptor` | interface | 5 | 0 | MTLRenderPass.h |
 | `MTLRenderPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDescriptor` | interface | 19 | 0 | MTLRenderPass.h |
-| `MTLRenderPipelineColorAttachmentDescriptor` | interface | 9 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineColorAttachmentDescriptor` | interface | 9 | 8 | MTLRenderPipeline.h |
 | `MTLLogicalToPhysicalColorAttachmentMap` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineReflection` | interface | 8 | 0 | MTLRenderPipeline.h |
-| `MTLRenderPipelineDescriptor` | interface | 35 | 0 | MTLRenderPipeline.h |
+| `MTLRenderPipelineDescriptor` | interface | 35 | 3 | MTLRenderPipeline.h |
 | `MTLRenderPipelineFunctionsDescriptor` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineState` | protocol | 26 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPipeline.h |
