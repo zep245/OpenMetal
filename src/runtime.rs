@@ -2104,13 +2104,60 @@ impl RenderPassDescriptor {
     }
 }
 
+/// `MTLIndexType`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexType {
+    UInt16,
+    UInt32,
+}
+
+impl IndexType {
+    /// Bytes of one index.
+    pub fn size(self) -> usize {
+        match self {
+            IndexType::UInt16 => 2,
+            IndexType::UInt32 => 4,
+        }
+    }
+}
+
+/// The values in the bytes of an index buffer (little-endian, as on Apple's hardware).
+fn decode_indices(bytes: &[u8], ty: IndexType) -> Vec<u32> {
+    match ty {
+        IndexType::UInt16 => bytes.chunks_exact(2).map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))).collect(),
+        IndexType::UInt32 => bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn indices_are_little_endian_and_full_width() {
+        assert_eq!(decode_indices(&[1, 0, 0xFF, 0xFF, 0x34, 0x12], IndexType::UInt16), vec![1, 65535, 0x1234]);
+        let b: Vec<u8> = [0u32, 7, 65_536, 0x0102_0304, u32::MAX].iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_eq!(decode_indices(&b, IndexType::UInt32), vec![0, 7, 65_536, 0x0102_0304, u32::MAX]);
+        // a partial index at the end is not an index
+        assert_eq!(decode_indices(&[1, 0, 2], IndexType::UInt16), vec![1]);
+        assert_eq!(decode_indices(&[1, 0, 0, 0, 2, 0, 0], IndexType::UInt32), vec![1]);
+    }
+}
+
+/// Which vertices a draw call shades.
+enum Vertices {
+    /// `drawPrimitives:vertexStart:vertexCount:`
+    Range { start: u32, count: u32 },
+    /// `drawIndexedPrimitives:...`: the indices are read when the command buffer runs
+    Indexed { buffer: Buffer, offset: usize, ty: IndexType, count: usize },
+}
+
 struct DrawCall {
     pipeline: RenderPipelineState,
     vertex: StageBindings,
     fragment: StageBindings,
     fixed: raster::Fixed,
-    start: u32,
-    count: u32,
+    vertices: Vertices,
     instances: u32,
 }
 
@@ -2152,7 +2199,15 @@ impl RenderPass {
             let mut vs = raster::StageInput { module: &inner.vertex.0, entry: &inner.vertex.1, bufs: &mut vertex.space, offsets: &vertex.offsets };
             let mut fs = raster::StageInput { module: &inner.fragment.0, entry: &inner.fragment.1, bufs: &mut fragment.space, offsets: &fragment.offsets };
             let mut targets = raster::Targets { colors: colors.iter_mut().map(|(i, t)| (*i, t)).collect(), depth: depth.as_mut(), width: self.width, height: self.height };
-            raster::draw_triangles(&mut vs, &mut fs, &mut targets, &draw.fixed, draw.start, draw.count, draw.instances).map_err(exec)?;
+            match &draw.vertices {
+                Vertices::Range { start, count } => raster::draw_triangles(&mut vs, &mut fs, &mut targets, &draw.fixed, *start, *count, draw.instances),
+                Vertices::Indexed { buffer, offset, ty, count } => {
+                    let bytes = buffer.read_bytes(*offset, count * ty.size()).map_err(|e| Error::Execution(format!("the index buffer: {e}")))?;
+                    let ids = decode_indices(&bytes, *ty);
+                    raster::draw_triangle_list(&mut vs, &mut fs, &mut targets, &draw.fixed, &ids, draw.instances)
+                }
+            }
+            .map_err(exec)?;
             // the two stages have separate copies, so vertex writes would be lost
             if vertex.changed() {
                 return Err(Error::Execution("vertex functions that write buffers are not supported yet".into()));
@@ -2285,7 +2340,40 @@ impl RenderCommandEncoder {
             (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),
             _ => None,
         };
-        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, start: vertex_start, count: vertex_count, instances: instance_count };
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, vertices: Vertices::Range { start: vertex_start, count: vertex_count }, instances: instance_count };
+        if let Some(pass) = &mut self.pass {
+            pass.draws.push(draw);
+        }
+        Ok(())
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` for triangle lists.
+    pub fn draw_indexed_triangles(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize) -> Result<()> {
+        self.draw_indexed_triangles_instanced(index_count, index_type, index_buffer, index_buffer_offset, 1)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` for
+    /// triangle lists. Each index is the `[[vertex_id]]` of a vertex; every three make a triangle. The
+    /// offset must be a multiple of the index size and the indices must lie inside the buffer. The
+    /// indices are read when the command buffer runs, not now. (The variants with `baseVertex` and
+    /// `baseInstance` are not implemented.)
+    pub fn draw_indexed_triangles_instanced(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
+        let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
+        if index_buffer_offset % index_type.size() != 0 {
+            return invalid("the index buffer offset must be a multiple of the index size");
+        }
+        let end = index_count.checked_mul(index_type.size()).and_then(|n| n.checked_add(index_buffer_offset));
+        if end.map_or(true, |e| e > index_buffer.length()) {
+            return invalid("the indices are outside the index buffer");
+        }
+        let mut fixed = self.fixed;
+        fixed.colors = pipeline.inner.colors;
+        fixed.depth = match (&self.pass, self.depth_state) {
+            (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),
+            _ => None,
+        };
+        let vertices = Vertices::Indexed { buffer: index_buffer.clone(), offset: index_buffer_offset, ty: index_type, count: index_count };
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, vertices, instances: instance_count };
         if let Some(pass) = &mut self.pass {
             pass.draws.push(draw);
         }

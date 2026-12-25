@@ -557,3 +557,140 @@ fn pipeline_descriptors_are_checked() {
     assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, false, true)).is_err());
     assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, true, false)).is_err());
 }
+
+// ------------------------------------------------------------------------ indexed draws
+
+fn u16s(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn u32s(v: &[u32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn draw_indexed(s: &Setup, target: &Texture, cull: CullMode, bytes: &[u8], offset: usize, ty: IndexType, count: usize) -> CommandBuffer {
+    let indices = s.device.new_buffer_with_bytes(bytes, StorageMode::Shared).unwrap();
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(target, [0.0, 0.0, 1.0, 1.0]).unwrap();
+    e.set_render_pipeline_state(&s.pipeline);
+    e.set_cull_mode(cull);
+    e.draw_indexed_triangles(count, ty, &indices, offset).unwrap();
+    e.end_encoding();
+    cb.commit();
+    cb
+}
+
+#[test]
+fn indices_choose_the_vertices_and_their_order() {
+    let s = setup();
+    let drawn = |bytes: &[u8], offset, ty, count, cull| {
+        let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+        let cb = draw_indexed(&s, &target, cull, bytes, offset, ty, count);
+        assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+        picture(&target) == TRIANGLE
+    };
+    // 0, 1, 2 is the order the plain draw uses, which is a back face; 0, 2, 1 is the other way round
+    assert!(drawn(&u16s(&[0, 1, 2]), 0, IndexType::UInt16, 3, CullMode::None));
+    assert!(!drawn(&u16s(&[0, 1, 2]), 0, IndexType::UInt16, 3, CullMode::Back));
+    assert!(drawn(&u16s(&[0, 2, 1]), 0, IndexType::UInt16, 3, CullMode::Back));
+    assert!(!drawn(&u16s(&[0, 2, 1]), 0, IndexType::UInt16, 3, CullMode::Front));
+    // 32-bit indices, and a rotation of the same triangle is the same triangle
+    assert!(drawn(&u32s(&[1, 2, 0]), 0, IndexType::UInt32, 3, CullMode::Back) == false);
+    assert!(drawn(&u32s(&[2, 0, 1]), 0, IndexType::UInt32, 3, CullMode::Front));
+    // an offset into the buffer: 4 bytes of 16-bit padding, then the indices; and one index too many
+    assert!(drawn(&u16s(&[9, 9, 0, 2, 1, 7]), 4, IndexType::UInt16, 3, CullMode::Back));
+    assert!(drawn(&u32s(&[9, 0, 2, 1]), 4, IndexType::UInt32, 3, CullMode::Back));
+    // fewer than three indices, or none: nothing to draw
+    assert!(!drawn(&u16s(&[0, 1, 2]), 0, IndexType::UInt16, 2, CullMode::None));
+    assert!(!drawn(&u16s(&[0, 1, 2]), 0, IndexType::UInt16, 0, CullMode::None));
+}
+
+#[test]
+fn the_primitive_id_counts_triangles_of_the_index_list() {
+    let s = setup();
+    let vs_lib = s.device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let fs_lib = s.device.new_library_with_data(include_bytes!("data/samples/23_render_outputs.metallib")).unwrap();
+    let pipeline = s.device.new_render_pipeline_state(&vs_lib.new_function("vs").unwrap(), &fs_lib.new_function("fs_outputs").unwrap()).unwrap();
+    // fs_outputs writes (primitive_id, 0, 0, 1) to colour(1); the same triangle twice, so the second wins
+    let run = |count: usize| {
+        let c0 = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+        let c1 = s.device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
+        let mut pass = RenderPassDescriptor::default();
+        pass.set_color_attachment(0, &c0, Some([0.0; 4]));
+        pass.set_color_attachment(1, &c1, Some([0.5; 4]));
+        let indices = s.device.new_buffer_with_bytes(&u16s(&[0, 1, 2, 0, 1, 2, 0, 1, 2]), StorageMode::Shared).unwrap();
+        let cb = s.queue.new_command_buffer();
+        let mut e = cb.new_render_command_encoder_with_descriptor(&pass).unwrap();
+        e.set_render_pipeline_state(&pipeline);
+        e.draw_indexed_triangles(count, IndexType::UInt16, &indices, 0).unwrap();
+        e.end_encoding();
+        cb.commit();
+        assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+        float_pixel(&c1, 3, 3)
+    };
+    close(run(3), [0.0, 0.0, 0.0, 1.0]);
+    close(run(6), [1.0, 0.0, 0.0, 1.0]);
+    close(run(9), [2.0, 0.0, 0.0, 1.0]);
+    close(run(7), [1.0, 0.0, 0.0, 1.0]); // 7 indices: two whole triangles (primitive 1 is the last), the seventh is ignored
+}
+
+#[test]
+fn an_indexed_instanced_quad_has_no_gap_on_its_diagonal() {
+    let device = Device::system_default();
+    let queue = device.new_command_queue();
+    let vs_lib = device.new_library_with_data(include_bytes!("data/samples/10_packed_and_instances.metallib")).unwrap();
+    let fs_lib = device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let pipeline = device.new_render_pipeline_state(&vs_lib.new_function("vs_inst").unwrap(), &fs_lib.new_function("fs").unwrap()).unwrap();
+    let target = device.new_texture_2d(PixelFormat::Rgba8Unorm, 16, 16).unwrap();
+    // four corners and two triangles; the corners are numbered bottom left, top left, bottom right, top right
+    let corners: Vec<u8> = [-0.3f32, -0.3, 0.0, -0.3, 0.3, 0.0, 0.3, -0.3, 0.0, 0.3, 0.3, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    let offsets: Vec<u8> = [-0.5f32, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    let (pos, off) = (device.new_buffer_with_bytes(&corners, StorageMode::Shared).unwrap(), device.new_buffer_with_bytes(&offsets, StorageMode::Shared).unwrap());
+    let indices = device.new_buffer_with_bytes(&u32s(&[0, 1, 2, 2, 1, 3]), StorageMode::Shared).unwrap();
+    let cb = queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.0, 0.0, 0.0, 1.0]).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.set_vertex_buffer(&off, 0, 0).unwrap();
+    e.set_vertex_buffer(&pos, 0, 1).unwrap();
+    e.draw_indexed_triangles_instanced(6, IndexType::UInt32, &indices, 0, 2).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    let p = target.get_bytes();
+    let px = |x: usize, y: usize| p[(y * 16 + x) * 4..][..4].to_vec();
+    // each quad covers x 2..=5 (instance 0) or 10..=13 (instance 1), and y 6..=9: 16 pixels each
+    for y in 0..16 {
+        for x in 0..16 {
+            let want = match (x, y) {
+                (2..=5, 6..=9) => vec![0, 128, 64, 255],
+                (10..=13, 6..=9) => vec![26, 128, 64, 255],
+                _ => vec![0, 0, 0, 255],
+            };
+            assert_eq!(px(x, y), want, "pixel ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn indexed_draws_check_their_arguments() {
+    let s = setup();
+    let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let buf = s.device.new_buffer_with_bytes(&[0u8; 24], StorageMode::Shared).unwrap();
+    let cb = s.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.0; 4]).unwrap();
+    // without a pipeline
+    assert!(e.draw_indexed_triangles(3, IndexType::UInt16, &buf, 0).is_err());
+    e.set_render_pipeline_state(&s.pipeline);
+    assert!(e.draw_indexed_triangles(3, IndexType::UInt16, &buf, 0).is_ok());
+    assert!(e.draw_indexed_triangles(12, IndexType::UInt16, &buf, 0).is_ok(), "exactly to the end");
+    assert!(e.draw_indexed_triangles(13, IndexType::UInt16, &buf, 0).is_err(), "one index too many");
+    assert!(e.draw_indexed_triangles(5, IndexType::UInt32, &buf, 4).is_ok(), "4 + 5 * 4 is exactly the end");
+    assert!(e.draw_indexed_triangles(6, IndexType::UInt32, &buf, 4).is_err(), "one more index than there is room for");
+    assert!(e.draw_indexed_triangles(6, IndexType::UInt32, &buf, 8).is_err(), "offset + indices past the end");
+    assert!(e.draw_indexed_triangles(3, IndexType::UInt16, &buf, 1).is_err(), "odd offset for 16-bit indices");
+    assert!(e.draw_indexed_triangles(3, IndexType::UInt32, &buf, 2).is_err(), "offset not a multiple of 4");
+    assert!(e.draw_indexed_triangles(usize::MAX, IndexType::UInt16, &buf, 0).is_err(), "overflow");
+    assert!(e.draw_indexed_triangles(3, IndexType::UInt16, &buf, usize::MAX - 1).is_err(), "overflow of the offset");
+    assert_eq!((IndexType::UInt16.size(), IndexType::UInt32.size()), (2, 4));
+    e.end_encoding();
+}

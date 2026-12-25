@@ -8,20 +8,25 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Decode types, constants, instructions and shader metadata.
 - Metal memory layout, checked against Apple's own numbers.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
-- Metal-style API for the compute path (38 Metal members).
+- Metal-style API (127 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
+  compute and render pipelines, queues, command buffers and the compute, blit and render encoders.
+- Textures and samplers on the CPU backend: 2D, 2D array, cube and depth textures in three pixel formats
+  (RGBA8 unorm, RGBA32 float, depth32 float), `sample` (levels, bias, gradients, offsets, compare), `read`, `write`.
 - Threadgroup memory (argument and static) and barriers, with a cooperative
   scheduler; the common atomics including compare-exchange (global and
   threadgroup); SIMD-group functions (sum, min, max, prefix sums, broadcast,
   shuffles, all, any, ballot).
-- Optional AIR to SPIR-V translator, with branches and loops.
+- Optional AIR to SPIR-V translator: branches and loops, atomics, threadgroup memory and barriers,
+  SIMD-group functions, textures and samplers, discard, depth output. Every shader in the samples translates;
+  27 compute kernels are run on a Vulkan device and agree with the CPU backend (`tools/vulkan-check`).
 - Blit command encoder: buffer copy and fill, and texture copies (2D textures and arrays).
 - The render command encoder on top of the rasterizer: several colour attachments and a depth attachment,
-  viewport, scissor, culling, winding, depth test and instanced draws.
+  viewport, scissor, culling, winding, depth test, instanced draws and indexed draws (16- and 32-bit).
 - Blending and write masks per colour attachment (`RenderPipelineDescriptor`).
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
 
-## Next: make the compute path complete
+## Next: finish the compute path (nearly there)
 
 1. **The remaining odd corners of atomics and SIMD-groups**: the strong
    compare-exchange, float atomics, integer SIMD min and max, quad-group
@@ -34,23 +39,23 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 ## Then: graphics
 
-6. **Textures and samplers**: `MTLTexture`, descriptors, pixel formats, the
-   `air.sample_texture_*` and `air.read_texture_*` functions, filtering.
-7. **Render pipelines and a software rasterizer** (triangle lists, clipping,
-   interpolation, depth test, blending and render passes are done): stencil,
-   other primitive types (strips, lines, points), indexed draws, vertex
-   descriptors, multisampling.
-8. **Render command encoder, rest**: the pieces above, then indirect draws,
-   `setVertex*` for textures and samplers, `setFragmentSamplerState`, and
-   the rest of the render API.
+5. **Textures and samplers, rest**: more pixel formats (the 8-bit and 16-bit families, half float,
+   integer), 1D and 3D textures, cube arrays, multisampled textures, `gather`, anisotropic
+   filtering, `MTLSamplerState` objects and `setFragmentSamplerState:`. (Sampling itself works.)
+6. **Render pipelines and a software rasterizer** (triangle lists, indexed and instanced draws,
+   clipping, interpolation, depth test, blending and render passes are done): stencil,
+   other primitive types (strips, lines, points), vertex descriptors, `baseVertex` and
+   `baseInstance`, multisampling.
+7. **Render command encoder, rest**: the pieces above, then indirect draws, `setVertex*` for
+   textures and samplers, and the rest of the render API.
 
 ## Then: independence from Apple's compiler
 
-9. **Metal Shading Language compiler.** Compile MSL source to AIR ourselves
+8. **Metal Shading Language compiler.** Compile MSL source to AIR ourselves
    (`newLibraryWithSource:`). MSL is C++14 based, so this is a front end for a
    C++ dialect plus the Metal standard library written from scratch. It is the
    largest single item.
-10. **A C interface and C++ headers** so that programs written against Metal can
+9. **A C interface and C++ headers** so that programs written against Metal can
     be compiled against OpenMetal (similar in spirit to Apple's `metal-cpp`).
 
 ## Not in this repository

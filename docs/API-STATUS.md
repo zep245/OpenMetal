@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **125** of them (6.8%).
+OpenMetal implements **127** of them (6.9%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -140,13 +140,15 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderPipelineDescriptor` | `fragmentFunction` | `RenderPipelineDescriptor::fragment_function` | implemented | a struct field |
 | `MTLRenderPipelineDescriptor` | `colorAttachments` | `RenderPipelineDescriptor::color_attachments` | partial | a list of up to 8 attachment descriptors |
 | `MTLRenderCommandEncoder` | `setBlendColorRed:green:blue:alpha:` | `RenderCommandEncoder::set_blend_color` | implemented |  |
+| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` | `RenderCommandEncoder::draw_indexed_triangles` | partial | triangle lists only; 16- and 32-bit indices |
+| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` | `RenderCommandEncoder::draw_indexed_triangles_instanced` | partial | triangle lists only; the baseVertex and baseInstance variant is not implemented |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 17 |
+| Render pipelines and render encoding | 22 | 354 | 19 |
 | Device and other | 18 | 212 | 17 |
 | Command queues, buffers and encoders | 23 | 204 | 37 |
 | Textures, samplers and pixel formats | 30 | 166 | 16 |
@@ -337,7 +339,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 14 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 16 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |

@@ -125,3 +125,5 @@ MTLRenderPipelineDescriptor	vertexFunction	RenderPipelineDescriptor::vertex_func
 MTLRenderPipelineDescriptor	fragmentFunction	RenderPipelineDescriptor::fragment_function	implemented	a struct field
 MTLRenderPipelineDescriptor	colorAttachments	RenderPipelineDescriptor::color_attachments	partial	a list of up to 8 attachment descriptors
 MTLRenderCommandEncoder	setBlendColorRed:green:blue:alpha:	RenderCommandEncoder::set_blend_color	implemented	
+MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:	RenderCommandEncoder::draw_indexed_triangles	partial	triangle lists only; 16- and 32-bit indices
+MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:	RenderCommandEncoder::draw_indexed_triangles_instanced	partial	triangle lists only; the baseVertex and baseInstance variant is not implemented

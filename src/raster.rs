@@ -372,18 +372,23 @@ fn clip_triangle(tri: &[Vertex; 3]) -> Vec<[Vertex; 3]> {
 /// of three as a triangle.
 pub fn draw_triangles(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, start: u32, count: u32, instances: u32) -> Res<()> {
     let end = start.checked_add(count).ok_or_else(|| ExecError("vertex range is too large".into()))?;
+    let ids: Vec<u32> = (start..end).collect();
+    draw_triangle_list(vs, fs, targets, fixed, &ids, instances)
+}
+
+/// Like [`draw_triangles`], but the vertices are the ones numbered by `ids` (an index buffer's
+/// contents): the vertex function runs with each of them as its `[[vertex_id]]`, and every three
+/// make a triangle. `[[primitive_id]]` counts triangles from the start of the list.
+pub fn draw_triangle_list(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, ids: &[u32], instances: u32) -> Res<()> {
     for instance in 0..instances {
         // an incomplete last triangle is ignored
-        let mut first = start;
-        while end - first >= 3 {
-            let tri = [shade_vertex(vs, first, instance)?, shade_vertex(vs, first + 1, instance)?, shade_vertex(vs, first + 2, instance)?];
-            let primitive_id = (first - start) / 3;
+        for (primitive_id, corners) in ids.chunks_exact(3).enumerate() {
+            let tri = [shade_vertex(vs, corners[0], instance)?, shade_vertex(vs, corners[1], instance)?, shade_vertex(vs, corners[2], instance)?];
             // the first vertex of the triangle gives flat inputs, also for the pieces of a clipped one
             let provoking = tri[0].clone();
             for piece in clip_triangle(&tri) {
-                rasterize(&piece, &provoking, primitive_id, fs, targets, fixed)?;
+                rasterize(&piece, &provoking, primitive_id as u32, fs, targets, fixed)?;
             }
-            first += 3;
         }
     }
     Ok(())
