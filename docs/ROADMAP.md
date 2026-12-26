@@ -36,7 +36,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
    functions. Each waits for a real sample.
 2. ~~`MTLDevice`, `MTLBuffer`, command buffer errors~~ (done; the CPU backend has no shader logs).
 3. ~~Blit encoder counters~~ (done: timestamps).
-4. **Faster execution**: threadgroups already run on several CPU threads (see README). Inside a threadgroup, fewer copies per thread and per call are done; `examples/bench.rs` and the `Benchmark` workflow measure it. Next: stop copying values on every read.
+4. **Faster execution**: threadgroups already run on several CPU threads (see README). Inside a threadgroup, fewer copies per thread and per call are done; `examples/bench.rs` and the `Benchmark` workflow measure it. Values are now mostly read without copying, loads and stores do not use the heap, and thread memory is reused between threadgroups.
 
 ## Then: graphics
 

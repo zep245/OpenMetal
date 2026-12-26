@@ -697,13 +697,24 @@ impl<'a> Exec<'a> {
 
     /// A new thread, ready to start with these arguments.
     pub fn new_state(&self, args: Vec<Val>) -> ThreadState {
-        let mut vals = vec![None; self.f.values.len()];
-        for (i, a) in args.into_iter().enumerate() {
-            if i < vals.len() {
-                vals[i] = Some(a);
-            }
+        let mut st = ThreadState { vals: Vec::new(), locals: Vec::new(), bb: 0, ip: 0, prev: None, steps: 0, discarded: false };
+        self.reset_state(&mut st, args);
+        st
+    }
+
+    /// Make `st` a new thread again, keeping its memory.
+    fn reset_state(&self, st: &mut ThreadState, args: Vec<Val>) {
+        st.vals.clear();
+        st.vals.resize(self.f.values.len(), None);
+        for (slot, a) in st.vals.iter_mut().zip(args) {
+            *slot = Some(a);
         }
-        ThreadState { vals, locals: Vec::new(), bb: 0, ip: 0, prev: None, steps: 0, discarded: false }
+        st.locals.clear();
+        st.bb = 0;
+        st.ip = 0;
+        st.prev = None;
+        st.steps = 0;
+        st.discarded = false;
     }
 
     /// Exchange the running thread's state with `st`. Calling it twice puts everything back.
@@ -859,6 +870,37 @@ impl<'a> Exec<'a> {
             return bail(format!("value {id} is used before it is computed"));
         }
         self.eval_const(id)
+    }
+
+    /// Make sure `at(id)` will work: a constant is evaluated and kept the first time.
+    fn ready(&mut self, id: ValueId) -> Res<()> {
+        let g = self.g();
+        if id >= g && matches!(self.vals.get((id - g) as usize), Some(Some(_))) {
+            return Ok(());
+        }
+        if matches!(self.consts.get(id as usize), Some(Some(_))) {
+            return Ok(());
+        }
+        // a value that was never computed and is not a constant is an error here
+        let v = self.get(id)?;
+        if let Some(slot) = self.consts.get_mut(id as usize) {
+            *slot = Some(v);
+        }
+        Ok(())
+    }
+
+    /// The value of `id` without copying it. Call `ready(id)` first.
+    fn at(&self, id: ValueId) -> Res<&Val> {
+        let g = self.g();
+        if id >= g {
+            if let Some(Some(v)) = self.vals.get((id - g) as usize) {
+                return Ok(v);
+            }
+        }
+        match self.consts.get(id as usize) {
+            Some(Some(v)) => Ok(v),
+            _ => bail(format!("value {id} is used before it is computed")),
+        }
     }
 
     fn set(&mut self, id: Option<ValueId>, v: Val) {
@@ -1029,15 +1071,22 @@ impl<'a> Exec<'a> {
 
     fn load(&self, bufs: &BufferSpace, p: Ptr, ty: TypeId) -> Res<Val> {
         let n = self.needed(ty)?;
-        let bytes = self.mem_slice(bufs, p, n)?.to_vec();
-        self.decode(&bytes, ty)
+        self.decode(self.mem_slice(bufs, p, n)?, ty)
     }
 
     fn store(&mut self, bufs: &mut BufferSpace, p: Ptr, ty: TypeId, v: &Val) -> Res<()> {
         let n = self.needed(ty)?;
-        let mut tmp = vec![0u8; n];
-        self.encode(v, ty, &mut tmp)?;
-        self.mem_write(bufs, p, &tmp)
+        // up to 64 bytes (a float4x4) fit on the stack
+        let mut small = [0u8; 64];
+        let mut large = Vec::new();
+        let tmp: &mut [u8] = if n <= small.len() {
+            &mut small[..n]
+        } else {
+            large.resize(n, 0);
+            &mut large
+        };
+        self.encode(v, ty, tmp)?;
+        self.mem_write(bufs, p, tmp)
     }
 
     /// Move a pointer to `elem` by `getelementptr` indices.
@@ -1076,8 +1125,9 @@ impl<'a> Exec<'a> {
     }
 
     fn ptr_of(&mut self, id: ValueId) -> Res<Ptr> {
-        match self.get(id)? {
-            Val::Ptr(p) => Ok(p),
+        self.ready(id)?;
+        match self.at(id)? {
+            Val::Ptr(p) => Ok(*p),
             other => bail(format!("expected a pointer, found {other:?}")),
         }
     }
@@ -1147,7 +1197,8 @@ impl<'a> Exec<'a> {
                         continue 'blocks;
                     }
                     Op::CondBr { cond, t, f: fb } => {
-                        let c = self.get(*cond)?.as_u64().ok_or_else(|| ExecError("branch condition is not a boolean".into()))?;
+                        self.ready(*cond)?;
+                        let c = self.at(*cond)?.as_u64().ok_or_else(|| ExecError("branch condition is not a boolean".into()))?;
                         self.prev = Some(self.bb);
                         self.bb = if c & 1 != 0 { *t as usize } else { *fb as usize };
                         self.ip = 0;
@@ -1209,25 +1260,26 @@ impl<'a> Exec<'a> {
         let res = inst.result;
         match &inst.op {
             Op::Binop { op, a, b } => {
-                let (x, y) = (self.get(*a)?, self.get(*b)?);
-                let v = bin_val(*op, &x, &y)?;
+                self.ready(*a)?;
+                self.ready(*b)?;
+                let v = bin_val(*op, self.at(*a)?, self.at(*b)?)?;
                 self.set(res, v);
             }
             Op::FNeg(a) => {
-                let x = self.get(*a)?;
-                let v = map_float(&x, &|f| -f)?;
+                self.ready(*a)?;
+                let v = map_float(self.at(*a)?, &|f| -f)?;
                 self.set(res, v);
             }
             Op::Cast { op, a } => {
-                let x = self.get(*a)?;
-                let v = if *op == CastOp::Bitcast && !matches!(x, Val::Ptr(_)) {
+                self.ready(*a)?;
+                let v = if *op == CastOp::Bitcast && !matches!(self.at(*a)?, Val::Ptr(_)) {
                     let src_ty = self.val_type(*a)?;
                     let n = self.needed(src_ty)?;
                     let mut tmp = vec![0u8; n.max(self.needed(inst.ty)?)];
-                    self.encode(&x, src_ty, &mut tmp)?;
+                    self.encode(self.at(*a)?, src_ty, &mut tmp)?;
                     self.decode(&tmp, inst.ty)?
                 } else {
-                    cast_val(m, *op, &x, inst.ty)?
+                    cast_val(m, *op, self.at(*a)?, inst.ty)?
                 };
                 self.set(res, v);
             }
@@ -1246,7 +1298,8 @@ impl<'a> Exec<'a> {
                 };
                 let mut idx = Vec::with_capacity(indices.len());
                 for ix in indices {
-                    match self.get(*ix)? {
+                    self.ready(*ix)?;
+                    match *self.at(*ix)? {
                         Val::Int { bits, v } => idx.push(sext(v, bits)),
                         _ => return bail("address index is not an integer"),
                     }
@@ -1266,8 +1319,9 @@ impl<'a> Exec<'a> {
                 self.store(bufs, p, ty, &v)?;
             }
             Op::Cmp { pred, a, b, float } => {
-                let (x, y) = (self.get(*a)?, self.get(*b)?);
-                let v = cmp_val(*pred, *float, &x, &y)?;
+                self.ready(*a)?;
+                self.ready(*b)?;
+                let v = cmp_val(*pred, *float, self.at(*a)?, self.at(*b)?)?;
                 self.set(res, v);
             }
             Op::Select { cond, a, b } => {
@@ -1288,9 +1342,10 @@ impl<'a> Exec<'a> {
                 self.set(res, v);
             }
             Op::ExtractElt { vec, idx } => {
-                let v = self.get(*vec)?;
-                let i = self.get(*idx)?.as_u64().ok_or_else(|| ExecError("vector index is not an integer".into()))? as usize;
-                let items = v.components().ok_or_else(|| ExecError("extractelement on a non-vector".into()))?;
+                self.ready(*vec)?;
+                self.ready(*idx)?;
+                let i = self.at(*idx)?.as_u64().ok_or_else(|| ExecError("vector index is not an integer".into()))? as usize;
+                let items = self.at(*vec)?.components().ok_or_else(|| ExecError("extractelement on a non-vector".into()))?;
                 let e = items.get(i).ok_or_else(|| ExecError("vector index out of range".into()))?.clone();
                 self.set(res, e);
             }
@@ -1316,10 +1371,12 @@ impl<'a> Exec<'a> {
                 self.set(res, Val::Vec(out));
             }
             Op::ExtractVal { agg, idx } => {
-                let mut v = self.get(*agg)?;
+                self.ready(*agg)?;
+                let mut v = self.at(*agg)?;
                 for &k in idx {
-                    v = v.components().and_then(|c| c.get(k as usize)).cloned().ok_or_else(|| ExecError("extractvalue out of range".into()))?;
+                    v = v.components().and_then(|c| c.get(k as usize)).ok_or_else(|| ExecError("extractvalue out of range".into()))?;
                 }
+                let v = v.clone();
                 self.set(res, v);
             }
             Op::InsertVal { agg, val, idx } => {
@@ -2378,6 +2435,7 @@ struct GroupPlan<'a> {
 /// Run threadgroups `lo..hi`, numbered with x changing fastest.
 fn run_group_range(p: &GroupPlan, exec: &mut Exec, bufs: &mut BufferSpace, lo: usize, hi: usize) -> Res<()> {
     let (nx, ny) = (p.groups[0] as usize, p.groups[1] as usize);
+    let mut states: Vec<ThreadState> = Vec::new();
     for g in lo..hi {
         let tg = [(g % nx) as u32, ((g / nx) % ny) as u32, (g / (nx * ny)) as u32];
         // actual size of this threadgroup (smaller at the edge for dispatchThreads)
@@ -2386,7 +2444,6 @@ fn run_group_range(p: &GroupPlan, exec: &mut Exec, bufs: &mut BufferSpace, lo: u
             size[k] = p.tpt[k].min(p.grid[k].saturating_sub(tg[k] * p.tpt[k]));
         }
         bufs.group.regions = p.region_sizes.iter().map(|&n| vec![0u8; n]).collect();
-        let mut states = Vec::new();
         // made once per group: copying its maps for every thread was costly
         let mut ctx = ThreadCtx {
             threadgroup_position_in_grid: tg,
@@ -2407,10 +2464,15 @@ fn run_group_range(p: &GroupPlan, exec: &mut Exec, bufs: &mut BufferSpace, lo: u
                     ctx.thread_index_in_threadgroup = index;
                     ctx.thread_index_in_simdgroup = index % p.simd;
                     let args = bind_args(p.m, p.entry, &ctx)?;
-                    states.push(exec.new_state(args));
+                    match states.get_mut(index as usize) {
+                        Some(st) => exec.reset_state(st, args),
+                        None => states.push(exec.new_state(args)),
+                    }
                 }
             }
         }
+        // the last groups of a grid can be smaller than the ones before
+        states.truncate((size[0] * size[1] * size[2]) as usize);
         let result = run_group(exec, bufs, &mut states);
         bufs.group.regions.clear();
         result?;
