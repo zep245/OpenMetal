@@ -78,7 +78,7 @@ pub const MAX_SAMPLER_BINDINGS: u32 = 16;
 pub const MAX_TEXTURE_SIZE: u32 = 16384;
 pub use crate::cpu::TexelFormat as PixelFormat;
 pub use crate::cpu::{SamplerAddressMode, SamplerDescriptor, SamplerMinMagFilter, SamplerMipFilter};
-pub use crate::raster::{StencilDescriptor, StencilOperation, VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor, VertexFormat, VertexStepFunction};
+pub use crate::raster::{DepthClipMode, TriangleFillMode, StencilDescriptor, StencilOperation, VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor, VertexFormat, VertexStepFunction};
 
 /// `MTLSamplerState`
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,6 +259,21 @@ impl Device {
         self.new_texture_2d_array(format, width, height, 1, 1)
     }
 
+    /// A `MTLTextureType2DMultisample` texture: a render target only.
+    pub fn new_texture_2d_multisample(&self, format: PixelFormat, width: u32, height: u32, sample_count: u32) -> Result<Texture> {
+        if !matches!(sample_count, 2 | 4) {
+            return invalid("the sample count must be 2 or 4");
+        }
+        let mut texture = self.new_texture_2d_array(format, width, height, sample_count, 1)?;
+        texture.sample_count = sample_count;
+        Ok(texture)
+    }
+
+    /// `supportsTextureSampleCount:`
+    pub fn supports_texture_sample_count(&self, count: u32) -> bool {
+        matches!(count, 1 | 2 | 4)
+    }
+
     /// `newTextureWithDescriptor:` for a cube map. The faces are layers
     /// 0 to 5: +x, -x, +y, -y, +z, -z.
     pub fn new_texture_cube(&self, format: PixelFormat, size: u32, levels: u32) -> Result<Texture> {
@@ -279,7 +294,7 @@ impl Device {
             return invalid("texture is too large");
         }
         data.data = vec![0u8; len];
-        Ok(Texture { inner: Arc::new(Mutex::new(data)), backing: None, heap: None })
+        Ok(Texture { sample_count: 1, inner: Arc::new(Mutex::new(data)), backing: None, heap: None })
     }
 
     /// `minimumLinearTextureAlignmentForPixelFormat:`: the offset and bytes per row of a
@@ -315,7 +330,7 @@ impl Device {
     pub fn new_render_pipeline_state(&self, vertex: &Function, fragment: &Function) -> Result<RenderPipelineState> {
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
-        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex_descriptor: None, vertex, fragment, colors: [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS] }) })
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { sample_count: 1, vertex_descriptor: None, vertex, fragment, colors: [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS] }) })
     }
 
     /// `newRenderPipelineStateWithDescriptor:error:`
@@ -329,7 +344,7 @@ impl Device {
         colors[..descriptor.color_attachments.len()].copy_from_slice(&descriptor.color_attachments);
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
-        Ok(RenderPipelineState { inner: Arc::new(RenderInner { vertex_descriptor: descriptor.vertex_descriptor.clone(), vertex, fragment, colors }) })
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { sample_count: descriptor.raster_sample_count.max(1), vertex_descriptor: descriptor.vertex_descriptor.clone(), vertex, fragment, colors }) })
     }
 
     /// `newComputePipelineStateWithFunction:error:`
@@ -485,7 +500,7 @@ impl Buffer {
         }
         let data = TextureData { format, width, height, layers: 1, levels: 1, data: vec![0u8; row * height as usize] };
         let backing = Backing { buffer: self.clone(), offset, bytes_per_row };
-        let texture = Texture { inner: Arc::new(Mutex::new(data)), backing: Some(Arc::new(backing)), heap: None };
+        let texture = Texture { sample_count: 1, inner: Arc::new(Mutex::new(data)), backing: Some(Arc::new(backing)), heap: None };
         texture.pull();
         Ok(texture)
     }
@@ -541,6 +556,7 @@ impl Buffer {
 /// `MTLTexture` (2D, one mip level).
 #[derive(Clone)]
 pub struct Texture {
+    sample_count: u32,
     inner: Arc<Mutex<TextureData>>,
     /// set for a texture made from a buffer
     backing: Option<Arc<Backing>>,
@@ -577,6 +593,18 @@ impl Texture {
         self.inner.lock().unwrap().height
     }
 
+    /// `sampleCount`
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
+    }
+
+    fn single_sample(&self) -> Result<()> {
+        if self.sample_count > 1 {
+            return invalid("a multisample texture can only be a render target");
+        }
+        Ok(())
+    }
+
     /// `pixelFormat`
     pub fn pixel_format(&self) -> PixelFormat {
         self.inner.lock().unwrap().format
@@ -589,6 +617,7 @@ impl Texture {
 
     /// Like `replaceRegion:mipmapLevel:slice:...` for one whole image.
     pub fn replace_image(&self, level: u32, layer: u32, bytes: &[u8]) -> Result<()> {
+        self.single_sample()?;
         let before = self.pull();
         {
             let mut t = self.inner.lock().unwrap();
@@ -607,6 +636,9 @@ impl Texture {
 
     /// `arrayLength`
     pub fn array_length(&self) -> u32 {
+        if self.sample_count > 1 {
+            return 1;
+        }
         self.inner.lock().unwrap().layers
     }
 
@@ -617,6 +649,7 @@ impl Texture {
 
     /// Like `getBytes:...` for one whole image (one level of one layer); rows tightly packed.
     pub fn get_image(&self, level: u32, layer: u32) -> Result<Vec<u8>> {
+        self.single_sample()?;
         self.pull();
         let t = self.inner.lock().unwrap();
         if level >= t.levels || layer >= t.layers {
@@ -925,12 +958,16 @@ impl CommandBuffer {
     pub fn new_render_command_encoder_with_descriptor(&self, descriptor: &RenderPassDescriptor) -> Result<RenderCommandEncoder> {
         let mut colors = Vec::new();
         let mut size: Option<(u32, u32)> = None;
+        let mut samples: Option<u32> = None;
         let mut check_size = |t: &Texture| -> Result<()> {
             let d = t.inner.lock().unwrap();
             match size {
                 None => size = Some((d.width, d.height)),
                 Some(s) if s != (d.width, d.height) => return invalid("all attachments of a render pass must have the same size"),
                 _ => {}
+            }
+            if *samples.get_or_insert(t.sample_count) != t.sample_count {
+                return invalid("all attachments of a render pass must have the same sample count");
             }
             Ok(())
         };
@@ -963,8 +1000,20 @@ impl CommandBuffer {
             None => None,
         };
         let Some((width, height)) = size else { return invalid("a render pass needs at least one attachment") };
+        let sample_count = samples.unwrap_or(1);
+        let mut resolves = Vec::new();
+        for (&index, target) in &descriptor.resolves {
+            let Some(source) = colors.iter().find(|c| c.0 == index) else { return invalid("a resolve texture needs a colour attachment") };
+            if sample_count == 1 || target.sample_count != 1 {
+                return invalid("a resolve goes from a multisample texture to a single-sample one");
+            }
+            if (target.width(), target.height(), target.pixel_format()) != (width, height, source.1.pixel_format()) {
+                return invalid("the resolve texture must have the size and format of its attachment");
+            }
+            resolves.push((index, target.clone()));
+        }
         let mut seen: Vec<&Texture> = Vec::new();
-        for t in colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)) {
+        for t in colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)).chain(stencil.iter().map(|s| &s.0)).chain(resolves.iter().map(|r| &r.1)) {
             if seen.iter().any(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
                 return invalid("a texture is used by two attachments");
             }
@@ -985,9 +1034,10 @@ impl CommandBuffer {
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
-            pass: Some(RenderPass { colors, depth, stencil, width, height, draws: Vec::new() }),
+            pass: Some(RenderPass { colors, depth, stencil, resolves, sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
             fixed: raster::Fixed::default(),
             depth_state: None,
+            visibility: None,
             fence_waits: Vec::new(),
             fence_updates: Vec::new(),
         })
@@ -1731,7 +1781,10 @@ impl ComputeCommandEncoder {
         }
         match texture {
             None => self.textures.remove(&index),
-            Some(t) => self.textures.insert(index, t.clone()),
+            Some(t) => {
+                t.single_sample()?;
+                self.textures.insert(index, t.clone())
+            }
         };
         Ok(())
     }
@@ -1892,6 +1945,7 @@ impl TexRegion {
 }
 
 fn check_region(t: &Texture, slice: u32, level: u32, origin: (u32, u32), size: (u32, u32)) -> Result<TexRegion> {
+    t.single_sample()?;
     let d = t.inner.lock().unwrap();
     if slice >= d.layers || level >= d.levels {
         return invalid("no such mip level or slice");
@@ -2221,6 +2275,7 @@ impl BlitCommandEncoder {
     /// `generateMipmapsForTexture:`: every level below level 0 is made from the one above it with a
     /// 2x2 box filter (an odd edge repeats its last row or column). Not for depth formats.
     pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<()> {
+        texture.single_sample()?;
         if !texture.pixel_format().is_color() {
             return invalid("mipmaps cannot be generated for a depth texture");
         }
@@ -2283,6 +2338,7 @@ impl Drop for BlitCommandEncoder {
 // ------------------------------------------------------------------ render
 
 struct RenderInner {
+    sample_count: u32,
     vertex_descriptor: Option<VertexDescriptor>,
     vertex: (Module, EntryPoint),
     fragment: (Module, EntryPoint),
@@ -2336,6 +2392,8 @@ pub struct RenderPipelineDescriptor {
     pub color_attachments: Vec<RenderPipelineColorAttachmentDescriptor>,
     /// `vertexDescriptor`: needed when the vertex function takes `[[stage_in]]` attributes
     pub vertex_descriptor: Option<VertexDescriptor>,
+    /// `rasterSampleCount` (0 means 1)
+    pub raster_sample_count: u32,
 }
 
 /// `MTLDepthStencilDescriptor`
@@ -2409,6 +2467,10 @@ pub struct RenderPassDescriptor {
     pub depth: Option<DepthAttachment>,
     /// `stencilAttachment`
     pub stencil: Option<StencilAttachment>,
+    /// `resolveTexture` of each colour attachment, by index
+    pub resolves: HashMap<u32, Texture>,
+    /// `visibilityResultBuffer`
+    pub visibility_result_buffer: Option<Buffer>,
 }
 
 impl RenderPassDescriptor {
@@ -2418,6 +2480,11 @@ impl RenderPassDescriptor {
             self.colors.resize(index + 1, None);
         }
         self.colors[index] = Some(ColorAttachment { texture: texture.clone(), clear_color });
+    }
+
+    /// `colorAttachments[index].resolveTexture`: the samples are averaged into it at the end of the pass.
+    pub fn set_color_resolve_texture(&mut self, index: usize, texture: &Texture) {
+        self.resolves.insert(index as u32, texture.clone());
     }
 
     /// `stencilAttachment`
@@ -2471,6 +2538,17 @@ mod index_tests {
     }
 }
 
+/// `MTLVisibilityResultMode`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VisibilityResultMode {
+    #[default]
+    Disabled,
+    /// the result is 1 if any sample passed
+    Boolean,
+    /// the number of samples that passed
+    Counting,
+}
+
 /// Which vertices a draw call shades.
 enum Vertices {
     /// `drawPrimitives:vertexStart:vertexCount:`
@@ -2510,6 +2588,25 @@ struct DrawCall {
     vertices: Vertices,
     instances: u32,
     base_instance: u32,
+    visibility: Option<(VisibilityResultMode, usize)>,
+}
+
+impl Vertices {
+    fn index_type(&self) -> Option<IndexType> {
+        match self {
+            Vertices::Indexed { ty, .. } | Vertices::IndexedIndirect { ty, .. } => Some(*ty),
+            _ => None,
+        }
+    }
+
+    fn base_vertex(&self) -> i32 {
+        match self {
+            Vertices::Indexed { base_vertex, .. } => *base_vertex,
+            // read with the other indirect arguments
+            Vertices::IndexedIndirect { arguments, arguments_offset, .. } => command_words::<1>(arguments, arguments_offset + 12).map_or(0, |w| w[0] as i32),
+            _ => 0,
+        }
+    }
 }
 
 impl DrawCall {
@@ -2554,6 +2651,9 @@ struct RenderPass {
     colors: Vec<(u32, Texture, Option<[f32; 4]>)>,
     depth: Option<(Texture, Option<f32>)>,
     stencil: Option<(Texture, Option<u8>)>,
+    resolves: Vec<(u32, Texture)>,
+    sample_count: u32,
+    visibility: Option<Buffer>,
     width: u32,
     height: u32,
     draws: Vec<DrawCall>,
@@ -2565,26 +2665,30 @@ impl RenderPass {
         // the attachments are worked on as copies and stored at the end
         let mut colors: Vec<(u32, TextureData)> = self.colors.iter().map(|(i, t, _)| (*i, t.inner.lock().unwrap().clone())).collect();
         let mut depth: Option<TextureData> = self.depth.as_ref().map(|(t, _)| t.inner.lock().unwrap().clone());
-        for ((_, data), (_, _, clear)) in colors.iter_mut().zip(&self.colors) {
-            if let Some(c) = clear {
+        let clear_all = |data: &mut TextureData, value: [f32; 4]| -> Result<()> {
+            for sample in 0..self.sample_count {
                 for y in 0..data.height {
                     for x in 0..data.width {
-                        data.write(i64::from(x), i64::from(y), *c).map_err(exec)?;
+                        data.write_sample(sample, i64::from(x), i64::from(y), value).map_err(exec)?;
                     }
                 }
             }
+            Ok(())
+        };
+        for ((_, data), (_, _, clear)) in colors.iter_mut().zip(&self.colors) {
+            if let Some(c) = clear {
+                clear_all(data, *c)?;
+            }
         }
         if let (Some(data), Some((_, Some(d)))) = (depth.as_mut(), self.depth.as_ref()) {
-            for y in 0..data.height {
-                for x in 0..data.width {
-                    data.write(i64::from(x), i64::from(y), [*d, 0.0, 0.0, 0.0]).map_err(exec)?;
-                }
-            }
+            clear_all(data, [*d, 0.0, 0.0, 0.0])?;
         }
         let mut stencil: Option<TextureData> = self.stencil.as_ref().map(|(t, _)| t.inner.lock().unwrap().clone());
         if let (Some(data), Some((_, Some(v)))) = (stencil.as_mut(), self.stencil.as_ref()) {
             data.data.fill(*v);
         }
+        // occlusion query results, by offset into the visibility result buffer
+        let mut visibility: HashMap<usize, u64> = HashMap::new();
         for draw in &self.draws {
             let mut vertex = Resources::load(&draw.vertex.buffers, &draw.vertex.textures);
             vertex.space.samplers = draw.vertex.samplers.clone();
@@ -2593,15 +2697,50 @@ impl RenderPass {
             let inner = &draw.pipeline.inner;
             let mut vs = raster::StageInput { module: &inner.vertex.0, entry: &inner.vertex.1, bufs: &mut vertex.space, offsets: &vertex.offsets, vertex_descriptor: inner.vertex_descriptor.as_ref() };
             let mut fs = raster::StageInput { module: &inner.fragment.0, entry: &inner.fragment.1, bufs: &mut fragment.space, offsets: &fragment.offsets, vertex_descriptor: None };
-            let mut targets = raster::Targets { colors: colors.iter_mut().map(|(i, t)| (*i, t)).collect(), depth: depth.as_mut(), stencil: stencil.as_mut(), width: self.width, height: self.height };
+            let mut targets = raster::Targets { colors: colors.iter_mut().map(|(i, t)| (*i, t)).collect(), depth: depth.as_mut(), stencil: stencil.as_mut(), width: self.width, height: self.height, samples_passed: 0 };
             let (ids, instances, base_instance) = draw.resolve()?;
-            let fixed = raster::Fixed { base_instance, ..draw.fixed };
-            raster::draw_primitives(&mut vs, &mut fs, &mut targets, &fixed, draw.primitive, &ids, instances).map_err(exec)?;
+            let fixed = raster::Fixed { base_instance, sample_count: self.sample_count, ..draw.fixed };
+            // Metal always restarts an indexed strip at the largest index
+            let restart = match (draw.primitive, draw.vertices.index_type()) {
+                (PrimitiveType::LineStrip | PrimitiveType::TriangleStrip, Some(ty)) => {
+                    Some((if ty == IndexType::UInt16 { 0xFFFF } else { u32::MAX }).wrapping_add_signed(draw.vertices.base_vertex()))
+                }
+                _ => None,
+            };
+            let segments: Vec<&[u32]> = ids.split(|&i| Some(i) == restart).collect();
+            raster::draw_segments(&mut vs, &mut fs, &mut targets, &fixed, draw.primitive, &segments, instances).map_err(exec)?;
+            if let Some((mode, offset)) = draw.visibility {
+                let total = visibility.entry(offset).or_insert(0);
+                *total = match mode {
+                    VisibilityResultMode::Counting => *total + targets.samples_passed,
+                    _ => u64::from(*total != 0 || targets.samples_passed != 0),
+                };
+            }
             // the two stages have separate copies, so vertex writes would be lost
             if vertex.changed() {
                 return Err(Error::Execution("vertex functions that write buffers are not supported yet".into()));
             }
             fragment.store();
+        }
+        for (index, target) in &self.resolves {
+            let Some((_, data)) = colors.iter().find(|c| c.0 == *index) else { continue };
+            let mut out = target.inner.lock().unwrap();
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    let mut sum = [0.0f32; 4];
+                    for sample in 0..self.sample_count {
+                        let px = data.read_sample(sample, i64::from(x), i64::from(y)).map_err(exec)?;
+                        sum = std::array::from_fn(|c| sum[c] + px[c]);
+                    }
+                    out.write(i64::from(x), i64::from(y), sum.map(|s| s / self.sample_count as f32)).map_err(exec)?;
+                }
+            }
+        }
+        if let Some(buffer) = &self.visibility {
+            let mut bytes = buffer.inner.data.lock().unwrap();
+            for (offset, value) in visibility {
+                bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         for ((_, data), (_, texture, _)) in colors.into_iter().zip(&self.colors) {
             *texture.inner.lock().unwrap() = data;
@@ -2619,6 +2758,7 @@ impl RenderPass {
     fn uses(&self, texture: &Texture) -> bool {
         self.colors.iter().any(|(_, t, _)| Arc::ptr_eq(&t.inner, &texture.inner)) || self.depth.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
             || self.stencil.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
+            || self.resolves.iter().any(|(_, t)| Arc::ptr_eq(&t.inner, &texture.inner))
     }
 }
 
@@ -2633,6 +2773,7 @@ pub struct RenderCommandEncoder {
     /// viewport, scissor, culling and winding; the depth test is added at each draw
     fixed: raster::Fixed,
     depth_state: Option<DepthStencilState>,
+    visibility: Option<(VisibilityResultMode, usize)>,
     fence_waits: Vec<Fence>,
     fence_updates: Vec<Fence>,
 }
@@ -2724,6 +2865,7 @@ impl RenderCommandEncoder {
 
     /// `setFragmentTexture:atIndex:`
     pub fn set_fragment_texture(&mut self, texture: &Texture, index: u32) -> Result<()> {
+        texture.single_sample()?;
         if index >= MAX_TEXTURE_BINDINGS {
             return invalid("texture index is out of range");
         }
@@ -2781,6 +2923,37 @@ impl RenderCommandEncoder {
         self.push_draw(primitive, vertices, 1)
     }
 
+    /// `setTriangleFillMode:`
+    pub fn set_triangle_fill_mode(&mut self, mode: TriangleFillMode) {
+        self.fixed.fill_mode = mode;
+    }
+
+    /// `setDepthClipMode:`
+    pub fn set_depth_clip_mode(&mut self, mode: DepthClipMode) {
+        self.fixed.depth_clip = mode;
+    }
+
+    /// `setDepthBias:slopeScale:clamp:`
+    pub fn set_depth_bias(&mut self, depth_bias: f32, slope_scale: f32, clamp: f32) {
+        self.fixed.depth_bias = [depth_bias, slope_scale, clamp];
+    }
+
+    /// `setVisibilityResultMode:offset:`: the 8-byte result at `offset` covers the draws that follow.
+    pub fn set_visibility_result_mode(&mut self, mode: VisibilityResultMode, offset: usize) -> Result<()> {
+        if mode == VisibilityResultMode::Disabled {
+            self.visibility = None;
+            return Ok(());
+        }
+        let Some(buffer) = self.pass.as_ref().and_then(|p| p.visibility.as_ref()) else {
+            return invalid("the render pass has no visibility result buffer");
+        };
+        if offset % 8 != 0 || offset.checked_add(8).map_or(true, |e| e > buffer.length()) {
+            return invalid("the visibility result offset must be 8-byte aligned and inside the buffer");
+        }
+        self.visibility = Some((mode, offset));
+        Ok(())
+    }
+
     /// `setStencilReferenceValue:`
     pub fn set_stencil_reference_value(&mut self, value: u32) {
         self.fixed.stencil_reference = [value; 2];
@@ -2793,6 +2966,7 @@ impl RenderCommandEncoder {
 
     /// `setVertexTexture:atIndex:`
     pub fn set_vertex_texture(&mut self, texture: &Texture, index: u32) -> Result<()> {
+        texture.single_sample()?;
         if index >= MAX_TEXTURE_BINDINGS {
             return invalid("texture index is out of range");
         }
@@ -2857,7 +3031,7 @@ impl RenderCommandEncoder {
     /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:`. Each
     /// index is the `[[vertex_id]]` of a vertex. The offset must be a multiple of the index size and
     /// the indices must lie inside the buffer. The indices are read when the command buffer runs, not
-    /// now. (Points and primitive restart are not implemented.)
+    /// now. (Points are not implemented.)
     pub fn draw_indexed_primitives_instanced(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
         if self.pipeline.is_none() {
             return invalid("no render pipeline state is set");
@@ -2887,7 +3061,10 @@ impl RenderCommandEncoder {
                 fixed.stencil = s.stencil;
             }
         }
-        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, primitive, vertices, instances, base_instance: 0 };
+        if self.pass.as_ref().is_some_and(|p| p.sample_count != pipeline.inner.sample_count) {
+            return invalid("the pipeline's raster sample count differs from the attachments'");
+        }
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, primitive, vertices, instances, base_instance: 0, visibility: self.visibility };
         if let Some(pass) = &mut self.pass {
             pass.draws.push(draw);
         }

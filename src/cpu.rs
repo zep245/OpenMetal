@@ -337,7 +337,14 @@ pub struct BufferSpace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TexelFormat {
     R8Unorm,
+    R8Snorm,
     Rg8Unorm,
+    Rg8Snorm,
+    Rgba8Snorm,
+    R16Unorm,
+    Rg16Unorm,
+    Rgba16Unorm,
+    Rgb10A2Unorm,
     Rgba8Unorm,
     Rgba8UnormSrgb,
     Bgra8Unorm,
@@ -358,10 +365,10 @@ impl TexelFormat {
     pub fn bytes_per_pixel(self) -> usize {
         use TexelFormat::*;
         match self {
-            R8Unorm | Stencil8 => 1,
-            Rg8Unorm | R16Float => 2,
-            Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float => 4,
-            Rgba16Float | Rg32Float => 8,
+            R8Unorm | R8Snorm | Stencil8 => 1,
+            Rg8Unorm | Rg8Snorm | R16Float | R16Unorm => 2,
+            Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float | Rgba8Snorm | Rg16Unorm | Rgb10A2Unorm => 4,
+            Rgba16Float | Rg32Float | Rgba16Unorm => 8,
             Rgba32Float => 16,
         }
     }
@@ -374,14 +381,19 @@ impl TexelFormat {
     /// Does it hold only values from 0 to 1?
     pub fn is_unorm(self) -> bool {
         use TexelFormat::*;
-        matches!(self, R8Unorm | Rg8Unorm | Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb)
+        matches!(self, R8Unorm | Rg8Unorm | Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | R16Unorm | Rg16Unorm | Rgba16Unorm | Rgb10A2Unorm)
+    }
+
+    /// Does it hold only values from -1 to 1?
+    pub fn is_snorm(self) -> bool {
+        matches!(self, TexelFormat::R8Snorm | TexelFormat::Rg8Snorm | TexelFormat::Rgba8Snorm)
     }
 
     fn channels(self) -> usize {
         use TexelFormat::*;
         match self {
-            R8Unorm | R16Float | R32Float | Depth32Float | Stencil8 => 1,
-            Rg8Unorm | Rg16Float | Rg32Float => 2,
+            R8Unorm | R8Snorm | R16Unorm | R16Float | R32Float | Depth32Float | Stencil8 => 1,
+            Rg8Unorm | Rg8Snorm | Rg16Unorm | Rg16Float | Rg32Float => 2,
             _ => 4,
         }
     }
@@ -390,9 +402,17 @@ impl TexelFormat {
     fn decode(self, b: &[u8]) -> [f32; 4] {
         use TexelFormat::*;
         let mut px = [0.0, 0.0, 0.0, 1.0];
+        if self == Rgb10A2Unorm {
+            let v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            let ten = |shift: u32| ((v >> shift) & 1023) as f32 / 1023.0;
+            return [ten(0), ten(10), ten(20), (v >> 30) as f32 / 3.0];
+        }
         for (i, c) in px.iter_mut().enumerate().take(self.channels()) {
             *c = match self {
                 R8Unorm | Rg8Unorm | Rgba8Unorm | Bgra8Unorm => f32::from(b[i]) / 255.0,
+                R8Snorm | Rg8Snorm | Rgba8Snorm => (f32::from(b[i] as i8) / 127.0).max(-1.0),
+                R16Unorm | Rg16Unorm | Rgba16Unorm => f32::from(u16::from_le_bytes([b[2 * i], b[2 * i + 1]])) / 65535.0,
+                Rgb10A2Unorm => unreachable!("packed, decoded above"),
                 Rgba8UnormSrgb | Bgra8UnormSrgb => {
                     let x = f32::from(b[i]) / 255.0;
                     if i == 3 {
@@ -420,9 +440,18 @@ impl TexelFormat {
         if matches!(self, Bgra8Unorm | Bgra8UnormSrgb) {
             px.swap(0, 2);
         }
+        if self == Rgb10A2Unorm {
+            let q = |x: f32, max: f64| round_even(f64::from(x.clamp(0.0, 1.0)) * max) as u32;
+            let v = q(px[0], 1023.0) | q(px[1], 1023.0) << 10 | q(px[2], 1023.0) << 20 | q(px[3], 3.0) << 30;
+            b[..4].copy_from_slice(&v.to_le_bytes());
+            return;
+        }
         for (i, &c) in px.iter().enumerate().take(self.channels()) {
             match self {
                 R8Unorm | Rg8Unorm | Rgba8Unorm | Bgra8Unorm => b[i] = byte(c),
+                R8Snorm | Rg8Snorm | Rgba8Snorm => b[i] = round_even(f64::from(c.clamp(-1.0, 1.0)) * 127.0) as i64 as u8,
+                R16Unorm | Rg16Unorm | Rgba16Unorm => b[2 * i..2 * i + 2].copy_from_slice(&(round_even(f64::from(c.clamp(0.0, 1.0)) * 65535.0) as u16).to_le_bytes()),
+                Rgb10A2Unorm => unreachable!("packed, encoded above"),
                 Rgba8UnormSrgb | Bgra8UnormSrgb => {
                     let x = c.clamp(0.0, 1.0);
                     b[i] = byte(if i == 3 {
@@ -542,6 +571,18 @@ impl TextureData {
             return bail(format!("pixel ({x}, {y}) is outside the {}x{} texture", self.width, self.height));
         }
         Ok((y as usize * self.width as usize + x as usize) * self.format.bytes_per_pixel())
+    }
+
+    /// One sample of a multisample texture, whose samples are stored as layers.
+    pub(crate) fn read_sample(&self, sample: u32, x: i64, y: i64) -> Res<[f32; 4]> {
+        Ok(self.decode_at(self.image_range(0, sample).start + self.offset(x, y)?))
+    }
+
+    pub(crate) fn write_sample(&mut self, sample: u32, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
+        let o = self.image_range(0, sample).start + self.offset(x, y)?;
+        let n = self.format.bytes_per_pixel();
+        self.format.encode(px, &mut self.data[o..o + n]);
+        Ok(())
     }
 
     pub(crate) fn read(&self, x: i64, y: i64) -> Res<[f32; 4]> {

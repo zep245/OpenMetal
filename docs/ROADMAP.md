@@ -28,6 +28,8 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Stencil (`Stencil8`, front and back state, all operations), vertex descriptors for `[[stage_in]]`, sampler
   state objects, `baseVertex` and `baseInstance`, indirect draws and dispatches, vertex-stage textures.
 - 8-bit (including BGRA and sRGB) and 16/32-bit float pixel formats.
+- Multisampling (2 and 4 samples) with colour resolve, depth bias, depth clamp, wireframe fill, primitive
+  restart, occlusion queries; snorm, 16-bit unorm and RGB10A2 formats.
 - Encoder execution status after a failed command buffer, and timestamp counter sample buffers.
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
@@ -43,15 +45,14 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 ## Then: graphics
 
-5. **Textures and samplers, rest**: integer and 16-bit unorm pixel formats, 1D and 3D textures, cube arrays,
-   multisampled textures, `gather`, anisotropic filtering.
+5. **Textures and samplers, rest**: integer pixel formats, 1D and 3D textures, cube arrays,
+   reading multisampled textures in shaders, `gather`, anisotropic filtering.
 6. **Render pipelines and a software rasterizer, rest**: points (they need `[[point_size]]` and
-   `[[point_coord]]`, and a sample that shows how AIR encodes them), multisampling, depth bias, the combined
-   depth-stencil formats, primitive restart in indexed strips. Two rules are assumptions until a real GPU or
+   `[[point_coord]]`, and a sample that shows how AIR encodes them), the combined depth-stencil formats,
+   depth and stencil resolve, per-sample shading. Two rules are assumptions until a real GPU or
    sample says otherwise: which pixels a line lights (see `raster.rs`), and which vertex gives the flat inputs
    of a triangle-strip triangle (the lowest numbered one).
-7. **Render command encoder, rest**: indirect command buffers, triangle fill mode, and the rest of the render
-   API. A sample with a vertex shader that outputs texture coordinates is needed to test samplers through a
+7. **Render command encoder, rest**: indirect command buffers and the rest of the render API. A sample with a vertex shader that outputs texture coordinates is needed to test samplers through a
    whole draw call.
 
 ## Then: independence from Apple's compiler

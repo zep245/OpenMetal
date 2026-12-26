@@ -22,7 +22,7 @@ This is early work. It is honest to say what is and is not there:
 | Metal-style API: device, buffer, library, function, compute pipeline, command queue, command buffer, compute encoder | works |
 | Compute kernels (CPU backend), including loops, branches, structs, vectors, math functions (a real loop-and-branch shader from Apple's compiler is tested) | works |
 | Single vertex or fragment function runs (CPU backend) | works |
-| Render pipelines and draw calls (CPU backend) | triangle lists and strips, lines and line strips (all also instanced and indexed), perspective-correct, clipped at the near plane, with viewport, scissor, culling and winding, vertex descriptors, stencil, base vertex and instance, indirect draws, a depth test with a depth attachment, and blending with write masks per colour attachment (all factors and operations, the blend colour). No points or multisampling yet |
+| Render pipelines and draw calls (CPU backend) | triangle lists and strips, lines and line strips (all also instanced and indexed), perspective-correct, clipped at the near plane, with viewport, scissor, culling and winding, vertex descriptors, stencil, base vertex and instance, indirect draws, a depth test with a depth attachment, and blending with write masks per colour attachment (all factors and operations, the blend colour). Multisampling with resolve, depth bias and clamp, wireframe fill and occlusion queries. No points yet |
 | Textures (CPU backend) | 2D read, write and size queries from compute kernels; 8-bit (R, RG, RGBA, BGRA, sRGB), 16/32-bit float, Depth32Float and Stencil8 |
 | Texture sampling (CPU backend) | 2D, 2D array, cube and depth-compare (`less_equal`) with `constexpr` samplers or sampler state objects: nearest and linear, clamp-to-edge and repeat, mip levels; fragment functions run in 2x2 quads |
 | Render passes with several colour attachments and a depth attachment, clear or load, a depth output, `discard_fragment` (CPU backend) | works |
@@ -34,7 +34,7 @@ This is early work. It is honest to say what is and is not there:
 | Real GPU backends | not planned in this repository |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 186 of them (10.1%). The exact list is in `docs/API-STATUS.md`.
+implements 195 of them (10.6%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 

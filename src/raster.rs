@@ -122,6 +122,33 @@ pub struct VertexDescriptor {
     pub layouts: HashMap<u32, VertexBufferLayoutDescriptor>,
 }
 
+/// `MTLTriangleFillMode`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TriangleFillMode {
+    #[default]
+    Fill,
+    Lines,
+}
+
+/// `MTLDepthClipMode`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DepthClipMode {
+    /// fragments outside 0..1 are dropped
+    #[default]
+    Clip,
+    /// they are kept, with their depth clamped
+    Clamp,
+}
+
+/// Where the samples of a pixel are (Metal's default positions).
+pub fn sample_positions(count: u32) -> &'static [[f64; 2]] {
+    match count {
+        2 => &[[0.75, 0.75], [0.25, 0.25]],
+        4 => &[[0.375, 0.125], [0.875, 0.375], [0.125, 0.625], [0.625, 0.875]],
+        _ => &[[0.5, 0.5]],
+    }
+}
+
 /// `MTLStencilOperation`
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StencilOperation {
@@ -327,6 +354,12 @@ pub struct Fixed {
     pub stencil_reference: [u32; 2],
     /// `baseInstance`: the first `[[instance_id]]`
     pub base_instance: u32,
+    pub fill_mode: TriangleFillMode,
+    pub depth_clip: DepthClipMode,
+    /// `setDepthBias:slopeScale:clamp:`
+    pub depth_bias: [f32; 3],
+    /// samples per pixel of the attachments: 1, 2 or 4
+    pub sample_count: u32,
 }
 
 impl Default for Fixed {
@@ -342,6 +375,10 @@ impl Default for Fixed {
             stencil: [None; 2],
             stencil_reference: [0; 2],
             base_instance: 0,
+            fill_mode: TriangleFillMode::Fill,
+            depth_clip: DepthClipMode::Clip,
+            depth_bias: [0.0; 3],
+            sample_count: 1,
         }
     }
 }
@@ -397,16 +434,18 @@ fn combine(op: BlendOperation, s: f32, sf: f32, d: f32, df: f32) -> f32 {
 
 /// Write the colour a fragment produced: blended with what is in the target, and only the channels
 /// the write mask lets through.
-fn write_color(target: &mut TextureData, x: i64, y: i64, mut src: [f32; 4], state: &ColorState, blend_color: [f32; 4]) -> Res<()> {
+fn write_color(target: &mut TextureData, sample: u32, x: i64, y: i64, mut src: [f32; 4], state: &ColorState, blend_color: [f32; 4]) -> Res<()> {
     if !state.blending_enabled && state.write_mask == [true; 4] {
-        return target.write(x, y, src);
+        return target.write_sample(sample, x, y, src);
     }
-    let dst = target.read(x, y)?;
+    let dst = target.read_sample(sample, x, y)?;
     let mut out = src;
     if state.blending_enabled {
         // a fixed-point target holds 0..1, and the source is clamped to it before it is blended
         if target.format.is_unorm() {
             src = src.map(|c| c.clamp(0.0, 1.0));
+        } else if target.format.is_snorm() {
+            src = src.map(|c| c.clamp(-1.0, 1.0));
         }
         let sf = factor_rgb(state.source_rgb_blend_factor, src, dst, blend_color);
         let df = factor_rgb(state.destination_rgb_blend_factor, src, dst, blend_color);
@@ -422,7 +461,7 @@ fn write_color(target: &mut TextureData, x: i64, y: i64, mut src: [f32; 4], stat
             out[c] = dst[c];
         }
     }
-    target.write(x, y, out)
+    target.write_sample(sample, x, y, out)
 }
 
 /// What a draw writes into. Colour attachments are numbered like the fragment function's `[[color(n)]]`.
@@ -432,6 +471,8 @@ pub struct Targets<'a> {
     pub stencil: Option<&'a mut TextureData>,
     pub width: u32,
     pub height: u32,
+    /// samples that passed the depth and stencil tests (for occlusion queries)
+    pub samples_passed: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -536,9 +577,13 @@ fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
 
 /// Cut a triangle at the near plane (z >= 0) and at w > 0, so that every vertex can be divided by w.
 /// The result is a fan of triangles (empty when nothing is left).
-fn clip_triangle(tri: &[Vertex; 3]) -> Vec<[Vertex; 3]> {
+fn clip_triangle(tri: &[Vertex; 3], mode: DepthClipMode) -> Vec<[Vertex; 3]> {
     const MIN_W: f32 = 1e-6;
-    let planes: [fn(&Vertex) -> f32; 2] = [|v| v.position[2], |v| v.position[3] - MIN_W];
+    let near: fn(&Vertex) -> f32 = match mode {
+        DepthClipMode::Clip => |v| v.position[2],
+        DepthClipMode::Clamp => |_| 1.0,
+    };
+    let planes: [fn(&Vertex) -> f32; 2] = [near, |v| v.position[3] - MIN_W];
     if tri.iter().all(|v| planes.iter().all(|f| f(v) >= 0.0)) {
         return vec![tri.clone()];
     }
@@ -599,37 +644,60 @@ pub enum PrimitiveType {
 /// triangle strip is its lowest numbered one (that is what this takes Metal to mean; no sample
 /// shows it).
 pub fn draw_primitives(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, primitive: PrimitiveType, ids: &[u32], instances: u32) -> Res<()> {
+    draw_segments(vs, fs, targets, fixed, primitive, &[ids], instances)
+}
+
+/// [`draw_primitives`] for several runs of vertices (a strip with primitive restarts):
+/// no primitive joins two runs, and `[[primitive_id]]` goes on counting across them.
+pub fn draw_segments(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, primitive: PrimitiveType, segments: &[&[u32]], instances: u32) -> Res<()> {
     let base = fixed.base_instance;
     let end = base.checked_add(instances).ok_or_else(|| ExecError("the instance range is too large".into()))?;
     for instance in base..end {
-        let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance, base)).collect::<Res<_>>()?;
-        match primitive {
-            PrimitiveType::Triangle | PrimitiveType::TriangleStrip => {
-                let count = if primitive == PrimitiveType::Triangle { verts.len() / 3 } else { verts.len().saturating_sub(2) };
-                for k in 0..count {
-                    let (a, b, c) = if primitive == PrimitiveType::Triangle {
-                        (3 * k, 3 * k + 1, 3 * k + 2)
-                    } else if k % 2 == 0 {
-                        (k, k + 1, k + 2)
-                    } else {
-                        (k + 1, k, k + 2)
-                    };
-                    let first = if primitive == PrimitiveType::Triangle { a } else { k };
-                    let tri = [verts[a].clone(), verts[b].clone(), verts[c].clone()];
-                    // the first vertex of the triangle gives flat inputs, also for the pieces of a clipped one
-                    let provoking = verts[first].clone();
-                    for piece in clip_triangle(&tri) {
-                        rasterize(&piece, &provoking, k as u32, fs, targets, fixed)?;
+        let mut primitive_id = 0u32;
+        for ids in segments {
+            let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance, base)).collect::<Res<_>>()?;
+            match primitive {
+                PrimitiveType::Triangle | PrimitiveType::TriangleStrip => {
+                    let count = if primitive == PrimitiveType::Triangle { verts.len() / 3 } else { verts.len().saturating_sub(2) };
+                    for k in 0..count {
+                        let (a, b, c) = if primitive == PrimitiveType::Triangle {
+                            (3 * k, 3 * k + 1, 3 * k + 2)
+                        } else if k % 2 == 0 {
+                            (k, k + 1, k + 2)
+                        } else {
+                            (k + 1, k, k + 2)
+                        };
+                        let first = if primitive == PrimitiveType::Triangle { a } else { k };
+                        let tri = [verts[a].clone(), verts[b].clone(), verts[c].clone()];
+                        // the first vertex of the triangle gives flat inputs, also for the pieces of a clipped one
+                        let provoking = verts[first].clone();
+                        let pieces = clip_triangle(&tri, fixed.depth_clip);
+                        if fixed.fill_mode == TriangleFillMode::Lines {
+                            // the edges of the triangle, if it is not culled
+                            let Some(front) = pieces.first().and_then(|p| facing(p, fixed)) else { continue };
+                            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                                let line = [tri[i].clone(), tri[j].clone()];
+                                if let Some(clipped) = clip_line(&line, fixed.depth_clip) {
+                                    rasterize_line(&clipped, &provoking, primitive_id, front, fs, targets, fixed)?;
+                                }
+                            }
+                        } else {
+                            for piece in pieces {
+                                rasterize(&piece, &provoking, primitive_id, fs, targets, fixed)?;
+                            }
+                        }
+                        primitive_id = primitive_id.wrapping_add(1);
                     }
                 }
-            }
-            PrimitiveType::Line | PrimitiveType::LineStrip => {
-                let count = if primitive == PrimitiveType::Line { verts.len() / 2 } else { verts.len().saturating_sub(1) };
-                for k in 0..count {
-                    let a = if primitive == PrimitiveType::Line { 2 * k } else { k };
-                    let line = [verts[a].clone(), verts[a + 1].clone()];
-                    if let Some(clipped) = clip_line(&line) {
-                        rasterize_line(&clipped, &line[0], k as u32, fs, targets, fixed)?;
+                PrimitiveType::Line | PrimitiveType::LineStrip => {
+                    let count = if primitive == PrimitiveType::Line { verts.len() / 2 } else { verts.len().saturating_sub(1) };
+                    for k in 0..count {
+                        let a = if primitive == PrimitiveType::Line { 2 * k } else { k };
+                        let line = [verts[a].clone(), verts[a + 1].clone()];
+                        if let Some(clipped) = clip_line(&line, fixed.depth_clip) {
+                            rasterize_line(&clipped, &line[0], primitive_id, true, fs, targets, fixed)?;
+                        }
+                        primitive_id = primitive_id.wrapping_add(1);
                     }
                 }
             }
@@ -638,10 +706,30 @@ pub fn draw_primitives(vs: &mut StageInput, fs: &mut StageInput, targets: &mut T
     Ok(())
 }
 
+/// Whether a triangle faces the front, or `None` if it has no area or is culled.
+fn facing(tri: &[Vertex; 3], fixed: &Fixed) -> Option<bool> {
+    let p: [[f32; 2]; 3] = std::array::from_fn(|i| {
+        let [x, y, _, w] = tri[i].position;
+        [x / w, -y / w]
+    });
+    let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+    let front = (area > 0.0) == (fixed.winding == Winding::Clockwise);
+    let culled = match fixed.cull {
+        CullMode::Front => front,
+        CullMode::Back => !front,
+        CullMode::None => false,
+    };
+    (area != 0.0 && !culled).then_some(front)
+}
+
 /// A line cut at the near plane and at `w = 0`, or `None` if nothing of it is left.
-fn clip_line(line: &[Vertex; 2]) -> Option<[Vertex; 2]> {
+fn clip_line(line: &[Vertex; 2], mode: DepthClipMode) -> Option<[Vertex; 2]> {
     const MIN_W: f32 = 1e-6;
-    let planes: [fn(&Vertex) -> f32; 2] = [|v| v.position[2], |v| v.position[3] - MIN_W];
+    let near: fn(&Vertex) -> f32 = match mode {
+        DepthClipMode::Clip => |v| v.position[2],
+        DepthClipMode::Clamp => |_| 1.0,
+    };
+    let planes: [fn(&Vertex) -> f32; 2] = [near, |v| v.position[3] - MIN_W];
     let mut l = line.clone();
     for f in planes {
         let (da, db) = (f(&l[0]), f(&l[1]));
@@ -661,7 +749,7 @@ fn clip_line(line: &[Vertex; 2]) -> Option<[Vertex; 2]> {
 /// shared end once, and a line never lights more than one pixel per step along its major axis.
 /// Fragments of a line are not part of a 2x2 block with real neighbours, so derivatives in the
 /// fragment function are zero.
-fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
+fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, front_facing: bool, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
     if line.iter().any(|v| !v.position.iter().all(|c| c.is_finite()) || v.position[3] <= 0.0) {
         return err("a line has a vertex that is not finite");
     }
@@ -709,9 +797,10 @@ fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fs:
         let l = [1.0 - t, t, 0.0];
         let (w0, w1) = (line[0].position[3], line[1].position[3]);
         let z = l[0] * line[0].position[2] / w0 + l[1] * line[1].position[2] / w1;
-        if !(0.0..=1.0).contains(&z) {
+        if fixed.depth_clip == DepthClipMode::Clip && !(0.0..=1.0).contains(&z) {
             continue;
         }
+        let z = z.clamp(0.0, 1.0);
         let inv_w = l[0] / w0 + l[1] / w1;
         let perspective = [l[0] / w0 / inv_w, l[1] / w1 / inv_w, 0.0];
         let zw = (vp.znear + f64::from(z) * (vp.zfar - vp.znear)) as f32;
@@ -726,7 +815,7 @@ fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fs:
         let ctx = ThreadCtx {
             frag_coord: [px as f32 + 0.5, py as f32 + 0.5, zw, inv_w],
             varyings,
-            front_facing: true,
+            front_facing,
             primitive_id,
             buffer_offsets: fs.offsets.clone(),
             ..Default::default()
@@ -736,7 +825,9 @@ fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fs:
         for helper in &mut ctxs[1..] {
             helper.helper = true;
         }
-        shade_quad([(px, py); 4], [true, false, false, false], [zw; 4], &ctxs, fs, targets, fixed)?;
+        // a line covers every sample of its pixel
+        let all = (1u8 << sample_positions(fixed.sample_count).len()) - 1;
+        shade_quad([(px, py); 4], [all, 0, 0, 0], [[zw; 4]; 4], &ctxs, fs, targets, fixed)?;
     }
     Ok(())
 }
@@ -771,8 +862,8 @@ fn gather_inputs<'a>(fs: &StageInput, corners: [&'a Vertex; 3], provoking: &'a V
 /// Run the fragment function on one 2x2 block and write what it produces: the depth test, then
 /// each colour attachment with its blending and write mask. `covered` says which of the four
 /// pixels the primitive covers; the others only help with derivatives.
-fn shade_quad(pixels: [(u32, u32); 4], covered: [bool; 4], depth: [f32; 4], ctxs: &[ThreadCtx; 4], fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
-    if !covered.contains(&true) {
+fn shade_quad(pixels: [(u32, u32); 4], covered: [u8; 4], depth: [[f32; 4]; 4], ctxs: &[ThreadCtx; 4], fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
+    if covered == [0; 4] {
         return Ok(());
     }
     let results = run_quad(fs.module, fs.entry, fs.bufs, ctxs)?;
@@ -781,50 +872,54 @@ fn shade_quad(pixels: [(u32, u32); 4], covered: [bool; 4], depth: [f32; 4], ctxs
         let Some(value) = value else { continue };
         let out = fragment_outputs(fs.entry, value)?;
         let (px, py) = (i64::from(pixels[n].0), i64::from(pixels[n].1));
-        // stencil test, then depth test; the fragment function may have written its own depth
-        let side = usize::from(!ctxs[n].front_facing);
-        let stencil = match (fixed.stencil[side], targets.stencil.as_deref_mut()) {
-            (Some(s), Some(buffer)) => Some((s, buffer.read(px, py)?[0] as u8, buffer)),
-            _ => None,
-        };
-        let reference = fixed.stencil_reference[side] as u8;
-        let stencil_passes = stencil.as_ref().map_or(true, |(s, stored, _)| {
-            let mask = s.read_mask as u8;
-            s.stencil_compare_function.passes(f32::from(reference & mask), f32::from(stored & mask))
-        });
-        let mut depth_passes = true;
-        if let (true, Some((compare, write)), Some(depth_buffer)) = (stencil_passes, fixed.depth, targets.depth.as_deref_mut()) {
-            let d = out.depth.unwrap_or(depth[n]);
-            depth_passes = compare.passes(d, depth_buffer.read(px, py)?[0]);
-            if depth_passes && write {
-                depth_buffer.write(px, py, [d, 0.0, 0.0, 0.0])?;
-            }
-        }
-        if let Some((s, stored, buffer)) = stencil {
-            let op = if !stencil_passes {
-                s.stencil_failure_operation
-            } else if !depth_passes {
-                s.depth_failure_operation
-            } else {
-                s.depth_stencil_pass_operation
+        let clamped = fixed.depth_clip == DepthClipMode::Clamp;
+        for sample in (0..4u32).filter(|s| covered[n] & (1 << s) != 0) {
+            // stencil test, then depth test; the fragment function may have written its own depth
+            let side = usize::from(!ctxs[n].front_facing);
+            let stencil = match (fixed.stencil[side], targets.stencil.as_deref_mut()) {
+                (Some(s), Some(buffer)) => Some((s, buffer.read_sample(sample, px, py)?[0] as u8, buffer)),
+                _ => None,
             };
-            let mask = s.write_mask as u8;
-            let value = (stored & !mask) | (op.apply(stored, reference) & mask);
-            buffer.write(px, py, [f32::from(value), 0.0, 0.0, 0.0])?;
-        }
-        if !stencil_passes || !depth_passes {
-            continue;
-        }
-        for (index, target) in targets.colors.iter_mut() {
-            let Some(colour) = out.colors.get(index) else { continue };
-            let c: Option<Vec<f32>> = colour.components().and_then(|c| c.iter().map(Val::as_f32).collect());
-            match c.as_deref() {
-                Some(&[r, g, b, a]) => {
-                    let default = ColorState::default();
-                    let state = fixed.colors.get(*index as usize).unwrap_or(&default);
-                    write_color(target, px, py, [r, g, b, a], state, fixed.blend_color)?
+            let reference = fixed.stencil_reference[side] as u8;
+            let stencil_passes = stencil.as_ref().map_or(true, |(s, stored, _)| {
+                let mask = s.read_mask as u8;
+                s.stencil_compare_function.passes(f32::from(reference & mask), f32::from(stored & mask))
+            });
+            let mut depth_passes = true;
+            if let (true, Some((compare, write)), Some(depth_buffer)) = (stencil_passes, fixed.depth, targets.depth.as_deref_mut()) {
+                let d = out.depth.unwrap_or(depth[n][sample as usize]).clamp(if clamped { 0.0 } else { f32::MIN }, if clamped { 1.0 } else { f32::MAX });
+                depth_passes = compare.passes(d, depth_buffer.read_sample(sample, px, py)?[0]);
+                if depth_passes && write {
+                    depth_buffer.write_sample(sample, px, py, [d, 0.0, 0.0, 0.0])?;
                 }
-                _ => return err("the colour output must be a float4 or half4"),
+            }
+            if let Some((s, stored, buffer)) = stencil {
+                let op = if !stencil_passes {
+                    s.stencil_failure_operation
+                } else if !depth_passes {
+                    s.depth_failure_operation
+                } else {
+                    s.depth_stencil_pass_operation
+                };
+                let mask = s.write_mask as u8;
+                let value = (stored & !mask) | (op.apply(stored, reference) & mask);
+                buffer.write_sample(sample, px, py, [f32::from(value), 0.0, 0.0, 0.0])?;
+            }
+            if !stencil_passes || !depth_passes {
+                continue;
+            }
+            targets.samples_passed += 1;
+            for (index, target) in targets.colors.iter_mut() {
+                let Some(colour) = out.colors.get(index) else { continue };
+                let c: Option<Vec<f32>> = colour.components().and_then(|c| c.iter().map(Val::as_f32).collect());
+                match c.as_deref() {
+                    Some(&[r, g, b, a]) => {
+                        let default = ColorState::default();
+                        let state = fixed.colors.get(*index as usize).unwrap_or(&default);
+                        write_color(target, sample, px, py, [r, g, b, a], state, fixed.blend_color)?
+                    }
+                    _ => return err("the colour output must be a float4 or half4"),
+                }
             }
         }
     }
@@ -878,12 +973,33 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
     };
     let ((x0, x1), (y0, y1)) = (bound(0), bound(1));
 
+    let samples = sample_positions(fixed.sample_count);
+    // depth bias: a constant in units of the float depth's precision, plus the slope
+    let bias = {
+        let [constant, slope_scale, clamp] = fixed.depth_bias;
+        // the depth that is stored: after the viewport
+        let z = |i: usize| vp.znear + f64::from(tri[i].position[2] / tri[i].position[3]) * (vp.zfar - vp.znear);
+        let (z1, z2) = (z(1) - z(0), z(2) - z(0));
+        let dzdx = (z1 * (p[2][1] - p[0][1]) - z2 * (p[1][1] - p[0][1])) / area;
+        let dzdy = (z2 * (p[1][0] - p[0][0]) - z1 * (p[2][0] - p[0][0])) / area;
+        let largest = (0..3).map(|i| z(i).abs() as f32).fold(0.0, f32::max);
+        let exponent = ((largest.to_bits() >> 23) & 0xff) as i32 - 127;
+        let bias = constant * 2f32.powi(exponent - 23) + slope_scale * dzdx.abs().max(dzdy.abs()) as f32;
+        if clamp > 0.0 {
+            bias.min(clamp)
+        } else if clamp < 0.0 {
+            bias.max(clamp)
+        } else {
+            bias
+        }
+    };
+
     // shade in 2x2 blocks; uncovered pixels of a block only help with derivatives
     for by in (y0 & !1..y1).step_by(2) {
         for bx in (x0 & !1..x1).step_by(2) {
             let pixels = [(bx, by), (bx + 1, by), (bx, by + 1), (bx + 1, by + 1)];
-            let mut covered = [false; 4];
-            let mut depth = [0.0f32; 4];
+            let mut covered = [0u8; 4];
+            let mut depth = [[0.0f32; 4]; 4];
             let ctxs: [ThreadCtx; 4] = {
                 let mut out: [ThreadCtx; 4] = Default::default();
                 for (n, &(px, py)) in pixels.iter().enumerate() {
@@ -895,10 +1011,20 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
                     let inv_w: f32 = (0..3).map(|i| l[i] / tri[i].position[3]).sum();
                     let perspective: [f32; 3] = std::array::from_fn(|i| l[i] / tri[i].position[3] / inv_w);
                     let in_window = px >= sx && px < win_x1 && py >= sy && py < win_y1;
-                    covered[n] = in_window && edges.iter().all(|e| e.1) && (0.0..=1.0).contains(&z);
-                    // the viewport maps 0..1 to its depth range
-                    let zw = (vp.znear + f64::from(z) * (vp.zfar - vp.znear)) as f32;
-                    depth[n] = zw;
+                    // coverage and depth are per sample; the shader runs once, at the centre
+                    for (s, at) in samples.iter().enumerate() {
+                        let (x, y) = (f64::from(px) + at[0], f64::from(py) + at[1]);
+                        let e = [edge(0, x, y), edge(1, x, y), edge(2, x, y)];
+                        let z: f32 = (0..3).map(|i| (e[i].0 / area.abs()) as f32 * tri[i].position[2] / tri[i].position[3]).sum();
+                        let clamp = fixed.depth_clip == DepthClipMode::Clamp;
+                        if in_window && e.iter().all(|e| e.1) && (clamp || (0.0..=1.0).contains(&z)) {
+                            covered[n] |= 1 << s;
+                        }
+                        // the viewport maps 0..1 to its depth range
+                        let zw = (vp.znear + f64::from(z.clamp(0.0, 1.0)) * (vp.zfar - vp.znear)) as f32;
+                        depth[n][s] = if fixed.depth_bias == [0.0; 3] { zw } else { (zw + bias).clamp(0.0, 1.0) };
+                    }
+                    let zw = (vp.znear + f64::from(z.clamp(0.0, 1.0)) * (vp.zfar - vp.znear)) as f32;
                     let mut varyings = Vec::new();
                     for (mode, v, flat) in &inputs {
                         varyings.push(match mode {
@@ -917,7 +1043,7 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
                     };
                 }
                 for (ctx, c) in out.iter_mut().zip(covered) {
-                    ctx.helper = !c;
+                    ctx.helper = c == 0;
                 }
                 out
             };
@@ -946,12 +1072,12 @@ mod tests {
         // source red 2.0 minus destination red 128/255. In an 8-bit target the source is clamped to 1.0
         // first, so the result is 127/255 (unclamped it would be 1.5, stored as 255)
         let mut t = target(TexelFormat::Rgba8Unorm, vec![128, 0, 0, 255]);
-        write_color(&mut t, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
+        write_color(&mut t, 0, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
         assert_eq!(t.data[0], 127);
         // in a float target nothing is clamped: 2.0 - 128/255
         let bytes: Vec<u8> = [128.0f32 / 255.0, 0.0, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()).collect();
         let mut f = target(TexelFormat::Rgba32Float, bytes);
-        write_color(&mut f, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
+        write_color(&mut f, 0, 0, 0, [2.0, 0.0, 0.0, 1.0], &state, [0.0; 4]).unwrap();
         let red = f32::from_le_bytes(f.data[..4].try_into().unwrap());
         assert!((red - (2.0 - 128.0 / 255.0)).abs() < 1e-6, "{red}");
     }
@@ -974,7 +1100,7 @@ mod tests {
         let mut target = TextureData { format: TexelFormat::Rgba32Float, width: 2, height: 2, layers: 1, levels: 1, data: vec![0; 64] };
         let (mut bufs, offsets) = (BufferSpace::default(), HashMap::new());
         let mut fs = StageInput { module: &module, entry: &entry, bufs: &mut bufs, offsets: &offsets, vertex_descriptor: None };
-        let mut targets = Targets { colors: vec![(0, &mut target)], depth: None, stencil: None, width: 2, height: 2 };
+        let mut targets = Targets { colors: vec![(0, &mut target)], depth: None, stencil: None, width: 2, height: 2, samples_passed: 0 };
         rasterize(&tri, &tri[0].clone(), 0, &mut fs, &mut targets, &Fixed::default()).unwrap();
         let channel = |i: usize| f32::from_le_bytes(target.data[i * 4..i * 4 + 4].try_into().unwrap());
         assert!((channel(0) - 1.0 / 22.0).abs() < 1e-6, "red {}", channel(0));

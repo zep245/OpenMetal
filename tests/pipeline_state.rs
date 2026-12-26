@@ -224,3 +224,126 @@ fn a_bound_sampler_reaches_the_shader() {
     assert_eq!(sample(Some(linear), 0.5).unwrap(), 0.5);
     assert!(sample(None, 0.5).is_err());
 }
+
+#[test]
+fn multisampling_resolves_partial_coverage() {
+    let g = gpu();
+    let library = g.device.new_library_with_data(include_bytes!("data/samples/02_stage_in.metallib")).unwrap();
+    let mut layout = VertexDescriptor::default();
+    layout.attributes.insert(0, VertexAttributeDescriptor { format: VertexFormat::Float3, offset: 0, buffer_index: 0 });
+    layout.attributes.insert(1, VertexAttributeDescriptor { format: VertexFormat::UChar4Normalized, offset: 12, buffer_index: 0 });
+    layout.layouts.insert(0, VertexBufferLayoutDescriptor { stride: 16, ..Default::default() });
+    let pipeline = g
+        .device
+        .new_render_pipeline_state_with_descriptor(&RenderPipelineDescriptor {
+            vertex_function: library.new_function("vs_main"),
+            fragment_function: library.new_function("fs_main"),
+            vertex_descriptor: Some(layout),
+            raster_sample_count: 4,
+            ..Default::default()
+        })
+        .unwrap();
+    let multisample = g.device.new_texture_2d_multisample(PixelFormat::Rgba8Unorm, 8, 8, 4).unwrap();
+    let target = g.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let results = g.device.new_buffer(8, StorageMode::Shared).unwrap();
+    let mut pass = RenderPassDescriptor { visibility_result_buffer: Some(results.clone()), ..Default::default() };
+    pass.set_color_attachment(0, &multisample, Some([0.0; 4]));
+    pass.set_color_resolve_texture(0, &target);
+    g.render(&pass, |e| {
+        e.set_render_pipeline_state(&pipeline);
+        e.set_visibility_result_mode(VisibilityResultMode::Counting, 0).unwrap();
+        e.draw_triangles(0, 3).unwrap();
+    });
+    let reds: Vec<u8> = target.get_bytes().chunks(4).map(|p| p[0]).collect();
+    // some pixels are fully inside, some only partly
+    assert!(reds.contains(&255) && reds.iter().any(|&r| r > 0 && r < 255), "{reds:?}");
+    // the triangle covers 8 pixels' worth of area: 4 samples each
+    let passed = results.read::<u64>();
+    let passed = passed.map(|v| v[0]).unwrap_or_default();
+    assert!((28..=36).contains(&passed), "{passed}");
+    assert!(multisample.replace(&[0; 256]).is_err());
+}
+
+#[test]
+fn occlusion_queries_count_what_passes() {
+    let g = gpu();
+    let results = g.device.new_buffer(16, StorageMode::Shared).unwrap();
+    let target = g.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let mut pass = RenderPassDescriptor { visibility_result_buffer: Some(results.clone()), ..Default::default() };
+    pass.set_color_attachment(0, &target, None);
+    g.render(&pass, |e| {
+        e.set_visibility_result_mode(VisibilityResultMode::Counting, 0).unwrap();
+        e.draw_triangles(0, 3).unwrap();
+        e.draw_triangles(0, 3).unwrap();
+        e.set_visibility_result_mode(VisibilityResultMode::Boolean, 8).unwrap();
+        e.draw_triangles(3, 3).unwrap();
+        assert!(e.set_visibility_result_mode(VisibilityResultMode::Counting, 4).is_err());
+    });
+    let bytes = results.read_bytes(0, 16).unwrap();
+    assert_eq!(bytes[..8], 16u64.to_le_bytes());
+    assert_eq!(bytes[8..], 1u64.to_le_bytes());
+}
+
+#[test]
+fn depth_bias_and_clamp_change_the_stored_depth() {
+    let g = gpu();
+    let depth_after = |set: &dyn Fn(&mut RenderCommandEncoder)| {
+        let target = g.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+        let depth = g.device.new_texture_2d(PixelFormat::Depth32Float, 8, 8).unwrap();
+        let mut pass = RenderPassDescriptor::default();
+        pass.set_color_attachment(0, &target, None);
+        pass.set_depth_attachment(&depth, Some(1.0));
+        g.render(&pass, |e| {
+            let state = DepthStencilDescriptor { depth_write_enabled: true, ..Default::default() };
+            e.set_depth_stencil_state(&g.device.new_depth_stencil_state(&state));
+            // puts the triangle (z = 0) at depth 0.5
+            e.set_viewport(Viewport { origin_x: 0.0, origin_y: 0.0, width: 8.0, height: 8.0, znear: 0.5, zfar: 1.0 });
+            set(e);
+            e.draw_triangles(0, 3).unwrap();
+        });
+        depth.get_bytes().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).fold(1.0, f32::min)
+    };
+    assert_eq!(depth_after(&|_| {}), 0.5);
+    // one unit at 0 is tiny; the clamp limits a large bias
+    assert_eq!(depth_after(&|e| e.set_depth_bias(1e38, 0.0, 0.25)), 0.75);
+    assert_eq!(depth_after(&|e| e.set_depth_clip_mode(DepthClipMode::Clamp)), 0.5);
+}
+
+#[test]
+fn line_fill_mode_draws_only_the_edges() {
+    let g = gpu();
+    let filled = g.picture(|e| e.draw_triangles(3, 3).unwrap());
+    let lines = g.picture(|e| {
+        e.set_triangle_fill_mode(TriangleFillMode::Lines);
+        e.draw_triangles(0, 3).unwrap();
+    });
+    assert_eq!(filled, vec!["########"; 8]);
+    let marked = lines.iter().flat_map(|r| r.chars()).filter(|&c| c == '#').count();
+    assert!(marked > 0 && lines[0] == "........", "{lines:?}");
+}
+
+#[test]
+fn an_indexed_strip_restarts_at_the_largest_index() {
+    let g = gpu();
+    // two separate runs of two vertices each would be one triangle without the restart
+    let joined = g.words(&[0, 1, 2]);
+    let split = g.words(&[0, 1, u32::MAX, 2]);
+    let strip = PrimitiveType::TriangleStrip;
+    assert_eq!(g.picture(|e| e.draw_indexed_primitives(strip, 3, IndexType::UInt32, &joined, 0).unwrap()), TRIANGLE);
+    assert_eq!(g.picture(|e| e.draw_indexed_primitives(strip, 4, IndexType::UInt32, &split, 0).unwrap()), vec!["........"; 8]);
+}
+
+#[test]
+fn packed_and_normalized_formats_round_trip() {
+    let g = gpu();
+    let clear = |format, colour| {
+        let t = g.device.new_texture_2d(format, 1, 1).unwrap();
+        let mut pass = RenderPassDescriptor::default();
+        pass.set_color_attachment(0, &t, Some(colour));
+        g.render(&pass, |_| {});
+        t.get_bytes()
+    };
+    assert_eq!(clear(PixelFormat::Rgb10A2Unorm, [1.0, 0.0, 0.0, 1.0]), 0xC000_03FFu32.to_le_bytes());
+    assert_eq!(clear(PixelFormat::R8Snorm, [-1.0, 0.0, 0.0, 0.0]), [0x81]);
+    assert_eq!(clear(PixelFormat::R16Unorm, [1.0, 0.0, 0.0, 0.0]), [0xFF, 0xFF]);
+}

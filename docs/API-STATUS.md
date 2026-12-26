@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **186** of them (10.1%).
+OpenMetal implements **195** of them (10.6%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -201,16 +201,25 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLVertexBufferLayoutDescriptor` | `stepRate` | `VertexBufferLayoutDescriptor::step_rate` | implemented |  |
 | `MTLVertexDescriptor` | `attributes` | `VertexDescriptor::attributes` | implemented |  |
 | `MTLVertexDescriptor` | `layouts` | `VertexDescriptor::layouts` | implemented |  |
+| `MTLRenderCommandEncoder` | `setTriangleFillMode:` | `RenderCommandEncoder::set_triangle_fill_mode` | implemented |  |
+| `MTLRenderCommandEncoder` | `setDepthClipMode:` | `RenderCommandEncoder::set_depth_clip_mode` | implemented |  |
+| `MTLRenderCommandEncoder` | `setDepthBias:slopeScale:clamp:` | `RenderCommandEncoder::set_depth_bias` | implemented |  |
+| `MTLRenderCommandEncoder` | `setVisibilityResultMode:offset:` | `RenderCommandEncoder::set_visibility_result_mode` | implemented |  |
+| `MTLRenderPassDescriptor` | `visibilityResultBuffer` | `RenderPassDescriptor::visibility_result_buffer` | implemented |  |
+| `MTLRenderPipelineDescriptor` | `rasterSampleCount` | `RenderPipelineDescriptor::raster_sample_count` | implemented |  |
+| `MTLDevice` | `supportsTextureSampleCount:` | `Device::supports_texture_sample_count` | implemented |  |
+| `MTLTexture` | `sampleCount` | `Texture::sample_count` | implemented |  |
+| `MTLRenderPassAttachmentDescriptor` | `resolveTexture` | `RenderPassDescriptor::set_color_resolve_texture` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 38 |
-| Device and other | 18 | 212 | 21 |
+| Render pipelines and render encoding | 22 | 354 | 44 |
+| Device and other | 18 | 212 | 22 |
 | Command queues, buffers and encoders | 23 | 204 | 47 |
-| Textures, samplers and pixel formats | 30 | 166 | 35 |
+| Textures, samplers and pixel formats | 30 | 166 | 37 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 26 |
 | Compute pipelines and compute encoding | 9 | 99 | 15 |
@@ -343,7 +352,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 21 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 22 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -398,19 +407,19 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 25 | MTLRenderCommandEncoder.h |
-| `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 29 | MTLRenderCommandEncoder.h |
+| `MTLRenderPassAttachmentDescriptor` | interface | 11 | 1 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
 | `MTLRenderPassStencilAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
 | `MTLRenderPassSampleBufferAttachmentDescriptor` | interface | 5 | 0 | MTLRenderPass.h |
 | `MTLRenderPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
-| `MTLRenderPassDescriptor` | interface | 19 | 1 | MTLRenderPass.h |
+| `MTLRenderPassDescriptor` | interface | 19 | 2 | MTLRenderPass.h |
 | `MTLRenderPipelineColorAttachmentDescriptor` | interface | 9 | 8 | MTLRenderPipeline.h |
 | `MTLLogicalToPhysicalColorAttachmentMap` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineReflection` | interface | 8 | 0 | MTLRenderPipeline.h |
-| `MTLRenderPipelineDescriptor` | interface | 35 | 4 | MTLRenderPipeline.h |
+| `MTLRenderPipelineDescriptor` | interface | 35 | 5 | MTLRenderPipeline.h |
 | `MTLRenderPipelineFunctionsDescriptor` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineState` | protocol | 26 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPipeline.h |
@@ -440,7 +449,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLSharedTextureHandle` | interface | 2 | 0 | MTLTexture.h |
 | `MTLTextureDescriptor` | interface | 20 | 0 | MTLTexture.h |
 | `MTLTextureViewDescriptor` | interface | 5 | 0 | MTLTexture.h |
-| `MTLTexture` | protocol | 37 | 9 | MTLTexture.h |
+| `MTLTexture` | protocol | 37 | 10 | MTLTexture.h |
 | `MTLTextureViewPool` | protocol | 3 | 0 | MTLTextureViewPool.h |
 | `MTLVertexBufferLayoutDescriptor` | interface | 3 | 3 | MTLVertexDescriptor.h |
 | `MTLVertexBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
