@@ -1,0 +1,33 @@
+name: Benchmark
+
+# Runs only when you start it by hand (Actions tab -> Benchmark -> Run workflow)
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Older commit, branch or tag to compare with
+        default: HEAD~1
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Before
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          git worktree add ../base "$BASE"
+          mkdir -p ../base/examples
+          cp examples/bench.rs ../base/examples/bench.rs
+          cd ../base
+          git log -1 --oneline
+          cargo run --release --example bench
+
+      - name: After
+        run: |
+          git log -1 --oneline
+          cargo run --release --example bench

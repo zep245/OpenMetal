@@ -588,7 +588,8 @@ pub struct Exec<'a> {
     const_depth: u32,
     m: &'a Module,
     f: &'a Function,
-    consts: HashMap<ValueId, Val>,
+    /// evaluated constants, indexed by value id
+    consts: Vec<Option<Val>>,
     // state of the thread that is running now (see `swap_state`)
     vals: Vec<Option<Val>>,
     locals: Vec<Vec<u8>>,
@@ -681,7 +682,7 @@ impl<'a> Exec<'a> {
             const_depth: 0,
             m,
             f,
-            consts: HashMap::new(),
+            consts: vec![None; m.values.len() + f.values.len()],
             vals: vec![None; f.values.len()],
             locals: Vec::new(),
             bb: 0,
@@ -726,9 +727,10 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn callee_name(&self, callee: ValueId) -> Option<String> {
-        match self.m.value(self.f, callee).map(|v| &v.kind) {
-            Some(ValueKind::Function(fi)) => Some(self.m.functions[*fi].name.clone()),
+    fn callee_name(&self, callee: ValueId) -> Option<&'a str> {
+        let (m, f) = (self.m, self.f);
+        match m.value(f, callee).map(|v| &v.kind) {
+            Some(ValueKind::Function(fi)) => Some(m.functions[*fi].name.as_str()),
             _ => None,
         }
     }
@@ -780,7 +782,7 @@ impl<'a> Exec<'a> {
     }
 
     fn eval_const_inner(&mut self, id: ValueId) -> Res<Val> {
-        if let Some(v) = self.consts.get(&id) {
+        if let Some(Some(v)) = self.consts.get(id as usize) {
             return Ok(v.clone());
         }
         let (m, f) = (self.m, self.f);
@@ -838,7 +840,9 @@ impl<'a> Exec<'a> {
             },
             Const::Other(code) => return bail(format!("unsupported constant expression (record {code})")),
         };
-        self.consts.insert(id, v.clone());
+        if let Some(slot) = self.consts.get_mut(id as usize) {
+            *slot = Some(v.clone());
+        }
         Ok(v)
     }
 
@@ -1156,7 +1160,7 @@ impl<'a> Exec<'a> {
                                 self.ip += 1;
                                 return Ok(Event::Barrier);
                             }
-                            let implicit_lod = match name.as_str() {
+                            let implicit_lod = match name {
                                 "air.sample_texture_2d.v4f32" => args.get(5),
                                 "air.sample_texture_2d_array.v4f32" => args.get(6),
                                 "air.sample_compare_depth_2d.f32" => args.get(7),
@@ -1173,10 +1177,10 @@ impl<'a> Exec<'a> {
                                     vals.push(self.get(*a)?);
                                 }
                                 self.ip += 1;
-                                return Ok(Event::Quad { name, args: vals, result: inst.result });
+                                return Ok(Event::Quad { name: name.to_string(), args: vals, result: inst.result });
                             }
                             if name.starts_with("air.simd_") {
-                                let wanted = simd_op(&name).and_then(|op| SIMD_OPS.iter().find(|(n, _)| *n == op)).map(|(_, c)| *c);
+                                let wanted = simd_op(name).and_then(|op| SIMD_OPS.iter().find(|(n, _)| *n == op)).map(|(_, c)| *c);
                                 if wanted != Some(args.len()) {
                                     return bail(format!("SIMD function '{name}' is not implemented yet"));
                                 }
@@ -1185,7 +1189,7 @@ impl<'a> Exec<'a> {
                                     vals.push(self.get(*a)?);
                                 }
                                 self.ip += 1;
-                                return Ok(Event::Simd { name, args: vals, result: inst.result });
+                                return Ok(Event::Simd { name: name.to_string(), args: vals, result: inst.result });
                             }
                         }
                         let Flow::Next = self.exec(inst, bufs)?;
@@ -1325,15 +1329,14 @@ impl<'a> Exec<'a> {
                 self.set(res, whole);
             }
             Op::Call { callee, args } => {
-                let name = match m.value(self.f, *callee).map(|v| &v.kind) {
-                    Some(ValueKind::Function(fi)) => m.functions[*fi].name.clone(),
-                    _ => return bail("calls through function pointers are not supported"),
+                let Some(name) = self.callee_name(*callee) else {
+                    return bail("calls through function pointers are not supported");
                 };
                 let mut vals = Vec::new();
                 for a in args {
                     vals.push(self.get(*a)?);
                 }
-                if let Some(v) = self.call(bufs, &name, vals, inst.ty, args)? {
+                if let Some(v) = self.call(bufs, name, vals, inst.ty, args)? {
                     self.set(res, v);
                 }
             }
@@ -2384,24 +2387,25 @@ fn run_group_range(p: &GroupPlan, exec: &mut Exec, bufs: &mut BufferSpace, lo: u
         }
         bufs.group.regions = p.region_sizes.iter().map(|&n| vec![0u8; n]).collect();
         let mut states = Vec::new();
+        // made once per group: copying its maps for every thread was costly
+        let mut ctx = ThreadCtx {
+            threadgroup_position_in_grid: tg,
+            threads_per_threadgroup: size,
+            threadgroups_per_grid: p.groups,
+            threads_per_grid: p.grid,
+            threads_per_simdgroup: p.simd,
+            threadgroup_regions: p.slot_regions.clone(),
+            buffer_offsets: p.offsets.clone(),
+            ..Default::default()
+        };
         for lz in 0..size[2] {
             for ly in 0..size[1] {
                 for lx in 0..size[0] {
                     let index = (lz * size[1] + ly) * size[0] + lx;
-                    let ctx = ThreadCtx {
-                        thread_position_in_grid: [tg[0] * p.tpt[0] + lx, tg[1] * p.tpt[1] + ly, tg[2] * p.tpt[2] + lz],
-                        thread_position_in_threadgroup: [lx, ly, lz],
-                        threadgroup_position_in_grid: tg,
-                        threads_per_threadgroup: size,
-                        threadgroups_per_grid: p.groups,
-                        threads_per_grid: p.grid,
-                        thread_index_in_threadgroup: index,
-                        thread_index_in_simdgroup: index % p.simd,
-                        threads_per_simdgroup: p.simd,
-                        threadgroup_regions: p.slot_regions.clone(),
-                        buffer_offsets: p.offsets.clone(),
-                        ..Default::default()
-                    };
+                    ctx.thread_position_in_grid = [tg[0] * p.tpt[0] + lx, tg[1] * p.tpt[1] + ly, tg[2] * p.tpt[2] + lz];
+                    ctx.thread_position_in_threadgroup = [lx, ly, lz];
+                    ctx.thread_index_in_threadgroup = index;
+                    ctx.thread_index_in_simdgroup = index % p.simd;
                     let args = bind_args(p.m, p.entry, &ctx)?;
                     states.push(exec.new_state(args));
                 }
