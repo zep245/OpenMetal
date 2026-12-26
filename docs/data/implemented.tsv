@@ -80,7 +80,7 @@ MTLCommandBuffer	pushDebugGroup:	CommandBuffer::push_debug_group	implemented	a g
 MTLCommandBuffer	popDebugGroup	CommandBuffer::pop_debug_group	implemented	
 MTLDevice	newEvent	Device::new_event	implemented	
 MTLDevice	newSharedEvent	Device::new_shared_event	implemented	
-MTLDevice	newHeapWithDescriptor:	Device::new_heap	partial	takes a size and a storage mode instead of a descriptor; buffers only
+MTLDevice	newHeapWithDescriptor:	Device::new_heap	partial	takes a size and a storage mode instead of a descriptor
 MTLEvent	device	Event::device	implemented	
 MTLEvent	label	Event::label	implemented	with Event::set_label
 MTLSharedEvent	signaledValue	Event::signaled_value	implemented	with Event::set_signaled_value
@@ -127,3 +127,9 @@ MTLRenderPipelineDescriptor	colorAttachments	RenderPipelineDescriptor::color_att
 MTLRenderCommandEncoder	setBlendColorRed:green:blue:alpha:	RenderCommandEncoder::set_blend_color	implemented	
 MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:	RenderCommandEncoder::draw_indexed_primitives	partial	lines, line strips, triangles and triangle strips; no points; 16- and 32-bit indices
 MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:	RenderCommandEncoder::draw_indexed_primitives_instanced	partial	lines, line strips, triangles and triangle strips; no points; the baseVertex and baseInstance variant is not implemented
+MTLDevice	minimumLinearTextureAlignmentForPixelFormat:	Device::minimum_linear_texture_alignment	partial	the size of one pixel
+MTLBuffer	newTextureWithDescriptor:offset:bytesPerRow:	Buffer::new_texture_2d	partial	2D colour formats; no descriptor object; synced at command edges
+MTLTexture	buffer	Texture::buffer	implemented	
+MTLTexture	bufferOffset	Texture::buffer_offset	implemented	
+MTLTexture	bufferBytesPerRow	Texture::buffer_bytes_per_row	implemented	
+MTLHeap	newTextureWithDescriptor:	Heap::new_texture_2d_array	partial	2D and arrays; no descriptor object

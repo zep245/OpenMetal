@@ -264,7 +264,14 @@ impl Device {
             return invalid("texture is too large");
         }
         data.data = vec![0u8; len];
-        Ok(Texture { inner: Arc::new(Mutex::new(data)) })
+        Ok(Texture { inner: Arc::new(Mutex::new(data)), backing: None, heap: None })
+    }
+
+    /// `minimumLinearTextureAlignmentForPixelFormat:`: the offset and bytes per row of a
+    /// texture on a buffer must be multiples of this. Here it is the size of one pixel; real GPUs
+    /// usually ask for more.
+    pub fn minimum_linear_texture_alignment(&self, format: PixelFormat) -> usize {
+        format.bytes_per_pixel()
     }
 
     /// `newLibraryWithData:error:` for a `.metallib` file.
@@ -435,6 +442,39 @@ impl Buffer {
         *self.inner.label.lock().unwrap() = Some(label.to_string());
     }
 
+    /// `newTextureWithDescriptor:offset:bytesPerRow:`: a 2D texture (one level, one slice) whose
+    /// pixels are the bytes of this buffer. Not for depth formats.
+    ///
+    /// The CPU backend keeps the two in step at the edges of each command: the texture is filled
+    /// from the buffer before the command runs, and the bytes the command changed through the
+    /// texture are written back after it. So a single command that reaches the same pixels through
+    /// both the buffer and the texture does not see its own writes through the other one.
+    pub fn new_texture_2d(&self, format: PixelFormat, width: u32, height: u32, offset: usize, bytes_per_row: usize) -> Result<Texture> {
+        if format == PixelFormat::Depth32Float {
+            return invalid("a texture on a buffer cannot have a depth format");
+        }
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
+            return invalid(format!("texture width and height must be between 1 and {MAX_TEXTURE_SIZE}"));
+        }
+        let bpp = format.bytes_per_pixel();
+        if offset % bpp != 0 || bytes_per_row % bpp != 0 {
+            return invalid("offset and bytes per row must be multiples of the minimum linear texture alignment");
+        }
+        let row = width as usize * bpp;
+        if bytes_per_row < row {
+            return invalid("bytes per row is less than the width of the texture in bytes");
+        }
+        let end = (height as usize - 1).checked_mul(bytes_per_row).and_then(|n| n.checked_add(row)).and_then(|n| n.checked_add(offset));
+        if end.map_or(true, |e| e > self.length()) {
+            return invalid("the texture does not fit in the buffer");
+        }
+        let data = TextureData { format, width, height, layers: 1, levels: 1, data: vec![0u8; row * height as usize] };
+        let backing = Backing { buffer: self.clone(), offset, bytes_per_row };
+        let texture = Texture { inner: Arc::new(Mutex::new(data)), backing: Some(Arc::new(backing)), heap: None };
+        texture.pull();
+        Ok(texture)
+    }
+
     fn check_cpu(&self) -> Result<()> {
         if self.inner.mode == StorageMode::Private {
             return invalid("the CPU cannot access a buffer with private storage");
@@ -487,6 +527,28 @@ impl Buffer {
 #[derive(Clone)]
 pub struct Texture {
     inner: Arc<Mutex<TextureData>>,
+    /// set for a texture made from a buffer
+    backing: Option<Arc<Backing>>,
+    /// set for a texture made from a heap; the room is given back when the last clone goes
+    heap: Option<Arc<HeapSlot>>,
+}
+
+/// Where the pixels of a texture made from a buffer are.
+struct Backing {
+    buffer: Buffer,
+    offset: usize,
+    bytes_per_row: usize,
+}
+
+struct HeapSlot {
+    heap: Arc<HeapInner>,
+    offset: usize,
+}
+
+impl Drop for HeapSlot {
+    fn drop(&mut self) {
+        self.heap.free(self.offset);
+    }
 }
 
 impl Texture {
@@ -512,15 +574,19 @@ impl Texture {
 
     /// Like `replaceRegion:mipmapLevel:slice:...` for one whole image.
     pub fn replace_image(&self, level: u32, layer: u32, bytes: &[u8]) -> Result<()> {
-        let mut t = self.inner.lock().unwrap();
-        if level >= t.levels || layer >= t.layers {
-            return invalid("no such mip level or layer");
+        let before = self.pull();
+        {
+            let mut t = self.inner.lock().unwrap();
+            if level >= t.levels || layer >= t.layers {
+                return invalid("no such mip level or layer");
+            }
+            let range = t.image_range(level, layer);
+            if bytes.len() != range.len() {
+                return invalid(format!("this image holds exactly {} bytes", range.len()));
+            }
+            t.data[range].copy_from_slice(bytes);
         }
-        let range = t.image_range(level, layer);
-        if bytes.len() != range.len() {
-            return invalid(format!("this image holds exactly {} bytes", range.len()));
-        }
-        t.data[range].copy_from_slice(bytes);
+        self.push(before);
         Ok(())
     }
 
@@ -536,6 +602,7 @@ impl Texture {
 
     /// Like `getBytes:...` for one whole image (one level of one layer); rows tightly packed.
     pub fn get_image(&self, level: u32, layer: u32) -> Result<Vec<u8>> {
+        self.pull();
         let t = self.inner.lock().unwrap();
         if level >= t.levels || layer >= t.layers {
             return invalid("no such mip level or layer");
@@ -545,8 +612,70 @@ impl Texture {
 
     /// Like `getBytes:...` for all of level 0, layer 0; rows tightly packed.
     pub fn get_bytes(&self) -> Vec<u8> {
+        self.pull();
         let t = self.inner.lock().unwrap();
         t.data[t.image_range(0, 0)].to_vec()
+    }
+
+    /// `buffer`: the buffer this texture was made from, if any.
+    pub fn buffer(&self) -> Option<Buffer> {
+        self.backing.as_ref().map(|b| b.buffer.clone())
+    }
+
+    /// `bufferOffset` (0 for a texture that is not on a buffer).
+    pub fn buffer_offset(&self) -> usize {
+        self.backing.as_ref().map_or(0, |b| b.offset)
+    }
+
+    /// `bufferBytesPerRow` (0 for a texture that is not on a buffer).
+    pub fn buffer_bytes_per_row(&self) -> usize {
+        self.backing.as_ref().map_or(0, |b| b.bytes_per_row)
+    }
+
+    /// `heap`: the heap this texture was made from, if any.
+    pub fn heap(&self) -> Option<Heap> {
+        self.heap.as_ref().map(|s| Heap { inner: s.heap.clone() })
+    }
+
+    /// `heapOffset` (0 for a texture that is not in a heap).
+    pub fn heap_offset(&self) -> usize {
+        self.heap.as_ref().map_or(0, |s| s.offset)
+    }
+
+    /// Fill a texture on a buffer from the buffer, and return the pixels as loaded.
+    /// Does nothing for other textures.
+    fn pull(&self) -> Option<Vec<u8>> {
+        let b = self.backing.as_ref()?;
+        let (row, height) = {
+            let t = self.inner.lock().unwrap();
+            (t.width as usize * t.format.bytes_per_pixel(), t.height as usize)
+        };
+        let mut pixels = Vec::with_capacity(row * height);
+        {
+            let data = b.buffer.inner.data.lock().unwrap();
+            for y in 0..height {
+                let at = b.offset + y * b.bytes_per_row;
+                pixels.extend_from_slice(&data[at..at + row]);
+            }
+        }
+        self.inner.lock().unwrap().data.clone_from(&pixels);
+        Some(pixels)
+    }
+
+    /// Write back to the buffer only the bytes that differ from `before`, so that what was
+    /// written through the buffer itself is kept.
+    fn push(&self, before: Option<Vec<u8>>) {
+        let (Some(b), Some(before)) = (self.backing.as_ref(), before) else { return };
+        let (now, row) = {
+            let t = self.inner.lock().unwrap();
+            (t.data.clone(), t.width as usize * t.format.bytes_per_pixel())
+        };
+        let mut data = b.buffer.inner.data.lock().unwrap();
+        for (i, (new, old)) in now.iter().zip(&before).enumerate() {
+            if new != old {
+                data[b.offset + i / row * b.bytes_per_row + i % row] = *new;
+            }
+        }
     }
 }
 
@@ -914,6 +1043,7 @@ impl CommandBuffer {
         }
         let mut failure = None;
         for i in from..calls.len() {
+            let views: Vec<(&Texture, Option<Vec<u8>>)> = calls[i].buffer_textures().into_iter().map(|t| (t, t.pull())).collect();
             let result = match &calls[i] {
                 Command::Compute(c) => c.run(),
                 Command::Render(r) => r.run(),
@@ -938,6 +1068,9 @@ impl CommandBuffer {
             if let Err(e) = result {
                 failure = Some(e);
                 break;
+            }
+            for (texture, before) in views {
+                texture.push(before);
             }
         }
         let handlers = {
@@ -1273,7 +1406,7 @@ impl Heap {
         self.inner.size
     }
 
-    /// `usedSize`: the bytes taken by the buffers that are alive (each rounded up to 256).
+    /// `usedSize`: the bytes taken by the buffers and textures that are alive (each rounded up to 256).
     pub fn used_size(&self) -> usize {
         self.inner.live.lock().unwrap().iter().map(|&(_, l)| l).sum()
     }
@@ -1315,6 +1448,16 @@ impl Heap {
         let Some(offset) = self.inner.place(align_up(length, HEAP_ALIGNMENT)) else { return Ok(None) };
         let inner = BufferInner { data: Mutex::new(vec![0u8; length]), length, mode, label: Mutex::new(None), heap: Some((self.inner.clone(), offset)) };
         Ok(Some(Buffer { inner: Arc::new(inner) }))
+    }
+
+    /// `newTextureWithDescriptor:` for a 2D texture or array with mip levels. It takes as many
+    /// bytes of the heap as its pixels, rounded up to 256. `Ok(None)` when there is no room.
+    pub fn new_texture_2d_array(&self, format: PixelFormat, width: u32, height: u32, layers: u32, levels: u32) -> Result<Option<Texture>> {
+        let mut texture = self.inner.device.new_texture_2d_array(format, width, height, layers, levels)?;
+        let length = texture.inner.lock().unwrap().data.len();
+        let Some(offset) = self.inner.place(align_up(length, HEAP_ALIGNMENT)) else { return Ok(None) };
+        texture.heap = Some(Arc::new(HeapSlot { heap: self.inner.clone(), offset }));
+        Ok(Some(texture))
     }
 }
 
@@ -1408,6 +1551,33 @@ enum Command {
     /// `updateFence:` and `waitForFence:` outside a blit pass (compute and render encoders)
     UpdateFence(Fence),
     WaitFence(Fence),
+}
+
+impl Command {
+    /// The textures on buffers that this command touches, each once.
+    fn buffer_textures(&self) -> Vec<&Texture> {
+        let mut all: Vec<&Texture> = Vec::new();
+        match self {
+            Command::Compute(c) => all.extend(c.textures.values()),
+            Command::Render(r) => {
+                all.extend(r.colors.iter().map(|c| &c.1));
+                for d in &r.draws {
+                    all.extend(d.vertex.textures.values());
+                    all.extend(d.fragment.textures.values());
+                }
+            }
+            Command::Blit(b) => match b {
+                BlitOp::TexToTex { src, dst, .. } | BlitOp::Images { src, dst, .. } => all.extend([src, dst]),
+                BlitOp::BufToTex { tex, .. } | BlitOp::TexToBuf { tex, .. } | BlitOp::Mipmaps(tex) => all.push(tex),
+                BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
+            },
+            Command::Signal { .. } | Command::Wait { .. } | Command::UpdateFence(_) | Command::WaitFence(_) => {}
+        }
+        all.retain(|t| t.backing.is_some());
+        all.sort_by_key(|t| Arc::as_ptr(&t.inner) as usize);
+        all.dedup_by_key(|t| Arc::as_ptr(&t.inner) as usize);
+        all
+    }
 }
 
 struct ComputeCall {

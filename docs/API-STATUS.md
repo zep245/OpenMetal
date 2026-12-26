@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **127** of them (6.9%).
+OpenMetal implements **133** of them (7.2%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -95,7 +95,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandBuffer` | `popDebugGroup` | `CommandBuffer::pop_debug_group` | implemented |  |
 | `MTLDevice` | `newEvent` | `Device::new_event` | implemented |  |
 | `MTLDevice` | `newSharedEvent` | `Device::new_shared_event` | implemented |  |
-| `MTLDevice` | `newHeapWithDescriptor:` | `Device::new_heap` | partial | takes a size and a storage mode instead of a descriptor; buffers only |
+| `MTLDevice` | `newHeapWithDescriptor:` | `Device::new_heap` | partial | takes a size and a storage mode instead of a descriptor |
 | `MTLEvent` | `device` | `Event::device` | implemented |  |
 | `MTLEvent` | `label` | `Event::label` | implemented | with Event::set_label |
 | `MTLSharedEvent` | `signaledValue` | `Event::signaled_value` | implemented | with Event::set_signaled_value |
@@ -142,6 +142,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderCommandEncoder` | `setBlendColorRed:green:blue:alpha:` | `RenderCommandEncoder::set_blend_color` | implemented |  |
 | `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` | `RenderCommandEncoder::draw_indexed_primitives` | partial | lines, line strips, triangles and triangle strips; no points; 16- and 32-bit indices |
 | `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` | `RenderCommandEncoder::draw_indexed_primitives_instanced` | partial | lines, line strips, triangles and triangle strips; no points; the baseVertex and baseInstance variant is not implemented |
+| `MTLDevice` | `minimumLinearTextureAlignmentForPixelFormat:` | `Device::minimum_linear_texture_alignment` | partial | the size of one pixel |
+| `MTLBuffer` | `newTextureWithDescriptor:offset:bytesPerRow:` | `Buffer::new_texture_2d` | partial | 2D colour formats; no descriptor object; synced at command edges |
+| `MTLTexture` | `buffer` | `Texture::buffer` | implemented |  |
+| `MTLTexture` | `bufferOffset` | `Texture::buffer_offset` | implemented |  |
+| `MTLTexture` | `bufferBytesPerRow` | `Texture::buffer_bytes_per_row` | implemented |  |
+| `MTLHeap` | `newTextureWithDescriptor:` | `Heap::new_texture_2d_array` | partial | 2D and arrays; no descriptor object |
 
 ## Coverage by area
 
@@ -149,11 +155,11 @@ Every name below was checked against the real Metal headers: a name that is not 
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 19 |
-| Device and other | 18 | 212 | 17 |
+| Device and other | 18 | 212 | 18 |
 | Command queues, buffers and encoders | 23 | 204 | 37 |
-| Textures, samplers and pixel formats | 30 | 166 | 16 |
+| Textures, samplers and pixel formats | 30 | 166 | 19 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
-| Buffers, heaps and resources | 28 | 140 | 22 |
+| Buffers, heaps and resources | 28 | 140 | 24 |
 | Compute pipelines and compute encoding | 9 | 99 | 12 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
@@ -258,7 +264,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
-| `MTLBuffer` | protocol | 11 | 3 | MTLBuffer.h |
+| `MTLBuffer` | protocol | 11 | 4 | MTLBuffer.h |
 | `MTLCaptureDescriptor` | interface | 3 | 0 | MTLCaptureManager.h |
 | `MTLCaptureManager` | interface | 13 | 0 | MTLCaptureManager.h |
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
@@ -284,7 +290,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 17 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 18 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -308,7 +314,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLFunctionStitchingGraph` | interface | 5 | 0 | MTLFunctionStitching.h |
 | `MTLStitchedLibraryDescriptor` | interface | 4 | 0 | MTLFunctionStitching.h |
 | `MTLHeapDescriptor` | interface | 8 | 0 | MTLHeap.h |
-| `MTLHeap` | protocol | 20 | 8 | MTLHeap.h |
+| `MTLHeap` | protocol | 20 | 9 | MTLHeap.h |
 | `MTLIOCommandBuffer` | protocol | 17 | 0 | MTLIOCommandBuffer.h |
 | `MTLIOCommandQueue` | protocol | 4 | 0 | MTLIOCommandQueue.h |
 | `MTLIOScratchBuffer` | protocol | 1 | 0 | MTLIOCommandQueue.h |
@@ -381,7 +387,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLSharedTextureHandle` | interface | 2 | 0 | MTLTexture.h |
 | `MTLTextureDescriptor` | interface | 20 | 0 | MTLTexture.h |
 | `MTLTextureViewDescriptor` | interface | 5 | 0 | MTLTexture.h |
-| `MTLTexture` | protocol | 37 | 6 | MTLTexture.h |
+| `MTLTexture` | protocol | 37 | 9 | MTLTexture.h |
 | `MTLTextureViewPool` | protocol | 3 | 0 | MTLTextureViewPool.h |
 | `MTLVertexBufferLayoutDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
 | `MTLVertexBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
