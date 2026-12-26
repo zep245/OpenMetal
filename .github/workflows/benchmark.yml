@@ -8,11 +8,16 @@ on:
         description: Older commit, branch or tag to compare with
         default: HEAD~1
 
+# bash with pipefail, so a failed run is not hidden by "tee"
+defaults:
+  run:
+    shell: bash
+
 jobs:
   bench:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -24,10 +29,16 @@ jobs:
           mkdir -p ../base/examples
           cp examples/bench.rs ../base/examples/bench.rs
           cd ../base
-          git log -1 --oneline
-          cargo run --release --example bench
+          { git log -1 --oneline; cargo run --release --example bench; } | tee "$GITHUB_WORKSPACE/before.txt"
 
       - name: After
         run: |
-          git log -1 --oneline
-          cargo run --release --example bench
+          { git log -1 --oneline; cargo run --release --example bench; } | tee after.txt
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark
+          path: |
+            before.txt
+            after.txt
