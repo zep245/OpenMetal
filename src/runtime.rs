@@ -804,6 +804,9 @@ impl CommandQueue {
                 encoder_open: false,
                 label: None,
                 groups: Vec::new(),
+                error_options: CommandBufferErrorOption::None,
+                encoders: Vec::new(),
+                failed_at: None,
                 started: None,
                 finished: None,
             })),
@@ -836,6 +839,11 @@ struct CbInner {
     label: Option<String>,
     /// open debug groups
     groups: Vec<String>,
+    error_options: CommandBufferErrorOption,
+    /// the ended encoders, with the commands each one recorded
+    encoders: Vec<EncoderRecord>,
+    /// the command that failed, if one did
+    failed_at: Option<usize>,
     /// when the commands started and ended, in seconds since 1970
     started: Option<f64>,
     finished: Option<f64>,
@@ -948,6 +956,7 @@ impl CommandBuffer {
         drop(c);
         Ok(RenderCommandEncoder {
             cb: self.clone(),
+            info: EncoderInfoBuilder::default(),
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
@@ -970,7 +979,7 @@ impl CommandBuffer {
         }
         c.encoder_open = true;
         drop(c);
-        Ok(BlitCommandEncoder { cb: self.clone(), ops: Vec::new(), ended: false })
+        Ok(BlitCommandEncoder { cb: self.clone(), info: EncoderInfoBuilder::default(), ops: Vec::new(), ended: false })
     }
 
     /// `computeCommandEncoder`
@@ -986,6 +995,7 @@ impl CommandBuffer {
         drop(c);
         Ok(ComputeCommandEncoder {
             cb: self.clone(),
+            info: EncoderInfoBuilder::default(),
             pipeline: None,
             bindings: HashMap::new(),
             textures: HashMap::new(),
@@ -1053,6 +1063,10 @@ impl CommandBuffer {
                     Ok(())
                 }
                 Command::WaitFence(f) => f.check_updated(),
+                Command::Sample { buffer, index } => {
+                    buffer.sample(*index);
+                    Ok(())
+                }
                 Command::Signal { event, value } => {
                     event.set(*value);
                     Ok(())
@@ -1067,6 +1081,7 @@ impl CommandBuffer {
             };
             if let Err(e) = result {
                 failure = Some(e);
+                self.inner.lock().unwrap().failed_at = Some(i);
                 break;
             }
             for (texture, before) in views {
@@ -1551,6 +1566,8 @@ enum Command {
     /// `updateFence:` and `waitForFence:` outside a blit pass (compute and render encoders)
     UpdateFence(Fence),
     WaitFence(Fence),
+    /// `sampleCountersInBuffer:` in a compute encoder
+    Sample { buffer: CounterSampleBuffer, index: usize },
 }
 
 impl Command {
@@ -1569,9 +1586,9 @@ impl Command {
             Command::Blit(b) => match b {
                 BlitOp::TexToTex { src, dst, .. } | BlitOp::Images { src, dst, .. } => all.extend([src, dst]),
                 BlitOp::BufToTex { tex, .. } | BlitOp::TexToBuf { tex, .. } | BlitOp::Mipmaps(tex) => all.push(tex),
-                BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
+                BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::Sample { .. } | BlitOp::Resolve { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
             },
-            Command::Signal { .. } | Command::Wait { .. } | Command::UpdateFence(_) | Command::WaitFence(_) => {}
+            Command::Signal { .. } | Command::Wait { .. } | Command::Sample { .. } | Command::UpdateFence(_) | Command::WaitFence(_) => {}
         }
         all.retain(|t| t.backing.is_some());
         all.sort_by_key(|t| Arc::as_ptr(&t.inner) as usize);
@@ -1604,6 +1621,7 @@ impl ComputeCall {
 /// `MTLComputeCommandEncoder`
 pub struct ComputeCommandEncoder {
     cb: CommandBuffer,
+    info: EncoderInfoBuilder,
     pipeline: Option<ComputePipelineState>,
     bindings: HashMap<u32, Binding>,
     textures: HashMap<u32, Texture>,
@@ -1615,6 +1633,29 @@ pub struct ComputeCommandEncoder {
 }
 
 impl ComputeCommandEncoder {
+    /// `sampleCountersInBuffer:atSampleIndex:withBarrier:`: taken after the dispatches encoded
+    /// before it. Commands run in order here, so the barrier changes nothing.
+    pub fn sample_counters_in_buffer(&mut self, buffer: &CounterSampleBuffer, index: usize, _barrier: bool) -> Result<()> {
+        buffer.check_index(index)?;
+        self.fences.push((self.calls.len(), Command::Sample { buffer: buffer.clone(), index }));
+        Ok(())
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.info.label.clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&mut self, label: &str) {
+        self.info.label = Some(label.to_string());
+    }
+
+    /// `insertDebugSignpost:`: reported in [`CommandBuffer::encoder_infos`].
+    pub fn insert_debug_signpost(&mut self, name: &str) {
+        self.info.signposts.push(name.to_string());
+    }
+
     /// `updateFence:`: the fence is updated when the dispatches before it have run.
     pub fn update_fence(&mut self, fence: &Fence) {
         self.fences.push((self.calls.len(), Command::UpdateFence(fence.clone())));
@@ -1743,6 +1784,7 @@ impl ComputeCommandEncoder {
         }
         self.ended = true;
         let mut c = self.cb.inner.lock().unwrap();
+        let start = c.commands.len();
         let mut fences = std::mem::take(&mut self.fences).into_iter().peekable();
         for (i, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
             while let Some((_, cmd)) = fences.next_if(|(at, _)| *at <= i) {
@@ -1751,6 +1793,7 @@ impl ComputeCommandEncoder {
             c.commands.push(Command::Compute(call));
         }
         c.commands.extend(fences.map(|(_, cmd)| cmd));
+        self.info.record(&mut c, start);
         c.encoder_open = false;
     }
 }
@@ -1766,6 +1809,8 @@ enum BlitOp {
     /// whole images: `count` slices and `levels` levels, with the same sizes on both sides
     Images { src: Texture, dst: Texture, src_slice: u32, src_level: u32, dst_slice: u32, dst_level: u32, slices: u32, levels: u32 },
     Mipmaps(Texture),
+    Sample { buffer: CounterSampleBuffer, index: usize },
+    Resolve { samples: CounterSampleBuffer, range: std::ops::Range<usize>, dst: Buffer, dst_offset: usize },
     UpdateFence(Fence),
     WaitFence(Fence),
 }
@@ -1866,6 +1911,11 @@ impl BlitOp {
                     b[at..at + row].copy_from_slice(&t.data[o..o + row]);
                 }
             }
+            BlitOp::Sample { buffer, index } => buffer.sample(*index),
+            BlitOp::Resolve { samples, range, dst, dst_offset } => {
+                let bytes: Vec<u8> = samples.values(range.clone()).iter().flat_map(|v| v.to_le_bytes()).collect();
+                dst.inner.data.lock().unwrap()[*dst_offset..*dst_offset + bytes.len()].copy_from_slice(&bytes);
+            }
             BlitOp::UpdateFence(f) => f.update(),
             BlitOp::WaitFence(f) => f.check_updated()?,
             BlitOp::Mipmaps(tex) => {
@@ -1934,11 +1984,48 @@ impl BlitOp {
 /// `MTLBlitCommandEncoder`
 pub struct BlitCommandEncoder {
     cb: CommandBuffer,
+    info: EncoderInfoBuilder,
     ops: Vec<BlitOp>,
     ended: bool,
 }
 
 impl BlitCommandEncoder {
+    /// `sampleCountersInBuffer:atSampleIndex:withBarrier:`
+    pub fn sample_counters_in_buffer(&mut self, buffer: &CounterSampleBuffer, index: usize, _barrier: bool) -> Result<()> {
+        buffer.check_index(index)?;
+        self.ops.push(BlitOp::Sample { buffer: buffer.clone(), index });
+        Ok(())
+    }
+
+    /// `resolveCounters:inRange:destinationBuffer:destinationOffset:`: one little-endian `u64`
+    /// per sample.
+    pub fn resolve_counters(&mut self, samples: &CounterSampleBuffer, range: std::ops::Range<usize>, dst: &Buffer, dst_offset: usize) -> Result<()> {
+        samples.check_range(&range)?;
+        if dst_offset % 8 != 0 {
+            return invalid("the destination offset must be a multiple of 8");
+        }
+        if (range.end - range.start).checked_mul(8).and_then(|n| n.checked_add(dst_offset)).map_or(true, |e| e > dst.length()) {
+            return invalid("the results do not fit in the destination buffer");
+        }
+        self.ops.push(BlitOp::Resolve { samples: samples.clone(), range, dst: dst.clone(), dst_offset });
+        Ok(())
+    }
+
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.info.label.clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&mut self, label: &str) {
+        self.info.label = Some(label.to_string());
+    }
+
+    /// `insertDebugSignpost:`: reported in [`CommandBuffer::encoder_infos`].
+    pub fn insert_debug_signpost(&mut self, name: &str) {
+        self.info.signposts.push(name.to_string());
+    }
+
     /// `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`
     pub fn copy_from_buffer(&mut self, src: &Buffer, src_offset: usize, dst: &Buffer, dst_offset: usize, size: usize) -> Result<()> {
         if src_offset.checked_add(size).map_or(true, |e| e > src.length()) {
@@ -2142,7 +2229,9 @@ impl BlitCommandEncoder {
         }
         self.ended = true;
         let mut c = self.cb.inner.lock().unwrap();
+        let start = c.commands.len();
         c.commands.extend(std::mem::take(&mut self.ops).into_iter().map(Command::Blit));
+        self.info.record(&mut c, start);
         c.encoder_open = false;
     }
 }
@@ -2405,6 +2494,7 @@ impl RenderPass {
 /// `MTLRenderCommandEncoder` for one colour target.
 pub struct RenderCommandEncoder {
     cb: CommandBuffer,
+    info: EncoderInfoBuilder,
     pipeline: Option<RenderPipelineState>,
     vertex: StageBindings,
     fragment: StageBindings,
@@ -2417,6 +2507,21 @@ pub struct RenderCommandEncoder {
 }
 
 impl RenderCommandEncoder {
+    /// `label`
+    pub fn label(&self) -> Option<String> {
+        self.info.label.clone()
+    }
+
+    /// `setLabel:`
+    pub fn set_label(&mut self, label: &str) {
+        self.info.label = Some(label.to_string());
+    }
+
+    /// `insertDebugSignpost:`: reported in [`CommandBuffer::encoder_infos`].
+    pub fn insert_debug_signpost(&mut self, name: &str) {
+        self.info.signposts.push(name.to_string());
+    }
+
     /// `setViewport:` (pixels of the attachments, y down from the top)
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.fixed.viewport = Some(viewport);
@@ -2578,10 +2683,177 @@ impl RenderCommandEncoder {
     fn finish(&mut self) {
         if let Some(pass) = self.pass.take() {
             let mut c = self.cb.inner.lock().unwrap();
+            let start = c.commands.len();
             c.commands.extend(std::mem::take(&mut self.fence_waits).into_iter().map(Command::WaitFence));
             c.commands.push(Command::Render(pass));
             c.commands.extend(std::mem::take(&mut self.fence_updates).into_iter().map(Command::UpdateFence));
+            self.info.record(&mut c, start);
             c.encoder_open = false;
         }
+    }
+}
+
+// ------------------------------------------------------- command buffer errors
+
+/// `MTLCommandBufferErrorOption`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CommandBufferErrorOption {
+    #[default]
+    None,
+    EncoderExecutionStatus,
+}
+
+/// `MTLCommandBufferDescriptor`
+#[derive(Debug, Clone, Default)]
+pub struct CommandBufferDescriptor {
+    /// `errorOptions`
+    pub error_options: CommandBufferErrorOption,
+}
+
+/// `MTLCommandEncoderErrorState`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandEncoderErrorState {
+    Unknown,
+    Completed,
+    Affected,
+    Pending,
+    Faulted,
+}
+
+/// `MTLCommandBufferEncoderInfo`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandBufferEncoderInfo {
+    pub label: Option<String>,
+    pub debug_signposts: Vec<String>,
+    pub error_state: CommandEncoderErrorState,
+}
+
+#[derive(Default, Clone)]
+struct EncoderInfoBuilder {
+    label: Option<String>,
+    signposts: Vec<String>,
+}
+
+struct EncoderRecord {
+    info: EncoderInfoBuilder,
+    commands: std::ops::Range<usize>,
+}
+
+impl EncoderInfoBuilder {
+    fn record(&self, c: &mut CbInner, start: usize) {
+        let commands = start..c.commands.len();
+        c.encoders.push(EncoderRecord { info: self.clone(), commands });
+    }
+}
+
+impl CommandQueue {
+    /// `commandBufferWithDescriptor:`
+    pub fn new_command_buffer_with_descriptor(&self, descriptor: &CommandBufferDescriptor) -> CommandBuffer {
+        let cb = self.new_command_buffer();
+        cb.inner.lock().unwrap().error_options = descriptor.error_options;
+        cb
+    }
+}
+
+impl CommandBuffer {
+    /// `errorOptions`
+    pub fn error_options(&self) -> CommandBufferErrorOption {
+        self.inner.lock().unwrap().error_options
+    }
+
+    /// The `MTLCommandBufferEncoderInfoErrorKey` entry of the error: one item per encoder, in the
+    /// order they were encoded. Empty unless a command failed and the command buffer was made with
+    /// [`CommandBufferErrorOption::EncoderExecutionStatus`].
+    pub fn encoder_infos(&self) -> Vec<CommandBufferEncoderInfo> {
+        let c = self.inner.lock().unwrap();
+        let (Some(failed), CommandBufferErrorOption::EncoderExecutionStatus) = (c.failed_at, c.error_options) else {
+            return Vec::new();
+        };
+        c.encoders
+            .iter()
+            .map(|e| CommandBufferEncoderInfo {
+                label: e.info.label.clone(),
+                debug_signposts: e.info.signposts.clone(),
+                error_state: if e.commands.contains(&failed) {
+                    CommandEncoderErrorState::Faulted
+                } else if e.commands.end <= failed {
+                    CommandEncoderErrorState::Completed
+                } else {
+                    CommandEncoderErrorState::Pending
+                },
+            })
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------------ counters
+
+/// The value of a sample that was never taken (`MTLCounterErrorValue`).
+pub const COUNTER_ERROR_VALUE: u64 = u64::MAX;
+
+/// `MTLCounterSamplingPoint`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterSamplingPoint {
+    AtStageBoundary,
+    AtDrawBoundary,
+    AtDispatchBoundary,
+    AtTileDispatchBoundary,
+    AtBlitBoundary,
+}
+
+/// `MTLCounterSampleBuffer`. The only counter set is `timestamp`, in nanoseconds since 1970.
+#[derive(Clone)]
+pub struct CounterSampleBuffer {
+    samples: Arc<Mutex<Vec<u64>>>,
+}
+
+impl CounterSampleBuffer {
+    /// `sampleCount`
+    pub fn sample_count(&self) -> usize {
+        self.samples.lock().unwrap().len()
+    }
+
+    /// `resolveCounterRange:`
+    pub fn resolve_counter_range(&self, range: std::ops::Range<usize>) -> Result<Vec<u64>> {
+        self.check_range(&range)?;
+        Ok(self.values(range))
+    }
+
+    fn check_index(&self, index: usize) -> Result<()> {
+        if index >= self.sample_count() {
+            return invalid("the sample index is outside the counter sample buffer");
+        }
+        Ok(())
+    }
+
+    fn check_range(&self, range: &std::ops::Range<usize>) -> Result<()> {
+        if range.start > range.end || range.end > self.sample_count() {
+            return invalid("the range is outside the counter sample buffer");
+        }
+        Ok(())
+    }
+
+    fn values(&self, range: std::ops::Range<usize>) -> Vec<u64> {
+        self.samples.lock().unwrap()[range].to_vec()
+    }
+
+    fn sample(&self, index: usize) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        self.samples.lock().unwrap()[index] = now;
+    }
+}
+
+impl Device {
+    /// `supportsCounterSampling:`
+    pub fn supports_counter_sampling(&self, point: CounterSamplingPoint) -> bool {
+        matches!(point, CounterSamplingPoint::AtDispatchBoundary | CounterSamplingPoint::AtBlitBoundary)
+    }
+
+    /// `newCounterSampleBufferWithDescriptor:error:` for timestamps.
+    pub fn new_counter_sample_buffer(&self, sample_count: usize) -> Result<CounterSampleBuffer> {
+        if sample_count == 0 || sample_count > 4096 {
+            return invalid("a counter sample buffer holds 1 to 4096 samples");
+        }
+        Ok(CounterSampleBuffer { samples: Arc::new(Mutex::new(vec![COUNTER_ERROR_VALUE; sample_count])) })
     }
 }

@@ -8,7 +8,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Decode types, constants, instructions and shader metadata.
 - Metal memory layout, checked against Apple's own numbers.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
-- Metal-style API (133 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
+- Metal-style API (148 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
   compute and render pipelines, queues, command buffers and the compute, blit and render encoders.
 - Textures and samplers on the CPU backend: 2D, 2D array, cube and depth textures in three pixel formats
   (RGBA8 unorm, RGBA32 float, depth32 float), `sample` (levels, bias, gradients, offsets, compare), `read`, `write`.
@@ -25,6 +25,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Triangle strips, lines and line strips.
 - Blending and write masks per colour attachment (`RenderPipelineDescriptor`).
 - Textures in heaps, and textures on buffers (`newTextureWithDescriptor:offset:bytesPerRow:`), synced at command edges.
+- Encoder execution status after a failed command buffer, and timestamp counter sample buffers.
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
 
@@ -33,8 +34,8 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 1. **The remaining odd corners of atomics and SIMD-groups**: the strong
    compare-exchange, float atomics, integer SIMD min and max, quad-group
    functions. Each waits for a real sample.
-2. **More of `MTLDevice` and `MTLBuffer`**: `MTLCommandBuffer` error details and logs.
-3. **Blit encoder, rest**: counters (copies, fills, fences and mipmap generation are done).
+2. ~~`MTLDevice`, `MTLBuffer`, command buffer errors~~ (done; the CPU backend has no shader logs).
+3. ~~Blit encoder counters~~ (done: timestamps).
 4. **Faster execution**: threadgroups already run on several CPU threads (see README); what is left is speed inside a threadgroup (the interpreter itself).
 
 ## Then: graphics

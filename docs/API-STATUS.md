@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **133** of them (7.2%).
+OpenMetal implements **148** of them (8.1%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -148,6 +148,21 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLTexture` | `bufferOffset` | `Texture::buffer_offset` | implemented |  |
 | `MTLTexture` | `bufferBytesPerRow` | `Texture::buffer_bytes_per_row` | implemented |  |
 | `MTLHeap` | `newTextureWithDescriptor:` | `Heap::new_texture_2d_array` | partial | 2D and arrays; no descriptor object |
+| `MTLCommandQueue` | `commandBufferWithDescriptor:` | `CommandQueue::new_command_buffer_with_descriptor` | partial | error options only |
+| `MTLCommandBufferDescriptor` | `errorOptions` | `CommandBufferDescriptor::error_options` | implemented |  |
+| `MTLCommandBuffer` | `errorOptions` | `CommandBuffer::error_options` | implemented |  |
+| `MTLCommandBufferEncoderInfo` | `label` | `CommandBufferEncoderInfo::label` | implemented |  |
+| `MTLCommandBufferEncoderInfo` | `debugSignposts` | `CommandBufferEncoderInfo::debug_signposts` | implemented |  |
+| `MTLCommandBufferEncoderInfo` | `errorState` | `CommandBufferEncoderInfo::error_state` | implemented |  |
+| `MTLCommandEncoder` | `label` | `set_label on each encoder` | implemented |  |
+| `MTLCommandEncoder` | `insertDebugSignpost:` | `insert_debug_signpost on each encoder` | implemented |  |
+| `MTLDevice` | `supportsCounterSampling:` | `Device::supports_counter_sampling` | implemented | dispatch and blit boundaries |
+| `MTLDevice` | `newCounterSampleBufferWithDescriptor:error:` | `Device::new_counter_sample_buffer` | partial | timestamps only; takes a sample count |
+| `MTLCounterSampleBuffer` | `sampleCount` | `CounterSampleBuffer::sample_count` | implemented |  |
+| `MTLCounterSampleBuffer` | `resolveCounterRange:` | `CounterSampleBuffer::resolve_counter_range` | implemented |  |
+| `MTLBlitCommandEncoder` | `sampleCountersInBuffer:atSampleIndex:withBarrier:` | `BlitCommandEncoder::sample_counters_in_buffer` | implemented |  |
+| `MTLBlitCommandEncoder` | `resolveCounters:inRange:destinationBuffer:destinationOffset:` | `BlitCommandEncoder::resolve_counters` | implemented |  |
+| `MTLComputeCommandEncoder` | `sampleCountersInBuffer:atSampleIndex:withBarrier:` | `ComputeCommandEncoder::sample_counters_in_buffer` | implemented |  |
 
 ## Coverage by area
 
@@ -155,12 +170,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
 | Render pipelines and render encoding | 22 | 354 | 19 |
-| Device and other | 18 | 212 | 18 |
-| Command queues, buffers and encoders | 23 | 204 | 37 |
+| Device and other | 18 | 212 | 20 |
+| Command queues, buffers and encoders | 23 | 204 | 47 |
 | Textures, samplers and pixel formats | 30 | 166 | 19 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
-| Buffers, heaps and resources | 28 | 140 | 24 |
-| Compute pipelines and compute encoding | 9 | 99 | 12 |
+| Buffers, heaps and resources | 28 | 140 | 26 |
+| Compute pipelines and compute encoding | 9 | 99 | 13 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -260,7 +275,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
 | `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
 | `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
-| `MTLBlitCommandEncoder` | protocol | 24 | 12 | MTLBlitCommandEncoder.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 14 | MTLBlitCommandEncoder.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
@@ -268,13 +283,13 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCaptureDescriptor` | interface | 3 | 0 | MTLCaptureManager.h |
 | `MTLCaptureManager` | interface | 13 | 0 | MTLCaptureManager.h |
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
-| `MTLCommandBufferDescriptor` | interface | 3 | 0 | MTLCommandBuffer.h |
-| `MTLCommandBufferEncoderInfo` | protocol | 3 | 0 | MTLCommandBuffer.h |
-| `MTLCommandBuffer` | protocol | 38 | 22 | MTLCommandBuffer.h |
-| `MTLCommandEncoder` | protocol | 7 | 1 | MTLCommandEncoder.h |
-| `MTLCommandQueue` | protocol | 10 | 2 | MTLCommandQueue.h |
+| `MTLCommandBufferDescriptor` | interface | 3 | 1 | MTLCommandBuffer.h |
+| `MTLCommandBufferEncoderInfo` | protocol | 3 | 3 | MTLCommandBuffer.h |
+| `MTLCommandBuffer` | protocol | 38 | 23 | MTLCommandBuffer.h |
+| `MTLCommandEncoder` | protocol | 7 | 3 | MTLCommandEncoder.h |
+| `MTLCommandQueue` | protocol | 10 | 3 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 9 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 10 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
@@ -284,13 +299,13 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCounter` | protocol | 1 | 0 | MTLCounters.h |
 | `MTLCounterSet` | protocol | 2 | 0 | MTLCounters.h |
 | `MTLCounterSampleBufferDescriptor` | interface | 4 | 0 | MTLCounters.h |
-| `MTLCounterSampleBuffer` | protocol | 4 | 0 | MTLCounters.h |
+| `MTLCounterSampleBuffer` | protocol | 4 | 2 | MTLCounters.h |
 | `MTLStencilDescriptor` | interface | 6 | 0 | MTLDepthStencil.h |
 | `MTLDepthStencilDescriptor` | interface | 5 | 2 | MTLDepthStencil.h |
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 18 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 20 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |

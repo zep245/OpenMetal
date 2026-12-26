@@ -133,3 +133,18 @@ MTLTexture	buffer	Texture::buffer	implemented
 MTLTexture	bufferOffset	Texture::buffer_offset	implemented	
 MTLTexture	bufferBytesPerRow	Texture::buffer_bytes_per_row	implemented	
 MTLHeap	newTextureWithDescriptor:	Heap::new_texture_2d_array	partial	2D and arrays; no descriptor object
+MTLCommandQueue	commandBufferWithDescriptor:	CommandQueue::new_command_buffer_with_descriptor	partial	error options only
+MTLCommandBufferDescriptor	errorOptions	CommandBufferDescriptor::error_options	implemented	
+MTLCommandBuffer	errorOptions	CommandBuffer::error_options	implemented	
+MTLCommandBufferEncoderInfo	label	CommandBufferEncoderInfo::label	implemented	
+MTLCommandBufferEncoderInfo	debugSignposts	CommandBufferEncoderInfo::debug_signposts	implemented	
+MTLCommandBufferEncoderInfo	errorState	CommandBufferEncoderInfo::error_state	implemented	
+MTLCommandEncoder	label	set_label on each encoder	implemented	
+MTLCommandEncoder	insertDebugSignpost:	insert_debug_signpost on each encoder	implemented	
+MTLDevice	supportsCounterSampling:	Device::supports_counter_sampling	implemented	dispatch and blit boundaries
+MTLDevice	newCounterSampleBufferWithDescriptor:error:	Device::new_counter_sample_buffer	partial	timestamps only; takes a sample count
+MTLCounterSampleBuffer	sampleCount	CounterSampleBuffer::sample_count	implemented	
+MTLCounterSampleBuffer	resolveCounterRange:	CounterSampleBuffer::resolve_counter_range	implemented	
+MTLBlitCommandEncoder	sampleCountersInBuffer:atSampleIndex:withBarrier:	BlitCommandEncoder::sample_counters_in_buffer	implemented	
+MTLBlitCommandEncoder	resolveCounters:inRange:destinationBuffer:destinationOffset:	BlitCommandEncoder::resolve_counters	implemented	
+MTLComputeCommandEncoder	sampleCountersInBuffer:atSampleIndex:withBarrier:	ComputeCommandEncoder::sample_counters_in_buffer	implemented	
