@@ -380,14 +380,230 @@ pub fn draw_triangles(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Ta
 /// contents): the vertex function runs with each of them as its `[[vertex_id]]`, and every three
 /// make a triangle. `[[primitive_id]]` counts triangles from the start of the list.
 pub fn draw_triangle_list(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, ids: &[u32], instances: u32) -> Res<()> {
+    draw_primitives(vs, fs, targets, fixed, PrimitiveType::Triangle, ids, instances)
+}
+
+/// `MTLPrimitiveType`, without points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimitiveType {
+    /// vertices 0 and 1, then 2 and 3, and so on
+    Line,
+    /// vertices 0 and 1, then 1 and 2, then 2 and 3, and so on
+    LineStrip,
+    /// vertices 0, 1 and 2, then 3, 4 and 5, and so on
+    Triangle,
+    /// vertices 0, 1, 2, then 1, 2, 3 and so on; every second triangle has its first two vertices
+    /// swapped so that all of them face the same way
+    TriangleStrip,
+}
+
+/// Draw the primitives made of the vertices numbered by `ids`, `instances` times. The vertex
+/// function runs once per entry of `ids` and instance, whatever the primitive type. A primitive with
+/// too few vertices at the end of the list is ignored. `[[primitive_id]]` counts primitives from
+/// the start of the list. Flat inputs come from the first vertex of a primitive, which for a
+/// triangle strip is its lowest numbered one (that is what this takes Metal to mean; no sample
+/// shows it).
+pub fn draw_primitives(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, primitive: PrimitiveType, ids: &[u32], instances: u32) -> Res<()> {
     for instance in 0..instances {
-        // an incomplete last triangle is ignored
-        for (primitive_id, corners) in ids.chunks_exact(3).enumerate() {
-            let tri = [shade_vertex(vs, corners[0], instance)?, shade_vertex(vs, corners[1], instance)?, shade_vertex(vs, corners[2], instance)?];
-            // the first vertex of the triangle gives flat inputs, also for the pieces of a clipped one
-            let provoking = tri[0].clone();
-            for piece in clip_triangle(&tri) {
-                rasterize(&piece, &provoking, primitive_id as u32, fs, targets, fixed)?;
+        let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance)).collect::<Res<_>>()?;
+        match primitive {
+            PrimitiveType::Triangle | PrimitiveType::TriangleStrip => {
+                let count = if primitive == PrimitiveType::Triangle { verts.len() / 3 } else { verts.len().saturating_sub(2) };
+                for k in 0..count {
+                    let (a, b, c) = if primitive == PrimitiveType::Triangle {
+                        (3 * k, 3 * k + 1, 3 * k + 2)
+                    } else if k % 2 == 0 {
+                        (k, k + 1, k + 2)
+                    } else {
+                        (k + 1, k, k + 2)
+                    };
+                    let first = if primitive == PrimitiveType::Triangle { a } else { k };
+                    let tri = [verts[a].clone(), verts[b].clone(), verts[c].clone()];
+                    // the first vertex of the triangle gives flat inputs, also for the pieces of a clipped one
+                    let provoking = verts[first].clone();
+                    for piece in clip_triangle(&tri) {
+                        rasterize(&piece, &provoking, k as u32, fs, targets, fixed)?;
+                    }
+                }
+            }
+            PrimitiveType::Line | PrimitiveType::LineStrip => {
+                let count = if primitive == PrimitiveType::Line { verts.len() / 2 } else { verts.len().saturating_sub(1) };
+                for k in 0..count {
+                    let a = if primitive == PrimitiveType::Line { 2 * k } else { k };
+                    let line = [verts[a].clone(), verts[a + 1].clone()];
+                    if let Some(clipped) = clip_line(&line) {
+                        rasterize_line(&clipped, &line[0], k as u32, fs, targets, fixed)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A line cut at the near plane and at `w = 0`, or `None` if nothing of it is left.
+fn clip_line(line: &[Vertex; 2]) -> Option<[Vertex; 2]> {
+    const MIN_W: f32 = 1e-6;
+    let planes: [fn(&Vertex) -> f32; 2] = [|v| v.position[2], |v| v.position[3] - MIN_W];
+    let mut l = line.clone();
+    for f in planes {
+        let (da, db) = (f(&l[0]), f(&l[1]));
+        match (da >= 0.0, db >= 0.0) {
+            (true, true) => {}
+            (false, false) => return None,
+            (true, false) => l[1] = lerp_vertex(&l[0], &l[1], da / (da - db)),
+            (false, true) => l[0] = lerp_vertex(&l[0], &l[1], da / (da - db)),
+        }
+    }
+    Some(l)
+}
+
+/// Draw a one-pixel-wide line. Metal does not publish its line rules, so this uses plain ones: walk
+/// the longer direction, and for each pixel centre in `[start, end)` along it light the pixel the
+/// line passes through (the one that holds the line's position there). A strip therefore lights each
+/// shared end once, and a line never lights more than one pixel per step along its major axis.
+/// Fragments of a line are not part of a 2x2 block with real neighbours, so derivatives in the
+/// fragment function are zero.
+fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
+    if line.iter().any(|v| !v.position.iter().all(|c| c.is_finite()) || v.position[3] <= 0.0) {
+        return err("a line has a vertex that is not finite");
+    }
+    let (width, height) = (targets.width, targets.height);
+    let vp = fixed.viewport.unwrap_or(Viewport { origin_x: 0.0, origin_y: 0.0, width: f64::from(width), height: f64::from(height), znear: 0.0, zfar: 1.0 });
+    let p: [[f64; 2]; 2] = std::array::from_fn(|i| {
+        let [x, y, _, w] = line[i].position.map(f64::from);
+        [vp.origin_x + (x / w + 1.0) * 0.5 * vp.width, vp.origin_y + (1.0 - y / w) * 0.5 * vp.height]
+    });
+    let (dx, dy) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+    if dx == 0.0 && dy == 0.0 {
+        return Ok(());
+    }
+    let inputs = gather_inputs(fs, [&line[0], &line[1], &line[1]], provoking)?;
+    // major axis 0 is x, 1 is y
+    let major = if dx.abs() >= dy.abs() { 0 } else { 1 };
+    let minor = 1 - major;
+    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
+    let (win_x1, win_y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    let range = |axis: usize| if axis == 0 { (f64::from(sx), f64::from(win_x1)) } else { (f64::from(sy), f64::from(win_y1)) };
+    let (m0, m1) = (p[0][major], p[1][major]);
+    let (lo, hi) = (m0.min(m1), m0.max(m1));
+    let (major_lo, major_hi) = range(major);
+    let (minor_lo, minor_hi) = range(minor);
+    // the pixel centres c + 0.5 in [lo, hi), inside the window
+    let first = (lo - 0.5).ceil().max(major_lo);
+    let last = ((hi - 0.5).ceil() - 1.0).min(major_hi - 1.0);
+    if last < first {
+        return Ok(());
+    }
+    let mut c = first as i64;
+    while c <= last as i64 {
+        let centre = c as f64 + 0.5;
+        let t = (centre - m0) / (m1 - m0);
+        let at = p[0][minor] + t * (p[1][minor] - p[0][minor]);
+        let cell = at.floor();
+        c += 1;
+        if cell < minor_lo || cell >= minor_hi {
+            continue;
+        }
+        let (a, b) = (c - 1, cell as i64);
+        let (px, py) = if major == 0 { (a as u32, b as u32) } else { (b as u32, a as u32) };
+        // window-space weights, and the perspective-correct ones
+        let t = t as f32;
+        let l = [1.0 - t, t, 0.0];
+        let (w0, w1) = (line[0].position[3], line[1].position[3]);
+        let z = l[0] * line[0].position[2] / w0 + l[1] * line[1].position[2] / w1;
+        if !(0.0..=1.0).contains(&z) {
+            continue;
+        }
+        let inv_w = l[0] / w0 + l[1] / w1;
+        let perspective = [l[0] / w0 / inv_w, l[1] / w1 / inv_w, 0.0];
+        let zw = (vp.znear + f64::from(z) * (vp.zfar - vp.znear)) as f32;
+        let mut varyings = Vec::new();
+        for (mode, v, flat) in &inputs {
+            varyings.push(match mode {
+                Interpolation::Perspective => blend(*v, perspective)?,
+                Interpolation::Linear => blend(*v, l)?,
+                Interpolation::Flat => (*flat).clone(),
+            });
+        }
+        let ctx = ThreadCtx {
+            frag_coord: [px as f32 + 0.5, py as f32 + 0.5, zw, inv_w],
+            varyings,
+            front_facing: true,
+            primitive_id,
+            buffer_offsets: fs.offsets.clone(),
+            ..Default::default()
+        };
+        // the pixel and three copies of it that only help the quad run: no derivatives
+        let mut ctxs: [ThreadCtx; 4] = std::array::from_fn(|_| ctx.clone());
+        for helper in &mut ctxs[1..] {
+            helper.helper = true;
+        }
+        shade_quad([(px, py); 4], [true, false, false, false], [zw; 4], &ctxs, fs, targets, fixed)?;
+    }
+    Ok(())
+}
+
+/// How a fragment input is interpolated, the values at the three corners, and the flat value.
+type FragmentInput<'a> = (Interpolation, [&'a Val; 3], &'a Val);
+
+/// The fragment function's inputs, in the order it declares them, taken from the vertices of a
+/// primitive (a line passes its second vertex twice: its third weight is always zero).
+fn gather_inputs<'a>(fs: &StageInput, corners: [&'a Vertex; 3], provoking: &'a Vertex) -> Res<Vec<FragmentInput<'a>>> {
+    let mut inputs = Vec::new();
+    for item in fs.entry.inputs.iter().filter(|i| i.kind() == Some("air.fragment_input")) {
+        let name = link_name(item)?;
+        let mode = if item.has("air.flat") {
+            Interpolation::Flat
+        } else if item.has("air.no_perspective") {
+            Interpolation::Linear
+        } else {
+            Interpolation::Perspective
+        };
+        let missing = || ExecError(format!("the vertex function does not write '{name}'"));
+        let mut values = Vec::new();
+        for v in corners {
+            values.push(v.varyings.get(name).ok_or_else(missing)?);
+        }
+        let flat = provoking.varyings.get(name).ok_or_else(missing)?;
+        inputs.push((mode, [values[0], values[1], values[2]], flat));
+    }
+    Ok(inputs)
+}
+
+/// Run the fragment function on one 2x2 block and write what it produces: the depth test, then
+/// each colour attachment with its blending and write mask. `covered` says which of the four
+/// pixels the primitive covers; the others only help with derivatives.
+fn shade_quad(pixels: [(u32, u32); 4], covered: [bool; 4], depth: [f32; 4], ctxs: &[ThreadCtx; 4], fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
+    if !covered.contains(&true) {
+        return Ok(());
+    }
+    let results = run_quad(fs.module, fs.entry, fs.bufs, ctxs)?;
+    for (n, value) in results.into_iter().enumerate() {
+        // `None` is a helper or a discarded pixel
+        let Some(value) = value else { continue };
+        let out = fragment_outputs(fs.entry, value)?;
+        let (px, py) = (i64::from(pixels[n].0), i64::from(pixels[n].1));
+        // depth test: the fragment function may have written its own depth
+        if let (Some((compare, write)), Some(depth_buffer)) = (fixed.depth, targets.depth.as_deref_mut()) {
+            let d = out.depth.unwrap_or(depth[n]);
+            if !compare.passes(d, depth_buffer.read(px, py)?[0]) {
+                continue;
+            }
+            if write {
+                depth_buffer.write(px, py, [d, 0.0, 0.0, 0.0])?;
+            }
+        }
+        for (index, target) in targets.colors.iter_mut() {
+            let Some(colour) = out.colors.get(index) else { continue };
+            let c: Option<Vec<f32>> = colour.components().and_then(|c| c.iter().map(Val::as_f32).collect());
+            match c.as_deref() {
+                Some(&[r, g, b, a]) => {
+                    let default = ColorState::default();
+                    let state = fixed.colors.get(*index as usize).unwrap_or(&default);
+                    write_color(target, px, py, [r, g, b, a], state, fixed.blend_color)?
+                }
+                _ => return err("the colour output must be a float4 or half4"),
             }
         }
     }
@@ -417,24 +633,7 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
         _ => {}
     }
 
-    // the fragment function's inputs, in the order it declares them
-    let mut inputs = Vec::new();
-    for item in fs.entry.inputs.iter().filter(|i| i.kind() == Some("air.fragment_input")) {
-        let name = link_name(item)?;
-        let mode = if item.has("air.flat") {
-            Interpolation::Flat
-        } else if item.has("air.no_perspective") {
-            Interpolation::Linear
-        } else {
-            Interpolation::Perspective
-        };
-        let mut values = Vec::new();
-        for v in tri {
-            values.push(v.varyings.get(name).ok_or_else(|| ExecError(format!("the vertex function does not write '{name}'")))?);
-        }
-        let flat = provoking.varyings.get(name).ok_or_else(|| ExecError(format!("the vertex function does not write '{name}'")))?;
-        inputs.push((mode, [values[0], values[1], values[2]], flat));
-    }
+    let inputs = gather_inputs(fs, [&tri[0], &tri[1], &tri[2]], provoking)?;
 
     // the edge opposite vertex i, evaluated at a point: >= 0 inside
     let sign = area.signum();
@@ -501,38 +700,7 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
                 }
                 out
             };
-            if !covered.contains(&true) {
-                continue;
-            }
-            let results = run_quad(fs.module, fs.entry, fs.bufs, &ctxs)?;
-            for (n, value) in results.into_iter().enumerate() {
-                // `None` is a helper or a discarded pixel
-                let Some(value) = value else { continue };
-                let out = fragment_outputs(fs.entry, value)?;
-                let (px, py) = (i64::from(pixels[n].0), i64::from(pixels[n].1));
-                // depth test: the fragment function may have written its own depth
-                if let (Some((compare, write)), Some(depth_buffer)) = (fixed.depth, targets.depth.as_deref_mut()) {
-                    let d = out.depth.unwrap_or(depth[n]);
-                    if !compare.passes(d, depth_buffer.read(px, py)?[0]) {
-                        continue;
-                    }
-                    if write {
-                        depth_buffer.write(px, py, [d, 0.0, 0.0, 0.0])?;
-                    }
-                }
-                for (index, target) in targets.colors.iter_mut() {
-                    let Some(colour) = out.colors.get(index) else { continue };
-                    let c: Option<Vec<f32>> = colour.components().and_then(|c| c.iter().map(Val::as_f32).collect());
-                    match c.as_deref() {
-                        Some(&[r, g, b, a]) => {
-                            let default = ColorState::default();
-                            let state = fixed.colors.get(*index as usize).unwrap_or(&default);
-                            write_color(target, px, py, [r, g, b, a], state, fixed.blend_color)?
-                        }
-                        _ => return err("the colour output must be a float4 or half4"),
-                    }
-                }
-            }
+            shade_quad(pixels, covered, depth, &ctxs, fs, targets, fixed)?;
         }
     }
     Ok(())

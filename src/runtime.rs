@@ -2015,7 +2015,7 @@ struct StageBindings {
     textures: HashMap<u32, Texture>,
 }
 
-pub use crate::raster::{BlendFactor, BlendOperation, Compare, CullMode, Viewport, Winding};
+pub use crate::raster::{BlendFactor, BlendOperation, Compare, CullMode, PrimitiveType, Viewport, Winding};
 
 /// `MTLRenderPipelineColorAttachmentDescriptor` (with the write mask): blending and which channels
 /// of one colour attachment are written. The defaults are Metal's.
@@ -2157,6 +2157,7 @@ struct DrawCall {
     vertex: StageBindings,
     fragment: StageBindings,
     fixed: raster::Fixed,
+    primitive: PrimitiveType,
     vertices: Vertices,
     instances: u32,
 }
@@ -2199,15 +2200,17 @@ impl RenderPass {
             let mut vs = raster::StageInput { module: &inner.vertex.0, entry: &inner.vertex.1, bufs: &mut vertex.space, offsets: &vertex.offsets };
             let mut fs = raster::StageInput { module: &inner.fragment.0, entry: &inner.fragment.1, bufs: &mut fragment.space, offsets: &fragment.offsets };
             let mut targets = raster::Targets { colors: colors.iter_mut().map(|(i, t)| (*i, t)).collect(), depth: depth.as_mut(), width: self.width, height: self.height };
-            match &draw.vertices {
-                Vertices::Range { start, count } => raster::draw_triangles(&mut vs, &mut fs, &mut targets, &draw.fixed, *start, *count, draw.instances),
+            let ids: Vec<u32> = match &draw.vertices {
+                Vertices::Range { start, count } => {
+                    let end = start.checked_add(*count).ok_or_else(|| Error::Execution("the vertex range is too large".into()))?;
+                    (*start..end).collect()
+                }
                 Vertices::Indexed { buffer, offset, ty, count } => {
                     let bytes = buffer.read_bytes(*offset, count * ty.size()).map_err(|e| Error::Execution(format!("the index buffer: {e}")))?;
-                    let ids = decode_indices(&bytes, *ty);
-                    raster::draw_triangle_list(&mut vs, &mut fs, &mut targets, &draw.fixed, &ids, draw.instances)
+                    decode_indices(&bytes, *ty)
                 }
-            }
-            .map_err(exec)?;
+            };
+            raster::draw_primitives(&mut vs, &mut fs, &mut targets, &draw.fixed, draw.primitive, &ids, draw.instances).map_err(exec)?;
             // the two stages have separate copies, so vertex writes would be lost
             if vertex.changed() {
                 return Err(Error::Execution("vertex functions that write buffers are not supported yet".into()));
@@ -2325,13 +2328,63 @@ impl RenderCommandEncoder {
         Ok(())
     }
 
-    /// `drawPrimitives:vertexStart:vertexCount:` for `MTLPrimitiveTypeTriangle`.
+    /// `drawPrimitives:vertexStart:vertexCount:` for triangle lists.
     pub fn draw_triangles(&mut self, vertex_start: u32, vertex_count: u32) -> Result<()> {
-        self.draw_triangles_instanced(vertex_start, vertex_count, 1)
+        self.draw_primitives_instanced(PrimitiveType::Triangle, vertex_start, vertex_count, 1)
     }
 
-    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:` for `MTLPrimitiveTypeTriangle`.
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:` for triangle lists.
     pub fn draw_triangles_instanced(&mut self, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
+        self.draw_primitives_instanced(PrimitiveType::Triangle, vertex_start, vertex_count, instance_count)
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:`: lines, line strips, triangles or triangle strips.
+    pub fn draw_primitives(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32) -> Result<()> {
+        self.draw_primitives_instanced(primitive, vertex_start, vertex_count, 1)
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`. Points are not implemented.
+    pub fn draw_primitives_instanced(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
+        let vertices = Vertices::Range { start: vertex_start, count: vertex_count };
+        self.push_draw(primitive, vertices, instance_count)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` for triangle lists.
+    pub fn draw_indexed_triangles(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize) -> Result<()> {
+        self.draw_indexed_primitives_instanced(PrimitiveType::Triangle, index_count, index_type, index_buffer, index_buffer_offset, 1)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` for
+    /// triangle lists.
+    pub fn draw_indexed_triangles_instanced(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
+        self.draw_indexed_primitives_instanced(PrimitiveType::Triangle, index_count, index_type, index_buffer, index_buffer_offset, instance_count)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`
+    pub fn draw_indexed_primitives(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize) -> Result<()> {
+        self.draw_indexed_primitives_instanced(primitive, index_count, index_type, index_buffer, index_buffer_offset, 1)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:`. Each
+    /// index is the `[[vertex_id]]` of a vertex. The offset must be a multiple of the index size and
+    /// the indices must lie inside the buffer. The indices are read when the command buffer runs, not
+    /// now. (The variants with `baseVertex` and `baseInstance`, and points, are not implemented.)
+    pub fn draw_indexed_primitives_instanced(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
+        if self.pipeline.is_none() {
+            return invalid("no render pipeline state is set");
+        }
+        if index_buffer_offset % index_type.size() != 0 {
+            return invalid("the index buffer offset must be a multiple of the index size");
+        }
+        let end = index_count.checked_mul(index_type.size()).and_then(|n| n.checked_add(index_buffer_offset));
+        if end.map_or(true, |e| e > index_buffer.length()) {
+            return invalid("the indices are outside the index buffer");
+        }
+        let vertices = Vertices::Indexed { buffer: index_buffer.clone(), offset: index_buffer_offset, ty: index_type, count: index_count };
+        self.push_draw(primitive, vertices, instance_count)
+    }
+
+    fn push_draw(&mut self, primitive: PrimitiveType, vertices: Vertices, instances: u32) -> Result<()> {
         let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
         let mut fixed = self.fixed;
         fixed.colors = pipeline.inner.colors;
@@ -2340,40 +2393,7 @@ impl RenderCommandEncoder {
             (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),
             _ => None,
         };
-        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, vertices: Vertices::Range { start: vertex_start, count: vertex_count }, instances: instance_count };
-        if let Some(pass) = &mut self.pass {
-            pass.draws.push(draw);
-        }
-        Ok(())
-    }
-
-    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` for triangle lists.
-    pub fn draw_indexed_triangles(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize) -> Result<()> {
-        self.draw_indexed_triangles_instanced(index_count, index_type, index_buffer, index_buffer_offset, 1)
-    }
-
-    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` for
-    /// triangle lists. Each index is the `[[vertex_id]]` of a vertex; every three make a triangle. The
-    /// offset must be a multiple of the index size and the indices must lie inside the buffer. The
-    /// indices are read when the command buffer runs, not now. (The variants with `baseVertex` and
-    /// `baseInstance` are not implemented.)
-    pub fn draw_indexed_triangles_instanced(&mut self, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
-        let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no render pipeline state is set".into()))?;
-        if index_buffer_offset % index_type.size() != 0 {
-            return invalid("the index buffer offset must be a multiple of the index size");
-        }
-        let end = index_count.checked_mul(index_type.size()).and_then(|n| n.checked_add(index_buffer_offset));
-        if end.map_or(true, |e| e > index_buffer.length()) {
-            return invalid("the indices are outside the index buffer");
-        }
-        let mut fixed = self.fixed;
-        fixed.colors = pipeline.inner.colors;
-        fixed.depth = match (&self.pass, self.depth_state) {
-            (Some(p), Some(s)) if p.depth.is_some() => Some((s.compare, s.write)),
-            _ => None,
-        };
-        let vertices = Vertices::Indexed { buffer: index_buffer.clone(), offset: index_buffer_offset, ty: index_type, count: index_count };
-        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, vertices, instances: instance_count };
+        let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, primitive, vertices, instances };
         if let Some(pass) = &mut self.pass {
             pass.draws.push(draw);
         }

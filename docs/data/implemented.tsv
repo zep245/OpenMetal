@@ -51,7 +51,7 @@ MTLRenderCommandEncoder	setRenderPipelineState:	RenderCommandEncoder::set_render
 MTLRenderCommandEncoder	setVertexBuffer:offset:atIndex:	RenderCommandEncoder::set_vertex_buffer	implemented	
 MTLRenderCommandEncoder	setFragmentBuffer:offset:atIndex:	RenderCommandEncoder::set_fragment_buffer	implemented	
 MTLRenderCommandEncoder	setFragmentTexture:atIndex:	RenderCommandEncoder::set_fragment_texture	implemented	
-MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:	RenderCommandEncoder::draw_triangles	partial	triangle lists only
+MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:	RenderCommandEncoder::draw_primitives	partial	lines, line strips, triangles and triangle strips; no points (draw_triangles is the same for triangle lists)
 MTLCommandBuffer	blitCommandEncoder	CommandBuffer::new_blit_command_encoder	implemented	
 MTLBlitCommandEncoder	copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:	BlitCommandEncoder::copy_from_buffer	implemented	same-buffer ranges must not overlap, as in Metal
 MTLBlitCommandEncoder	fillBuffer:range:value:	BlitCommandEncoder::fill_buffer	implemented	
@@ -109,7 +109,7 @@ MTLRenderCommandEncoder	setScissorRect:	RenderCommandEncoder::set_scissor_rect	i
 MTLRenderCommandEncoder	setCullMode:	RenderCommandEncoder::set_cull_mode	implemented	
 MTLRenderCommandEncoder	setFrontFacingWinding:	RenderCommandEncoder::set_front_facing_winding	implemented	
 MTLRenderCommandEncoder	setDepthStencilState:	RenderCommandEncoder::set_depth_stencil_state	partial	depth only: no stencil
-MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:instanceCount:	RenderCommandEncoder::draw_triangles_instanced	partial	triangle lists only
+MTLRenderCommandEncoder	drawPrimitives:vertexStart:vertexCount:instanceCount:	RenderCommandEncoder::draw_primitives_instanced	partial	lines, line strips, triangles and triangle strips; no points
 MTLDevice	newDepthStencilStateWithDescriptor:	Device::new_depth_stencil_state	partial	depth only: no stencil
 MTLDepthStencilDescriptor	depthCompareFunction	DepthStencilDescriptor::depth_compare	implemented	a struct field
 MTLDepthStencilDescriptor	depthWriteEnabled	DepthStencilDescriptor::depth_write_enabled	implemented	a struct field
@@ -125,5 +125,5 @@ MTLRenderPipelineDescriptor	vertexFunction	RenderPipelineDescriptor::vertex_func
 MTLRenderPipelineDescriptor	fragmentFunction	RenderPipelineDescriptor::fragment_function	implemented	a struct field
 MTLRenderPipelineDescriptor	colorAttachments	RenderPipelineDescriptor::color_attachments	partial	a list of up to 8 attachment descriptors
 MTLRenderCommandEncoder	setBlendColorRed:green:blue:alpha:	RenderCommandEncoder::set_blend_color	implemented	
-MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:	RenderCommandEncoder::draw_indexed_triangles	partial	triangle lists only; 16- and 32-bit indices
-MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:	RenderCommandEncoder::draw_indexed_triangles_instanced	partial	triangle lists only; the baseVertex and baseInstance variant is not implemented
+MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:	RenderCommandEncoder::draw_indexed_primitives	partial	lines, line strips, triangles and triangle strips; no points; 16- and 32-bit indices
+MTLRenderCommandEncoder	drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:	RenderCommandEncoder::draw_indexed_primitives_instanced	partial	lines, line strips, triangles and triangle strips; no points; the baseVertex and baseInstance variant is not implemented

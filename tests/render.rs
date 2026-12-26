@@ -694,3 +694,247 @@ fn indexed_draws_check_their_arguments() {
     assert_eq!((IndexType::UInt16.size(), IndexType::UInt32.size()), (2, 4));
     e.end_encoding();
 }
+
+// ------------------------------------------------------------- lines and triangle strips
+
+/// 16x16 float targets, `vs_inst` (positions from a buffer, colour (0, 0.5, 0.25, 1) for instance 0)
+/// and an additive pipeline: a pixel drawn once has green 0.5, twice 1.0.
+struct Geo {
+    device: Device,
+    queue: CommandQueue,
+    additive: RenderPipelineState,
+    plain: RenderPipelineState,
+}
+
+fn geo() -> Geo {
+    let device = Device::system_default();
+    let vs_lib = device.new_library_with_data(include_bytes!("data/samples/10_packed_and_instances.metallib")).unwrap();
+    let fs_lib = device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let make = |colors: Vec<RenderPipelineColorAttachmentDescriptor>| {
+        let d = RenderPipelineDescriptor { vertex_function: Some(vs_lib.new_function("vs_inst").unwrap()), fragment_function: Some(fs_lib.new_function("fs").unwrap()), color_attachments: colors };
+        device.new_render_pipeline_state_with_descriptor(&d).unwrap()
+    };
+    let additive = make(vec![add(BlendFactor::One, BlendFactor::One)]);
+    let plain = make(vec![]);
+    let queue = device.new_command_queue();
+    Geo { device, queue, additive, plain }
+}
+
+fn positions(p: &[[f32; 3]]) -> Vec<u8> {
+    p.iter().flatten().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+impl Geo {
+    /// Draw with `f` on a 16x16 float target (additive); returns (x, y, times drawn) for every lit pixel.
+    fn lit(&self, p: &[[f32; 3]], f: impl FnOnce(&mut RenderCommandEncoder, &Buffer)) -> Vec<(usize, usize, u32)> {
+        let target = self.device.new_texture_2d(PixelFormat::Rgba32Float, 16, 16).unwrap();
+        let pos = self.device.new_buffer_with_bytes(&positions(p), StorageMode::Shared).unwrap();
+        // one offset (a float4) for each of up to two instances
+        let off = self.device.new_buffer_with_bytes(&[0u8; 32], StorageMode::Shared).unwrap();
+        let cb = self.queue.new_command_buffer();
+        let mut e = cb.new_render_command_encoder(&target, [0.0; 4]).unwrap();
+        e.set_render_pipeline_state(&self.additive);
+        e.set_vertex_buffer(&off, 0, 0).unwrap();
+        e.set_vertex_buffer(&pos, 0, 1).unwrap();
+        f(&mut e, &pos);
+        e.end_encoding();
+        cb.commit();
+        assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+        let b = target.get_bytes();
+        let g = |x: usize, y: usize| f32::from_le_bytes(b[((y * 16 + x) * 4 + 1) * 4..][..4].try_into().unwrap());
+        let mut out = Vec::new();
+        for y in 0..16 {
+            for x in 0..16 {
+                if g(x, y) != 0.0 {
+                    out.push((x, y, (g(x, y) / 0.5).round() as u32));
+                    assert!((g(x, y) / 0.5 - (g(x, y) / 0.5).round()).abs() < 1e-5, "unexpected green {} at ({x}, {y})", g(x, y));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn once(pixels: impl IntoIterator<Item = (usize, usize)>) -> Vec<(usize, usize, u32)> {
+    let mut v: Vec<_> = pixels.into_iter().map(|(x, y)| (x, y, 1)).collect();
+    v.sort_by_key(|&(x, y, _)| (y, x));
+    v
+}
+
+#[test]
+fn lines_light_one_pixel_per_step_along_the_longer_direction() {
+    let g = geo();
+    let line = |a: [f32; 3], b: [f32; 3]| g.lit(&[a, b], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap());
+    // window space is 16x16 and y points down: NDC (x, y) is at ((x + 1) * 8, (1 - y) * 8)
+    assert_eq!(line([-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]), once((4..12).map(|x| (x, 8))), "horizontal");
+    assert_eq!(line([0.0, -0.5, 0.0], [0.0, 0.5, 0.0]), once((4..12).map(|y| (8, y))), "vertical");
+    assert_eq!(line([0.5, 0.0, 0.0], [-0.5, 0.0, 0.0]), once((4..12).map(|x| (x, 8))), "the other way round");
+    assert_eq!(line([-0.5, -0.5, 0.0], [0.5, 0.5, 0.0]), once((0..8).map(|i| (4 + i, 11 - i))), "a diagonal");
+    // dy / dx = -1/4: the row changes halfway
+    let shallow = line([-0.5, 0.0, 0.0], [0.5, 0.25, 0.0]);
+    assert_eq!(shallow, once((4..12).map(|x| (x, if x < 8 { 7 } else { 6 }))), "a shallow line");
+    // a line with both ends at the same place draws nothing
+    assert!(line([0.2, 0.2, 0.0], [0.2, 0.2, 0.0]).is_empty());
+}
+
+#[test]
+fn line_lists_and_strips_share_no_pixel_twice() {
+    let g = geo();
+    let row = |a: usize, b: usize| once((a..b).map(|x| (x, 8)));
+    let p = [[-0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0]];
+    // a strip: the shared end belongs to one of the two segments
+    assert_eq!(g.lit(&p, |e, _| e.draw_primitives(PrimitiveType::LineStrip, 0, 3).unwrap()), row(4, 12));
+    // a list of two lines does not connect them; the vertex left over at the end is ignored
+    let q = [[-0.75, 0.0, 0.0], [-0.25, 0.0, 0.0], [0.25, 0.0, 0.0], [0.75, 0.0, 0.0], [0.9, 0.9, 0.0]];
+    let mut want = row(2, 6);
+    want.extend(row(10, 14));
+    want.sort_by_key(|&(x, y, _)| (y, x));
+    assert_eq!(g.lit(&q, |e, _| e.draw_primitives(PrimitiveType::Line, 0, 5).unwrap()), want);
+    // a strip of one vertex has no segment
+    assert!(g.lit(&p, |e, _| e.draw_primitives(PrimitiveType::LineStrip, 0, 1).unwrap()).is_empty());
+    // the vertex range: the strip of the last two vertices only
+    assert_eq!(g.lit(&p, |e, _| e.draw_primitives(PrimitiveType::LineStrip, 1, 2).unwrap()), row(8, 12));
+}
+
+#[test]
+fn indexed_lines_and_instances() {
+    let g = geo();
+    let p = [[-0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0]];
+    let idx = |v: &[u16]| g.device.new_buffer_with_bytes(&u16s(v), StorageMode::Shared).unwrap();
+    // the line from vertex 2 to vertex 0, through the index buffer
+    let b = idx(&[2, 0]);
+    let got = g.lit(&p, |e, _| e.draw_indexed_primitives(PrimitiveType::Line, 2, IndexType::UInt16, &b, 0).unwrap());
+    assert_eq!(got, once((4..12).map(|x| (x, 8))));
+    // two instances of the same line: every pixel twice
+    let two = g.lit(&p, |e, _| e.draw_primitives_instanced(PrimitiveType::LineStrip, 0, 3, 2).unwrap());
+    assert_eq!(two.len(), 8);
+    assert!(two.iter().all(|&(_, y, n)| y == 8 && n == 2), "every pixel is drawn once per instance: {two:?}");
+}
+
+#[test]
+fn a_line_is_interpolated_along_its_length() {
+    let g = geo();
+    let depth = g.device.new_texture_2d(PixelFormat::Depth32Float, 16, 16).unwrap();
+    let target = g.device.new_texture_2d(PixelFormat::Rgba8Unorm, 16, 16).unwrap();
+    // the depth of the ends is 0 and 1; the line goes from window x = 2 to x = 14
+    let pos = g.device.new_buffer_with_bytes(&positions(&[[-0.75, 0.0, 0.0], [0.75, 0.0, 1.0]]), StorageMode::Shared).unwrap();
+    let off = g.device.new_buffer_with_bytes(&[0u8; 16], StorageMode::Shared).unwrap();
+    let mut pass = RenderPassDescriptor::default();
+    pass.set_color_attachment(0, &target, Some([0.0; 4]));
+    pass.set_depth_attachment(&depth, Some(1.0));
+    let cb = g.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder_with_descriptor(&pass).unwrap();
+    e.set_render_pipeline_state(&g.plain);
+    e.set_depth_stencil_state(&g.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: true }));
+    e.set_vertex_buffer(&off, 0, 0).unwrap();
+    e.set_vertex_buffer(&pos, 0, 1).unwrap();
+    e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    let d = depth_values(&depth);
+    for x in 0..16 {
+        let want = if (2..14).contains(&x) { (x as f32 + 0.5 - 2.0) / 12.0 } else { 1.0 };
+        assert!((d[8 * 16 + x] - want).abs() < 1e-6, "depth at x = {x}: {} instead of {want}", d[8 * 16 + x]);
+    }
+    assert!(d[..8 * 16].iter().all(|&v| v == 1.0), "nothing above the line");
+}
+
+#[test]
+fn lines_are_clipped_and_scissored() {
+    let g = geo();
+    let row = |a: usize, b: usize| once((a..b).map(|x| (x, 8)));
+    // from behind the near plane to in front of it: only the half in front is drawn
+    let cut = g.lit(&[[-0.5, 0.0, -1.0], [0.5, 0.0, 1.0]], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap());
+    assert_eq!(cut, row(8, 12));
+    // beyond the far plane the fragments are dropped: depth 0.5 at the start, 1.5 at the end
+    let far = g.lit(&[[-0.5, 0.0, 0.5], [0.5, 0.0, 1.5]], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap());
+    assert_eq!(far, row(4, 8));
+    // entirely behind it
+    assert!(g.lit(&[[-0.5, 0.0, -1.0], [0.5, 0.0, -0.5]], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap()).is_empty());
+    // far outside the window on both sides: the row across the whole target, and no endless loop
+    assert_eq!(g.lit(&[[-1000.0, 0.0, 0.0], [1000.0, 0.0, 0.0]], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap()), row(0, 16));
+    assert!(g.lit(&[[-1000.0, 5.0, 0.0], [1000.0, 5.0, 0.0]], |e, _| e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap()).is_empty(), "above the target");
+    // the scissor rectangle: columns 6..10 of the row
+    let scissored = g.lit(&[[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]], |e, _| {
+        e.set_scissor_rect(6, 0, 4, 16).unwrap();
+        e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap()
+    });
+    assert_eq!(scissored, row(6, 10));
+    // and a rectangle that leaves the row out
+    let above = g.lit(&[[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]], |e, _| {
+        e.set_scissor_rect(0, 0, 16, 8).unwrap();
+        e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap()
+    });
+    assert!(above.is_empty());
+}
+
+fn quad() -> [[f32; 3]; 4] {
+    // bottom left, top left, bottom right, top right
+    [[-0.5, -0.5, 0.0], [-0.5, 0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0]]
+}
+
+#[test]
+fn a_triangle_strip_covers_a_quad_exactly_once() {
+    let g = geo();
+    let square = once((4..12).flat_map(|y| (4..12).map(move |x| (x, y))));
+    assert_eq!(g.lit(&quad(), |e, _| e.draw_primitives(PrimitiveType::TriangleStrip, 0, 4).unwrap()), square, "no gap and no overlap on the diagonal");
+    // fewer than three vertices: nothing
+    assert!(g.lit(&quad(), |e, _| e.draw_primitives(PrimitiveType::TriangleStrip, 0, 2).unwrap()).is_empty());
+    // as a plain triangle list the same four vertices make only the first triangle
+    let list = g.lit(&quad(), |e, _| e.draw_primitives(PrimitiveType::Triangle, 0, 4).unwrap());
+    assert!(!list.is_empty() && list.len() < 64);
+    // indexed, in the opposite order: still the whole quad, once
+    let idx = g.device.new_buffer_with_bytes(&u16s(&[3, 2, 1, 0]), StorageMode::Shared).unwrap();
+    assert_eq!(g.lit(&quad(), |e, _| e.draw_indexed_primitives(PrimitiveType::TriangleStrip, 4, IndexType::UInt16, &idx, 0).unwrap()), square);
+}
+
+#[test]
+fn every_triangle_of_a_strip_faces_the_same_way() {
+    let g = geo();
+    // on the screen both triangles are clockwise: front faces with Metal's default winding
+    let drawn = |cull, winding| g.lit(&quad(), |e, _| {
+        e.set_cull_mode(cull);
+        e.set_front_facing_winding(winding);
+        e.draw_primitives(PrimitiveType::TriangleStrip, 0, 4).unwrap()
+    });
+    assert_eq!(drawn(CullMode::Back, Winding::Clockwise).len(), 64);
+    assert_eq!(drawn(CullMode::None, Winding::Clockwise).len(), 64);
+    assert!(drawn(CullMode::Front, Winding::Clockwise).is_empty(), "both are front faces: both are culled, not just one");
+    assert!(drawn(CullMode::Back, Winding::CounterClockwise).is_empty(), "both are back faces: neither is drawn");
+    assert_eq!(drawn(CullMode::Front, Winding::CounterClockwise).len(), 64);
+}
+
+#[test]
+fn the_primitive_id_counts_the_triangles_of_a_strip() {
+    let g = geo();
+    // fs_outputs writes (primitive_id, 0, 0, 1) to colour(1)
+    let fs_lib = g.device.new_library_with_data(include_bytes!("data/samples/23_render_outputs.metallib")).unwrap();
+    let vs_lib = g.device.new_library_with_data(include_bytes!("data/samples/10_packed_and_instances.metallib")).unwrap();
+    let pipeline = g.device.new_render_pipeline_state(&vs_lib.new_function("vs_inst").unwrap(), &fs_lib.new_function("fs_outputs").unwrap()).unwrap();
+    // five vertices zig-zag along x: three triangles
+    let p = [[-0.75, -0.5, 0.0], [-0.75, 0.5, 0.0], [-0.25, -0.5, 0.0], [-0.25, 0.5, 0.0], [0.25, -0.5, 0.0]];
+    let c0 = g.device.new_texture_2d(PixelFormat::Rgba8Unorm, 16, 16).unwrap();
+    let c1 = g.device.new_texture_2d(PixelFormat::Rgba32Float, 16, 16).unwrap();
+    let mut pass = RenderPassDescriptor::default();
+    pass.set_color_attachment(0, &c0, Some([0.0; 4]));
+    pass.set_color_attachment(1, &c1, Some([-1.0; 4]));
+    let pos = g.device.new_buffer_with_bytes(&positions(&p), StorageMode::Shared).unwrap();
+    let off = g.device.new_buffer_with_bytes(&[0u8; 16], StorageMode::Shared).unwrap();
+    let cb = g.queue.new_command_buffer();
+    let mut e = cb.new_render_command_encoder_with_descriptor(&pass).unwrap();
+    e.set_render_pipeline_state(&pipeline);
+    e.set_vertex_buffer(&off, 0, 0).unwrap();
+    e.set_vertex_buffer(&pos, 0, 1).unwrap();
+    e.draw_primitives(PrimitiveType::TriangleStrip, 0, 5).unwrap();
+    e.end_encoding();
+    cb.commit();
+    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
+    let b = c1.get_bytes();
+    let r = |x: usize, y: usize| f32::from_le_bytes(b[(y * 16 + x) * 16..][..4].try_into().unwrap());
+    // one pixel inside each triangle (window space: 16x16, so the triangles are at x 2..10)
+    assert_eq!(r(3, 10), 0.0, "first triangle");
+    assert_eq!(r(5, 6), 1.0, "second triangle");
+    assert_eq!(r(8, 10), 2.0, "third triangle");
+    assert_eq!(r(14, 8), -1.0, "outside");
+}
