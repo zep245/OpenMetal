@@ -25,6 +25,9 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Triangle strips, lines and line strips.
 - Blending and write masks per colour attachment (`RenderPipelineDescriptor`).
 - Textures in heaps, and textures on buffers (`newTextureWithDescriptor:offset:bytesPerRow:`), synced at command edges.
+- Stencil (`Stencil8`, front and back state, all operations), vertex descriptors for `[[stage_in]]`, sampler
+  state objects, `baseVertex` and `baseInstance`, indirect draws and dispatches, vertex-stage textures.
+- 8-bit (including BGRA and sRGB) and 16/32-bit float pixel formats.
 - Encoder execution status after a failed command buffer, and timestamp counter sample buffers.
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
@@ -40,17 +43,16 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 ## Then: graphics
 
-5. **Textures and samplers, rest**: more pixel formats (the 8-bit and 16-bit families, half float,
-   integer), 1D and 3D textures, cube arrays, multisampled textures, `gather`, anisotropic
-   filtering, `MTLSamplerState` objects and `setFragmentSamplerState:`. (Sampling itself works.)
-6. **Render pipelines and a software rasterizer** (triangle lists and strips, lines, indexed and
-   instanced draws, clipping, interpolation, depth test, blending and render passes are done): points
-   (they need `[[point_size]]` and `[[point_coord]]`, and a sample that shows how AIR encodes them),
-   stencil, vertex descriptors, `baseVertex` and `baseInstance`, multisampling. Two rules are
-   assumptions until a real GPU or sample says otherwise: which pixels a line lights (see `raster.rs`),
-   and which vertex gives the flat inputs of a triangle-strip triangle (the lowest numbered one).
-7. **Render command encoder, rest**: the pieces above, then indirect draws, `setVertex*` for
-   textures and samplers, and the rest of the render API.
+5. **Textures and samplers, rest**: integer and 16-bit unorm pixel formats, 1D and 3D textures, cube arrays,
+   multisampled textures, `gather`, anisotropic filtering.
+6. **Render pipelines and a software rasterizer, rest**: points (they need `[[point_size]]` and
+   `[[point_coord]]`, and a sample that shows how AIR encodes them), multisampling, depth bias, the combined
+   depth-stencil formats, primitive restart in indexed strips. Two rules are assumptions until a real GPU or
+   sample says otherwise: which pixels a line lights (see `raster.rs`), and which vertex gives the flat inputs
+   of a triangle-strip triangle (the lowest numbered one).
+7. **Render command encoder, rest**: indirect command buffers, triangle fill mode, and the rest of the render
+   API. A sample with a vertex shader that outputs texture coordinates is needed to test samplers through a
+   whole draw call.
 
 ## Then: independence from Apple's compiler
 

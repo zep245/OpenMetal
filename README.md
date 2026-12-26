@@ -22,9 +22,9 @@ This is early work. It is honest to say what is and is not there:
 | Metal-style API: device, buffer, library, function, compute pipeline, command queue, command buffer, compute encoder | works |
 | Compute kernels (CPU backend), including loops, branches, structs, vectors, math functions (a real loop-and-branch shader from Apple's compiler is tested) | works |
 | Single vertex or fragment function runs (CPU backend) | works |
-| Render pipelines and draw calls (CPU backend) | triangle lists and strips, lines and line strips (all also instanced and indexed), perspective-correct, clipped at the near plane, with viewport, scissor, culling and winding, a depth test with a depth attachment, and blending with write masks per colour attachment (all factors and operations, the blend colour). No points, stencil or multisampling yet |
-| Textures (CPU backend) | 2D read, write and size queries from compute kernels; RGBA8Unorm and RGBA32Float |
-| Texture sampling (CPU backend) | 2D, 2D array, cube and depth-compare (`less_equal`) with `constexpr` samplers: nearest and linear, clamp-to-edge and repeat, mip levels; fragment functions run in 2x2 quads |
+| Render pipelines and draw calls (CPU backend) | triangle lists and strips, lines and line strips (all also instanced and indexed), perspective-correct, clipped at the near plane, with viewport, scissor, culling and winding, vertex descriptors, stencil, base vertex and instance, indirect draws, a depth test with a depth attachment, and blending with write masks per colour attachment (all factors and operations, the blend colour). No points or multisampling yet |
+| Textures (CPU backend) | 2D read, write and size queries from compute kernels; 8-bit (R, RG, RGBA, BGRA, sRGB), 16/32-bit float, Depth32Float and Stencil8 |
+| Texture sampling (CPU backend) | 2D, 2D array, cube and depth-compare (`less_equal`) with `constexpr` samplers or sampler state objects: nearest and linear, clamp-to-edge and repeat, mip levels; fragment functions run in 2x2 quads |
 | Render passes with several colour attachments and a depth attachment, clear or load, a depth output, `discard_fragment` (CPU backend) | works |
 | Threadgroup memory and barriers (cooperative scheduling), all common atomics including compare-exchange, SIMD-group functions (sum, min, max, prefix sums, shuffles, vote, ballot) | works (CPU backend) |
 | Events and shared events (command buffers wait for and signal them), fences on the blit, compute and render encoders, heaps of buffers and textures, textures on buffers, `didModifyRange:`, command buffer handlers, timing and debug groups, encoder status after errors, timestamp counters (CPU backend) | works |
@@ -34,7 +34,7 @@ This is early work. It is honest to say what is and is not there:
 | Real GPU backends | not planned in this repository |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 148 of them (8.1%). The exact list is in `docs/API-STATUS.md`.
+implements 186 of them (10.1%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 

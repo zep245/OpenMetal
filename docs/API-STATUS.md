@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **148** of them (8.1%).
+OpenMetal implements **186** of them (10.1%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -123,9 +123,9 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderCommandEncoder` | `setScissorRect:` | `RenderCommandEncoder::set_scissor_rect` | implemented | must lie inside the attachments |
 | `MTLRenderCommandEncoder` | `setCullMode:` | `RenderCommandEncoder::set_cull_mode` | implemented |  |
 | `MTLRenderCommandEncoder` | `setFrontFacingWinding:` | `RenderCommandEncoder::set_front_facing_winding` | implemented |  |
-| `MTLRenderCommandEncoder` | `setDepthStencilState:` | `RenderCommandEncoder::set_depth_stencil_state` | partial | depth only: no stencil |
+| `MTLRenderCommandEncoder` | `setDepthStencilState:` | `RenderCommandEncoder::set_depth_stencil_state` | partial |  |
 | `MTLRenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:` | `RenderCommandEncoder::draw_primitives_instanced` | partial | lines, line strips, triangles and triangle strips; no points |
-| `MTLDevice` | `newDepthStencilStateWithDescriptor:` | `Device::new_depth_stencil_state` | partial | depth only: no stencil |
+| `MTLDevice` | `newDepthStencilStateWithDescriptor:` | `Device::new_depth_stencil_state` | partial |  |
 | `MTLDepthStencilDescriptor` | `depthCompareFunction` | `DepthStencilDescriptor::depth_compare` | implemented | a struct field |
 | `MTLDepthStencilDescriptor` | `depthWriteEnabled` | `DepthStencilDescriptor::depth_write_enabled` | implemented | a struct field |
 | `MTLRenderPipelineColorAttachmentDescriptor` | `blendingEnabled` | `RenderPipelineColorAttachmentDescriptor::blending_enabled` | implemented | a struct field |
@@ -141,7 +141,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderPipelineDescriptor` | `colorAttachments` | `RenderPipelineDescriptor::color_attachments` | partial | a list of up to 8 attachment descriptors |
 | `MTLRenderCommandEncoder` | `setBlendColorRed:green:blue:alpha:` | `RenderCommandEncoder::set_blend_color` | implemented |  |
 | `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` | `RenderCommandEncoder::draw_indexed_primitives` | partial | lines, line strips, triangles and triangle strips; no points; 16- and 32-bit indices |
-| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` | `RenderCommandEncoder::draw_indexed_primitives_instanced` | partial | lines, line strips, triangles and triangle strips; no points; the baseVertex and baseInstance variant is not implemented |
+| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:` | `RenderCommandEncoder::draw_indexed_primitives_instanced` | partial | lines, line strips, triangles and triangle strips; no points |
 | `MTLDevice` | `minimumLinearTextureAlignmentForPixelFormat:` | `Device::minimum_linear_texture_alignment` | partial | the size of one pixel |
 | `MTLBuffer` | `newTextureWithDescriptor:offset:bytesPerRow:` | `Buffer::new_texture_2d` | partial | 2D colour formats; no descriptor object; synced at command edges |
 | `MTLTexture` | `buffer` | `Texture::buffer` | implemented |  |
@@ -163,19 +163,57 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitCommandEncoder` | `sampleCountersInBuffer:atSampleIndex:withBarrier:` | `BlitCommandEncoder::sample_counters_in_buffer` | implemented |  |
 | `MTLBlitCommandEncoder` | `resolveCounters:inRange:destinationBuffer:destinationOffset:` | `BlitCommandEncoder::resolve_counters` | implemented |  |
 | `MTLComputeCommandEncoder` | `sampleCountersInBuffer:atSampleIndex:withBarrier:` | `ComputeCommandEncoder::sample_counters_in_buffer` | implemented |  |
+| `MTLRenderCommandEncoder` | `setStencilReferenceValue:` | `RenderCommandEncoder::set_stencil_reference_value` | implemented |  |
+| `MTLRenderCommandEncoder` | `setStencilFrontReferenceValue:backReferenceValue:` | `RenderCommandEncoder::set_stencil_reference_values` | implemented |  |
+| `MTLRenderCommandEncoder` | `setVertexTexture:atIndex:` | `RenderCommandEncoder::set_vertex_texture` | implemented |  |
+| `MTLRenderCommandEncoder` | `setVertexSamplerState:atIndex:` | `RenderCommandEncoder::set_vertex_sampler_state` | implemented |  |
+| `MTLRenderCommandEncoder` | `setFragmentSamplerState:atIndex:` | `RenderCommandEncoder::set_fragment_sampler_state` | implemented |  |
+| `MTLRenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:` | `RenderCommandEncoder::draw_primitives_base_instance` | implemented |  |
+| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:` | `RenderCommandEncoder::draw_indexed_primitives_base` | implemented |  |
+| `MTLRenderCommandEncoder` | `drawPrimitives:indirectBuffer:indirectBufferOffset:` | `RenderCommandEncoder::draw_primitives_indirect` | implemented |  |
+| `MTLRenderCommandEncoder` | `drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:` | `RenderCommandEncoder::draw_indexed_primitives_indirect` | implemented |  |
+| `MTLComputeCommandEncoder` | `setSamplerState:atIndex:` | `ComputeCommandEncoder::set_sampler_state` | implemented |  |
+| `MTLComputeCommandEncoder` | `dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:` | `ComputeCommandEncoder::dispatch_threadgroups_indirect` | implemented |  |
+| `MTLDevice` | `newSamplerStateWithDescriptor:` | `Device::new_sampler_state` | implemented |  |
+| `MTLSamplerDescriptor` | `sAddressMode` | `SamplerDescriptor::s_address_mode` | implemented |  |
+| `MTLSamplerDescriptor` | `tAddressMode` | `SamplerDescriptor::t_address_mode` | implemented |  |
+| `MTLSamplerDescriptor` | `minFilter` | `SamplerDescriptor::min_filter` | implemented |  |
+| `MTLSamplerDescriptor` | `magFilter` | `SamplerDescriptor::mag_filter` | implemented |  |
+| `MTLSamplerDescriptor` | `mipFilter` | `SamplerDescriptor::mip_filter` | implemented |  |
+| `MTLSamplerDescriptor` | `lodMinClamp` | `SamplerDescriptor::lod_min_clamp` | implemented |  |
+| `MTLSamplerDescriptor` | `lodMaxClamp` | `SamplerDescriptor::lod_max_clamp` | implemented |  |
+| `MTLSamplerDescriptor` | `compareFunction` | `SamplerDescriptor::compare_function` | implemented |  |
+| `MTLStencilDescriptor` | `stencilCompareFunction` | `StencilDescriptor::stencil_compare_function` | implemented |  |
+| `MTLStencilDescriptor` | `stencilFailureOperation` | `StencilDescriptor::stencil_failure_operation` | implemented |  |
+| `MTLStencilDescriptor` | `depthFailureOperation` | `StencilDescriptor::depth_failure_operation` | implemented |  |
+| `MTLStencilDescriptor` | `depthStencilPassOperation` | `StencilDescriptor::depth_stencil_pass_operation` | implemented |  |
+| `MTLStencilDescriptor` | `readMask` | `StencilDescriptor::read_mask` | implemented |  |
+| `MTLStencilDescriptor` | `writeMask` | `StencilDescriptor::write_mask` | implemented |  |
+| `MTLDepthStencilDescriptor` | `frontFaceStencil` | `DepthStencilDescriptor::front_face_stencil` | implemented |  |
+| `MTLDepthStencilDescriptor` | `backFaceStencil` | `DepthStencilDescriptor::back_face_stencil` | implemented |  |
+| `MTLRenderPassDescriptor` | `stencilAttachment` | `RenderPassDescriptor::stencil` | implemented |  |
+| `MTLRenderPipelineDescriptor` | `vertexDescriptor` | `RenderPipelineDescriptor::vertex_descriptor` | implemented |  |
+| `MTLVertexAttributeDescriptor` | `format` | `VertexAttributeDescriptor::format` | implemented |  |
+| `MTLVertexAttributeDescriptor` | `offset` | `VertexAttributeDescriptor::offset` | implemented |  |
+| `MTLVertexAttributeDescriptor` | `bufferIndex` | `VertexAttributeDescriptor::buffer_index` | implemented |  |
+| `MTLVertexBufferLayoutDescriptor` | `stride` | `VertexBufferLayoutDescriptor::stride` | implemented |  |
+| `MTLVertexBufferLayoutDescriptor` | `stepFunction` | `VertexBufferLayoutDescriptor::step_function` | implemented |  |
+| `MTLVertexBufferLayoutDescriptor` | `stepRate` | `VertexBufferLayoutDescriptor::step_rate` | implemented |  |
+| `MTLVertexDescriptor` | `attributes` | `VertexDescriptor::attributes` | implemented |  |
+| `MTLVertexDescriptor` | `layouts` | `VertexDescriptor::layouts` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 19 |
-| Device and other | 18 | 212 | 20 |
+| Render pipelines and render encoding | 22 | 354 | 38 |
+| Device and other | 18 | 212 | 21 |
 | Command queues, buffers and encoders | 23 | 204 | 47 |
-| Textures, samplers and pixel formats | 30 | 166 | 19 |
+| Textures, samplers and pixel formats | 30 | 166 | 35 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 26 |
-| Compute pipelines and compute encoding | 9 | 99 | 13 |
+| Compute pipelines and compute encoding | 9 | 99 | 15 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -289,7 +327,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandEncoder` | protocol | 7 | 3 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 3 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 10 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 12 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
@@ -300,12 +338,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCounterSet` | protocol | 2 | 0 | MTLCounters.h |
 | `MTLCounterSampleBufferDescriptor` | interface | 4 | 0 | MTLCounters.h |
 | `MTLCounterSampleBuffer` | protocol | 4 | 2 | MTLCounters.h |
-| `MTLStencilDescriptor` | interface | 6 | 0 | MTLDepthStencil.h |
-| `MTLDepthStencilDescriptor` | interface | 5 | 2 | MTLDepthStencil.h |
+| `MTLStencilDescriptor` | interface | 6 | 6 | MTLDepthStencil.h |
+| `MTLDepthStencilDescriptor` | interface | 5 | 4 | MTLDepthStencil.h |
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 20 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 21 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -360,7 +398,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 16 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 25 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 0 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |
@@ -368,11 +406,11 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRenderPassColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
 | `MTLRenderPassSampleBufferAttachmentDescriptor` | interface | 5 | 0 | MTLRenderPass.h |
 | `MTLRenderPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPass.h |
-| `MTLRenderPassDescriptor` | interface | 19 | 0 | MTLRenderPass.h |
+| `MTLRenderPassDescriptor` | interface | 19 | 1 | MTLRenderPass.h |
 | `MTLRenderPipelineColorAttachmentDescriptor` | interface | 9 | 8 | MTLRenderPipeline.h |
 | `MTLLogicalToPhysicalColorAttachmentMap` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineReflection` | interface | 8 | 0 | MTLRenderPipeline.h |
-| `MTLRenderPipelineDescriptor` | interface | 35 | 3 | MTLRenderPipeline.h |
+| `MTLRenderPipelineDescriptor` | interface | 35 | 4 | MTLRenderPipeline.h |
 | `MTLRenderPipelineFunctionsDescriptor` | interface | 3 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineState` | protocol | 26 | 0 | MTLRenderPipeline.h |
 | `MTLRenderPipelineColorAttachmentDescriptorArray` | interface | 2 | 0 | MTLRenderPipeline.h |
@@ -389,7 +427,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLResourceStatePassDescriptor` | interface | 2 | 0 | MTLResourceStatePass.h |
 | `MTLResourceViewPoolDescriptor` | interface | 2 | 0 | MTLResourceViewPool.h |
 | `MTLResourceViewPool` | protocol | 5 | 0 | MTLResourceViewPool.h |
-| `MTLSamplerDescriptor` | interface | 17 | 0 | MTLSampler.h |
+| `MTLSamplerDescriptor` | interface | 17 | 8 | MTLSampler.h |
 | `MTLSamplerState` | protocol | 3 | 0 | MTLSampler.h |
 | `MTLBufferLayoutDescriptor` | interface | 3 | 0 | MTLStageInputOutputDescriptor.h |
 | `MTLBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLStageInputOutputDescriptor.h |
@@ -404,10 +442,10 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLTextureViewDescriptor` | interface | 5 | 0 | MTLTexture.h |
 | `MTLTexture` | protocol | 37 | 9 | MTLTexture.h |
 | `MTLTextureViewPool` | protocol | 3 | 0 | MTLTextureViewPool.h |
-| `MTLVertexBufferLayoutDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexBufferLayoutDescriptor` | interface | 3 | 3 | MTLVertexDescriptor.h |
 | `MTLVertexBufferLayoutDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
-| `MTLVertexAttributeDescriptor` | interface | 3 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexAttributeDescriptor` | interface | 3 | 3 | MTLVertexDescriptor.h |
 | `MTLVertexAttributeDescriptorArray` | interface | 2 | 0 | MTLVertexDescriptor.h |
-| `MTLVertexDescriptor` | interface | 4 | 0 | MTLVertexDescriptor.h |
+| `MTLVertexDescriptor` | interface | 4 | 2 | MTLVertexDescriptor.h |
 | `MTLVisibleFunctionTableDescriptor` | interface | 2 | 0 | MTLVisibleFunctionTable.h |
 | `MTLVisibleFunctionTable` | protocol | 3 | 0 | MTLVisibleFunctionTable.h |

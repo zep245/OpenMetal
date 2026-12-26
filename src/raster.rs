@@ -17,6 +17,163 @@ pub struct StageInput<'a> {
     pub entry: &'a EntryPoint,
     pub bufs: &'a mut BufferSpace,
     pub offsets: &'a HashMap<u32, i64>,
+    /// for the vertex stage: where `[[stage_in]]` attributes come from
+    pub vertex_descriptor: Option<&'a VertexDescriptor>,
+}
+
+/// `MTLVertexFormat`, the common ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VertexFormat {
+    Float,
+    Float2,
+    Float3,
+    Float4,
+    Half2,
+    Half4,
+    UChar4,
+    UChar4Normalized,
+    UShort2Normalized,
+    Int,
+    UInt,
+}
+
+impl VertexFormat {
+    pub fn size(self) -> usize {
+        use VertexFormat::*;
+        match self {
+            Float | Half2 | UChar4 | UChar4Normalized | UShort2Normalized | Int | UInt => 4,
+            Float2 | Half4 => 8,
+            Float3 => 12,
+            Float4 => 16,
+        }
+    }
+
+    /// The four components, missing ones filled with 0, 0, 0, 1.
+    fn read(self, b: &[u8]) -> Val {
+        use VertexFormat::*;
+        let word = |i: usize| [b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]];
+        let short = |i: usize| u16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+        let int = |v: u32| Val::Int { bits: 32, v: u64::from(v) };
+        let (count, integer) = match self {
+            Float | Int | UInt => (1, !matches!(self, Float)),
+            Float2 | Half2 | UShort2Normalized => (2, false),
+            Float3 => (3, false),
+            Float4 | Half4 | UChar4Normalized => (4, false),
+            UChar4 => (4, true),
+        };
+        Val::Vec(
+            (0..4)
+                .map(|i| {
+                    if i >= count {
+                        let one = u32::from(i == 3);
+                        return if integer { int(one) } else { Val::Float(one as f32) };
+                    }
+                    match self {
+                        Float | Float2 | Float3 | Float4 => Val::Float(f32::from_le_bytes(word(i))),
+                        Half2 | Half4 => Val::Float(crate::cpu::f16_bits_to_f32(short(i))),
+                        UChar4 => int(u32::from(b[i])),
+                        UChar4Normalized => Val::Float(f32::from(b[i]) / 255.0),
+                        UShort2Normalized => Val::Float(f32::from(short(i)) / 65535.0),
+                        Int | UInt => int(u32::from_le_bytes(word(i))),
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `MTLVertexStepFunction`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VertexStepFunction {
+    Constant,
+    #[default]
+    PerVertex,
+    PerInstance,
+}
+
+/// `MTLVertexAttributeDescriptor`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VertexAttributeDescriptor {
+    pub format: VertexFormat,
+    pub offset: usize,
+    pub buffer_index: u32,
+}
+
+/// `MTLVertexBufferLayoutDescriptor`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VertexBufferLayoutDescriptor {
+    pub stride: usize,
+    pub step_function: VertexStepFunction,
+    pub step_rate: u32,
+}
+
+impl Default for VertexBufferLayoutDescriptor {
+    fn default() -> Self {
+        VertexBufferLayoutDescriptor { stride: 0, step_function: VertexStepFunction::PerVertex, step_rate: 1 }
+    }
+}
+
+/// `MTLVertexDescriptor`: how `[[stage_in]]` vertex attributes are read from buffers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VertexDescriptor {
+    /// by `[[attribute(n)]]`
+    pub attributes: HashMap<u32, VertexAttributeDescriptor>,
+    /// by buffer index
+    pub layouts: HashMap<u32, VertexBufferLayoutDescriptor>,
+}
+
+/// `MTLStencilOperation`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StencilOperation {
+    #[default]
+    Keep,
+    Zero,
+    Replace,
+    IncrementClamp,
+    DecrementClamp,
+    Invert,
+    IncrementWrap,
+    DecrementWrap,
+}
+
+impl StencilOperation {
+    fn apply(self, stored: u8, reference: u8) -> u8 {
+        use StencilOperation::*;
+        match self {
+            Keep => stored,
+            Zero => 0,
+            Replace => reference,
+            IncrementClamp => stored.saturating_add(1),
+            DecrementClamp => stored.saturating_sub(1),
+            Invert => !stored,
+            IncrementWrap => stored.wrapping_add(1),
+            DecrementWrap => stored.wrapping_sub(1),
+        }
+    }
+}
+
+/// `MTLStencilDescriptor`, for one side of a triangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StencilDescriptor {
+    pub stencil_compare_function: Compare,
+    pub stencil_failure_operation: StencilOperation,
+    pub depth_failure_operation: StencilOperation,
+    pub depth_stencil_pass_operation: StencilOperation,
+    pub read_mask: u32,
+    pub write_mask: u32,
+}
+
+impl Default for StencilDescriptor {
+    fn default() -> Self {
+        StencilDescriptor {
+            stencil_compare_function: Compare::Always,
+            stencil_failure_operation: StencilOperation::Keep,
+            depth_failure_operation: StencilOperation::Keep,
+            depth_stencil_pass_operation: StencilOperation::Keep,
+            read_mask: u32::MAX,
+            write_mask: u32::MAX,
+        }
+    }
 }
 
 /// What the vertex function produced for one vertex.
@@ -164,6 +321,12 @@ pub struct Fixed {
     pub colors: [ColorState; MAX_COLOR_ATTACHMENTS],
     /// `setBlendColorRed:green:blue:alpha:`
     pub blend_color: [f32; 4],
+    /// stencil test of front and back faces (`None`: no test for that side)
+    pub stencil: [Option<StencilDescriptor>; 2],
+    /// stencil reference values, front and back
+    pub stencil_reference: [u32; 2],
+    /// `baseInstance`: the first `[[instance_id]]`
+    pub base_instance: u32,
 }
 
 impl Default for Fixed {
@@ -176,6 +339,9 @@ impl Default for Fixed {
             depth: None,
             colors: [ColorState::default(); MAX_COLOR_ATTACHMENTS],
             blend_color: [0.0; 4],
+            stencil: [None; 2],
+            stencil_reference: [0; 2],
+            base_instance: 0,
         }
     }
 }
@@ -239,7 +405,7 @@ fn write_color(target: &mut TextureData, x: i64, y: i64, mut src: [f32; 4], stat
     let mut out = src;
     if state.blending_enabled {
         // a fixed-point target holds 0..1, and the source is clamped to it before it is blended
-        if target.format == crate::cpu::TexelFormat::Rgba8Unorm {
+        if target.format.is_unorm() {
             src = src.map(|c| c.clamp(0.0, 1.0));
         }
         let sf = factor_rgb(state.source_rgb_blend_factor, src, dst, blend_color);
@@ -263,6 +429,7 @@ fn write_color(target: &mut TextureData, x: i64, y: i64, mut src: [f32; 4], stat
 pub struct Targets<'a> {
     pub colors: Vec<(u32, &'a mut TextureData)>,
     pub depth: Option<&'a mut TextureData>,
+    pub stencil: Option<&'a mut TextureData>,
     pub width: u32,
     pub height: u32,
 }
@@ -283,8 +450,36 @@ fn link_name(item: &IoItem) -> Res<&str> {
     item.strings().find(|s| !s.starts_with("air.")).ok_or_else(|| ExecError("a stage input or output has no name".into()))
 }
 
-fn shade_vertex(stage: &mut StageInput, id: u32, instance: u32) -> Res<Vertex> {
-    let ctx = ThreadCtx { vertex_id: id, instance_id: instance, buffer_offsets: stage.offsets.clone(), ..Default::default() };
+fn fetch_attributes(stage: &StageInput, descriptor: &VertexDescriptor, id: u32, instance: u32, base_instance: u32) -> Res<HashMap<u32, Val>> {
+    let mut out = HashMap::new();
+    for (&location, a) in &descriptor.attributes {
+        let layout = descriptor.layouts.get(&a.buffer_index).copied().unwrap_or_default();
+        if layout.stride == 0 {
+            return err(format!("the vertex descriptor has no stride for buffer {}", a.buffer_index));
+        }
+        let rate = layout.step_rate.max(1);
+        let index = match layout.step_function {
+            VertexStepFunction::Constant => 0,
+            VertexStepFunction::PerVertex => id,
+            VertexStepFunction::PerInstance => base_instance + (instance - base_instance) / rate,
+        };
+        let data = stage.bufs.slots.get(&a.buffer_index).map(|&i| &stage.bufs.data[i]);
+        let data = data.ok_or_else(|| ExecError(format!("no vertex buffer is bound at index {}", a.buffer_index)))?;
+        let base = stage.offsets.get(&a.buffer_index).copied().unwrap_or(0).max(0) as usize;
+        let start = (index as usize).checked_mul(layout.stride).and_then(|n| n.checked_add(base)).and_then(|n| n.checked_add(a.offset));
+        let bytes = start.and_then(|s| data.get(s..s.checked_add(a.format.size())?));
+        let bytes = bytes.ok_or_else(|| ExecError(format!("vertex attribute {location} of vertex {index} is outside buffer {}", a.buffer_index)))?;
+        out.insert(location, a.format.read(bytes));
+    }
+    Ok(out)
+}
+
+fn shade_vertex(stage: &mut StageInput, id: u32, instance: u32, base_instance: u32) -> Res<Vertex> {
+    let attributes = match stage.vertex_descriptor {
+        Some(d) => fetch_attributes(stage, d, id, instance, base_instance)?,
+        None => HashMap::new(),
+    };
+    let ctx = ThreadCtx { attributes, vertex_id: id, instance_id: instance, buffer_offsets: stage.offsets.clone(), ..Default::default() };
     let value = run_function(stage.module, stage.entry, stage.bufs, &ctx)?.ok_or_else(|| ExecError("the vertex function returned nothing".into()))?;
     let values = match value {
         Val::Agg(items) => items,
@@ -404,8 +599,10 @@ pub enum PrimitiveType {
 /// triangle strip is its lowest numbered one (that is what this takes Metal to mean; no sample
 /// shows it).
 pub fn draw_primitives(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed, primitive: PrimitiveType, ids: &[u32], instances: u32) -> Res<()> {
-    for instance in 0..instances {
-        let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance)).collect::<Res<_>>()?;
+    let base = fixed.base_instance;
+    let end = base.checked_add(instances).ok_or_else(|| ExecError("the instance range is too large".into()))?;
+    for instance in base..end {
+        let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance, base)).collect::<Res<_>>()?;
         match primitive {
             PrimitiveType::Triangle | PrimitiveType::TriangleStrip => {
                 let count = if primitive == PrimitiveType::Triangle { verts.len() / 3 } else { verts.len().saturating_sub(2) };
@@ -584,15 +781,39 @@ fn shade_quad(pixels: [(u32, u32); 4], covered: [bool; 4], depth: [f32; 4], ctxs
         let Some(value) = value else { continue };
         let out = fragment_outputs(fs.entry, value)?;
         let (px, py) = (i64::from(pixels[n].0), i64::from(pixels[n].1));
-        // depth test: the fragment function may have written its own depth
-        if let (Some((compare, write)), Some(depth_buffer)) = (fixed.depth, targets.depth.as_deref_mut()) {
+        // stencil test, then depth test; the fragment function may have written its own depth
+        let side = usize::from(!ctxs[n].front_facing);
+        let stencil = match (fixed.stencil[side], targets.stencil.as_deref_mut()) {
+            (Some(s), Some(buffer)) => Some((s, buffer.read(px, py)?[0] as u8, buffer)),
+            _ => None,
+        };
+        let reference = fixed.stencil_reference[side] as u8;
+        let stencil_passes = stencil.as_ref().map_or(true, |(s, stored, _)| {
+            let mask = s.read_mask as u8;
+            s.stencil_compare_function.passes(f32::from(reference & mask), f32::from(stored & mask))
+        });
+        let mut depth_passes = true;
+        if let (true, Some((compare, write)), Some(depth_buffer)) = (stencil_passes, fixed.depth, targets.depth.as_deref_mut()) {
             let d = out.depth.unwrap_or(depth[n]);
-            if !compare.passes(d, depth_buffer.read(px, py)?[0]) {
-                continue;
-            }
-            if write {
+            depth_passes = compare.passes(d, depth_buffer.read(px, py)?[0]);
+            if depth_passes && write {
                 depth_buffer.write(px, py, [d, 0.0, 0.0, 0.0])?;
             }
+        }
+        if let Some((s, stored, buffer)) = stencil {
+            let op = if !stencil_passes {
+                s.stencil_failure_operation
+            } else if !depth_passes {
+                s.depth_failure_operation
+            } else {
+                s.depth_stencil_pass_operation
+            };
+            let mask = s.write_mask as u8;
+            let value = (stored & !mask) | (op.apply(stored, reference) & mask);
+            buffer.write(px, py, [f32::from(value), 0.0, 0.0, 0.0])?;
+        }
+        if !stencil_passes || !depth_passes {
+            continue;
         }
         for (index, target) in targets.colors.iter_mut() {
             let Some(colour) = out.colors.get(index) else { continue };
@@ -752,8 +973,8 @@ mod tests {
         ];
         let mut target = TextureData { format: TexelFormat::Rgba32Float, width: 2, height: 2, layers: 1, levels: 1, data: vec![0; 64] };
         let (mut bufs, offsets) = (BufferSpace::default(), HashMap::new());
-        let mut fs = StageInput { module: &module, entry: &entry, bufs: &mut bufs, offsets: &offsets };
-        let mut targets = Targets { colors: vec![(0, &mut target)], depth: None, width: 2, height: 2 };
+        let mut fs = StageInput { module: &module, entry: &entry, bufs: &mut bufs, offsets: &offsets, vertex_descriptor: None };
+        let mut targets = Targets { colors: vec![(0, &mut target)], depth: None, stencil: None, width: 2, height: 2 };
         rasterize(&tri, &tri[0].clone(), 0, &mut fs, &mut targets, &Fixed::default()).unwrap();
         let channel = |i: usize| f32::from_le_bytes(target.data[i * 4..i * 4 + 4].try_into().unwrap());
         assert!((channel(0) - 1.0 / 22.0).abs() < 1e-6, "red {}", channel(0));

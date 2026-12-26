@@ -163,76 +163,123 @@ pub fn f16_bits_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
+use crate::raster::Compare;
+
 fn round_half(x: f32) -> f32 {
     f16_bits_to_f32(f32_to_f16_bits(x))
 }
 
 // ------------------------------------------------------------------ memory
 
-#[derive(Debug, Clone, Copy)]
-enum Address {
+/// `MTLSamplerAddressMode`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplerAddressMode {
     ClampToEdge,
     Repeat,
+    MirrorRepeat,
+    /// texels outside the texture are all zero
+    ClampToZero,
 }
 
-/// The settings of a `constexpr sampler`.
-#[derive(Debug, Clone, Copy)]
-struct SamplerState {
-    address_s: Address,
-    address_t: Address,
-    mag_linear: bool,
-    min_linear: bool,
-    mip_linear: bool,
-    /// `compare_func::less_equal`, the only compare function seen so far
-    compare_less_equal: bool,
+/// `MTLSamplerMinMagFilter`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplerMinMagFilter {
+    Nearest,
+    Linear,
 }
 
-impl SamplerState {
+/// `MTLSamplerMipFilter`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplerMipFilter {
+    NotMipmapped,
+    Nearest,
+    Linear,
+}
+
+/// `MTLSamplerDescriptor`: also how the settings of a `constexpr sampler` are held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SamplerDescriptor {
+    pub s_address_mode: SamplerAddressMode,
+    pub t_address_mode: SamplerAddressMode,
+    pub min_filter: SamplerMinMagFilter,
+    pub mag_filter: SamplerMinMagFilter,
+    pub mip_filter: SamplerMipFilter,
+    pub lod_min_clamp: f32,
+    pub lod_max_clamp: f32,
+    /// used by `sample_compare`: passes when `reference <op> texel`
+    pub compare_function: Compare,
+}
+
+impl Default for SamplerDescriptor {
+    /// Metal's defaults.
+    fn default() -> Self {
+        SamplerDescriptor {
+            s_address_mode: SamplerAddressMode::ClampToEdge,
+            t_address_mode: SamplerAddressMode::ClampToEdge,
+            min_filter: SamplerMinMagFilter::Nearest,
+            mag_filter: SamplerMinMagFilter::Nearest,
+            mip_filter: SamplerMipFilter::NotMipmapped,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: f32::MAX,
+            compare_function: Compare::Never,
+        }
+    }
+}
+
+impl SamplerDescriptor {
     /// Decode the 64-bit word Apple's compiler stores for a sampler. The layout
     /// was worked out from the compiled samples, so only values seen there are
     /// accepted; anything else is an error rather than a guess.
-    fn decode(bits: u64) -> Res<SamplerState> {
+    fn decode(bits: u64) -> Res<SamplerDescriptor> {
         let unsupported = || ExecError(format!("sampler setting {bits:#018x} is not supported yet"));
         // everything but the filters and compare field: LOD clamp 0..max
         if bits & !0x000f_7fff != 0x007b_ff00_0000_0000 {
             return Err(unsupported());
         }
         let address = |shift: u32| match (bits >> shift) & 7 {
-            1 => Ok(Address::ClampToEdge),
-            2 => Ok(Address::Repeat),
+            1 => Ok(SamplerAddressMode::ClampToEdge),
+            2 => Ok(SamplerAddressMode::Repeat),
             _ => Err(unsupported()),
         };
         let filter = |shift: u32| match (bits >> shift) & 3 {
-            0 => Ok(false),
-            1 => Ok(true),
+            0 => Ok(SamplerMinMagFilter::Nearest),
+            1 => Ok(SamplerMinMagFilter::Linear),
             _ => Err(unsupported()),
         };
-        let mip_linear = match (bits >> 13) & 3 {
-            0 => false,
-            2 => true,
+        let mip_filter = match (bits >> 13) & 3 {
+            0 => SamplerMipFilter::NotMipmapped,
+            2 => SamplerMipFilter::Linear,
             _ => return Err(unsupported()),
         };
-        let compare_less_equal = match (bits >> 16) & 0xf {
-            8 => false,
-            2 => true,
+        let compare_function = match (bits >> 16) & 0xf {
+            8 => Compare::Never,
+            2 => Compare::LessEqual,
             _ => return Err(unsupported()),
         };
-        Ok(SamplerState { compare_less_equal, address_s: address(0)?, address_t: address(3)?, mag_linear: filter(9)?, min_linear: filter(11)?, mip_linear })
+        Ok(SamplerDescriptor {
+            compare_function,
+            s_address_mode: address(0)?,
+            t_address_mode: address(3)?,
+            mag_filter: filter(9)?,
+            min_filter: filter(11)?,
+            mip_filter,
+            ..Default::default()
+        })
     }
 }
 
 /// The settings of a `constexpr sampler` in words, for the SPIR-V translator's notes.
 pub fn describe_sampler(bits: u64) -> Res<String> {
-    let s = SamplerState::decode(bits)?;
-    let filter = |linear: bool| if linear { "linear" } else { "nearest" };
+    let s = SamplerDescriptor::decode(bits)?;
+    let filter = |f: SamplerMinMagFilter| if f == SamplerMinMagFilter::Linear { "linear" } else { "nearest" };
     Ok(format!(
         "address {:?}/{:?}, mag filter {}, min filter {}, mip filter {}{}",
-        s.address_s,
-        s.address_t,
-        filter(s.mag_linear),
-        filter(s.min_linear),
-        filter(s.mip_linear),
-        if s.compare_less_equal { ", compare less_equal" } else { "" }
+        s.s_address_mode,
+        s.t_address_mode,
+        filter(s.mag_filter),
+        filter(s.min_filter),
+        if s.mip_filter == SamplerMipFilter::Linear { "linear" } else { "nearest" },
+        if s.compare_function == Compare::LessEqual { ", compare less_equal" } else { "" }
     ))
 }
 
@@ -276,6 +323,8 @@ pub struct BufferSpace {
     pub textures: Vec<TextureData>,
     /// Metal texture index -> position in `textures`
     pub texture_slots: HashMap<u32, usize>,
+    /// samplers bound to `[[sampler(n)]]` arguments
+    pub samplers: HashMap<u32, SamplerDescriptor>,
     /// lanes in a SIMD-group; 0 means [`SIMD_WIDTH`] (32, as on Apple GPUs)
     pub simd_width: u32,
     /// worker threads for `dispatch_compute`: 0 means the `OPENMETAL_THREADS` environment variable,
@@ -283,20 +332,111 @@ pub struct BufferSpace {
     pub threads: u32,
 }
 
-/// Pixel layouts the CPU backend can read and write. Bytes are stored R, G, B, A.
+/// Pixel layouts the CPU backend can read and write. Bytes are in the order of the name
+/// (little-endian for the wider channels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TexelFormat {
+    R8Unorm,
+    Rg8Unorm,
     Rgba8Unorm,
+    Rgba8UnormSrgb,
+    Bgra8Unorm,
+    Bgra8UnormSrgb,
+    R16Float,
+    Rg16Float,
+    Rgba16Float,
+    R32Float,
+    Rg32Float,
     Rgba32Float,
     /// one 32-bit float depth value per pixel
     Depth32Float,
+    /// one 8-bit stencil value per pixel (read and written as 0..255)
+    Stencil8,
 }
 
 impl TexelFormat {
     pub fn bytes_per_pixel(self) -> usize {
+        use TexelFormat::*;
         match self {
-            TexelFormat::Rgba8Unorm | TexelFormat::Depth32Float => 4,
-            TexelFormat::Rgba32Float => 16,
+            R8Unorm | Stencil8 => 1,
+            Rg8Unorm | R16Float => 2,
+            Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float => 4,
+            Rgba16Float | Rg32Float => 8,
+            Rgba32Float => 16,
+        }
+    }
+
+    /// Can it be a colour attachment, and have mipmaps made?
+    pub fn is_color(self) -> bool {
+        !matches!(self, TexelFormat::Depth32Float | TexelFormat::Stencil8)
+    }
+
+    /// Does it hold only values from 0 to 1?
+    pub fn is_unorm(self) -> bool {
+        use TexelFormat::*;
+        matches!(self, R8Unorm | Rg8Unorm | Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb)
+    }
+
+    fn channels(self) -> usize {
+        use TexelFormat::*;
+        match self {
+            R8Unorm | R16Float | R32Float | Depth32Float | Stencil8 => 1,
+            Rg8Unorm | Rg16Float | Rg32Float => 2,
+            _ => 4,
+        }
+    }
+
+    /// The pixel in `b` (channels it does not have read as 0, 0, 0, 1).
+    fn decode(self, b: &[u8]) -> [f32; 4] {
+        use TexelFormat::*;
+        let mut px = [0.0, 0.0, 0.0, 1.0];
+        for (i, c) in px.iter_mut().enumerate().take(self.channels()) {
+            *c = match self {
+                R8Unorm | Rg8Unorm | Rgba8Unorm | Bgra8Unorm => f32::from(b[i]) / 255.0,
+                Rgba8UnormSrgb | Bgra8UnormSrgb => {
+                    let x = f32::from(b[i]) / 255.0;
+                    if i == 3 {
+                        x
+                    } else if x <= 0.04045 {
+                        x / 12.92
+                    } else {
+                        ((x + 0.055) / 1.055).powf(2.4)
+                    }
+                }
+                R16Float | Rg16Float | Rgba16Float => f16_bits_to_f32(u16::from_le_bytes([b[2 * i], b[2 * i + 1]])),
+                R32Float | Rg32Float | Rgba32Float | Depth32Float => f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]),
+                Stencil8 => f32::from(b[i]),
+            };
+        }
+        if matches!(self, Bgra8Unorm | Bgra8UnormSrgb) {
+            px.swap(0, 2);
+        }
+        px
+    }
+
+    fn encode(self, mut px: [f32; 4], b: &mut [u8]) {
+        use TexelFormat::*;
+        let byte = |x: f32| round_even(f64::from(x.clamp(0.0, 1.0)) * 255.0) as u8;
+        if matches!(self, Bgra8Unorm | Bgra8UnormSrgb) {
+            px.swap(0, 2);
+        }
+        for (i, &c) in px.iter().enumerate().take(self.channels()) {
+            match self {
+                R8Unorm | Rg8Unorm | Rgba8Unorm | Bgra8Unorm => b[i] = byte(c),
+                Rgba8UnormSrgb | Bgra8UnormSrgb => {
+                    let x = c.clamp(0.0, 1.0);
+                    b[i] = byte(if i == 3 {
+                        x
+                    } else if x <= 0.003_130_8 {
+                        x * 12.92
+                    } else {
+                        1.055 * x.powf(1.0 / 2.4) - 0.055
+                    })
+                }
+                R16Float | Rg16Float | Rgba16Float => b[2 * i..2 * i + 2].copy_from_slice(&f32_to_f16_bits(c).to_le_bytes()),
+                R32Float | Rg32Float | Rgba32Float | Depth32Float => b[4 * i..4 * i + 4].copy_from_slice(&c.to_le_bytes()),
+                Stencil8 => b[i] = c.clamp(0.0, 255.0) as u8,
+            }
         }
     }
 }
@@ -339,20 +479,29 @@ impl TextureData {
     }
 
     /// Filtered read of one mip level.
-    fn filter(&self, s: &SamplerState, linear: bool, level: u32, layer: u32, uv: [f32; 2], off: [i64; 2], reference: Option<f32>) -> [f32; 4] {
+    fn filter(&self, s: &SamplerDescriptor, linear: bool, level: u32, layer: u32, uv: [f32; 2], off: [i64; 2], reference: Option<f32>) -> [f32; 4] {
         let (w, h) = self.level_size(level);
         let (w, h) = (i64::from(w), i64::from(h));
-        let wrap = |i: i64, n: i64, mode: Address| match mode {
-            Address::ClampToEdge => i.clamp(0, n - 1),
-            Address::Repeat => i.rem_euclid(n),
+        // `None`: outside a clamp-to-zero texture
+        let wrap = |i: i64, n: i64, mode: SamplerAddressMode| match mode {
+            SamplerAddressMode::ClampToEdge => Some(i.clamp(0, n - 1)),
+            SamplerAddressMode::Repeat => Some(i.rem_euclid(n)),
+            SamplerAddressMode::MirrorRepeat => {
+                let m = i.rem_euclid(2 * n);
+                Some(if m < n { m } else { 2 * n - 1 - m })
+            }
+            SamplerAddressMode::ClampToZero => (0..n).contains(&i).then_some(i),
         };
         let at = |x: i64, y: i64| {
-            let x = wrap(x.saturating_add(off[0]), w, s.address_s);
-            let y = wrap(y.saturating_add(off[1]), h, s.address_t);
-            let px = self.texel(level, layer, x, y);
+            let x = wrap(x.saturating_add(off[0]), w, s.s_address_mode);
+            let y = wrap(y.saturating_add(off[1]), h, s.t_address_mode);
+            let px = match (x, y) {
+                (Some(x), Some(y)) => self.texel(level, layer, x, y),
+                _ => [0.0; 4],
+            };
             // a depth comparison happens per texel, before filtering
             match reference {
-                Some(r) => [if r <= px[0] { 1.0 } else { 0.0 }; 4],
+                Some(r) => [if s.compare_function.passes(r, px[0]) { 1.0 } else { 0.0 }; 4],
                 None => px,
             }
         };
@@ -367,19 +516,25 @@ impl TextureData {
         lerp4(top, bottom, fy)
     }
 
-    fn sample(&self, s: &SamplerState, layer: u32, uv: [f32; 2], lambda: f32, off: [i64; 2], reference: Option<f32>) -> [f32; 4] {
-        let linear = if lambda <= 0.0 { s.mag_linear } else { s.min_linear };
-        if !s.mip_linear {
-            return self.filter(s, linear, 0, layer, uv, off, reference);
-        }
+    #[allow(clippy::too_many_arguments)]
+    fn sample(&self, s: &SamplerDescriptor, layer: u32, uv: [f32; 2], lambda: f32, off: [i64; 2], reference: Option<f32>) -> [f32; 4] {
         let max = (self.levels - 1) as f32;
-        let l = if lambda.is_nan() { 0.0 } else { lambda.clamp(0.0, max) };
-        let base = l.floor();
-        let a = self.filter(s, linear, base as u32, layer, uv, off, reference);
-        if l == base {
-            return a;
+        let clamped = if lambda.is_nan() { 0.0 } else { lambda.max(s.lod_min_clamp).min(s.lod_max_clamp) };
+        let which = if clamped <= 0.0 { s.mag_filter } else { s.min_filter };
+        let linear = which == SamplerMinMagFilter::Linear;
+        let l = clamped.clamp(0.0, max);
+        match s.mip_filter {
+            SamplerMipFilter::NotMipmapped => self.filter(s, linear, 0, layer, uv, off, reference),
+            SamplerMipFilter::Nearest => self.filter(s, linear, l.round() as u32, layer, uv, off, reference),
+            SamplerMipFilter::Linear => {
+                let base = l.floor();
+                let a = self.filter(s, linear, base as u32, layer, uv, off, reference);
+                if l == base {
+                    return a;
+                }
+                lerp4(a, self.filter(s, linear, base as u32 + 1, layer, uv, off, reference), l - base)
+            }
         }
-        lerp4(a, self.filter(s, linear, base as u32 + 1, layer, uv, off, reference), l - base)
     }
 
     fn offset(&self, x: i64, y: i64) -> Res<usize> {
@@ -394,40 +549,32 @@ impl TextureData {
     }
 
     fn decode_at(&self, o: usize) -> [f32; 4] {
-        let mut px = [0.0f32; 4];
-        if self.format == TexelFormat::Depth32Float {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(&self.data[o..o + 4]);
-            return [f32::from_le_bytes(b), 0.0, 0.0, 1.0];
-        }
-        for (i, c) in px.iter_mut().enumerate() {
-            *c = match self.format {
-                TexelFormat::Depth32Float => 0.0, // handled above
-                TexelFormat::Rgba8Unorm => f32::from(self.data[o + i]) / 255.0,
-                TexelFormat::Rgba32Float => {
-                    let mut b = [0u8; 4];
-                    b.copy_from_slice(&self.data[o + i * 4..o + i * 4 + 4]);
-                    f32::from_le_bytes(b)
-                }
-            };
-        }
-        px
+        self.format.decode(&self.data[o..o + self.format.bytes_per_pixel()])
     }
 
     pub(crate) fn write(&mut self, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
         let o = self.offset(x, y)?;
-        if self.format == TexelFormat::Depth32Float {
-            self.data[o..o + 4].copy_from_slice(&px[0].to_le_bytes());
-            return Ok(());
-        }
-        for (i, c) in px.iter().enumerate() {
-            match self.format {
-                TexelFormat::Depth32Float => {} // handled above
-                TexelFormat::Rgba8Unorm => self.data[o + i] = round_even(f64::from(c.clamp(0.0, 1.0)) * 255.0) as u8,
-                TexelFormat::Rgba32Float => self.data[o + i * 4..o + i * 4 + 4].copy_from_slice(&c.to_le_bytes()),
+        let n = self.format.bytes_per_pixel();
+        self.format.encode(px, &mut self.data[o..o + n]);
+        Ok(())
+    }
+
+    /// A 2x2 box filter of four pixels of `src` (rows of `width` pixels), used to make mipmaps.
+    pub(crate) fn box_filter(format: TexelFormat, src: &[u8], width: u32, xs: [u32; 2], ys: [u32; 2], out: &mut Vec<u8>) {
+        let bpp = format.bytes_per_pixel();
+        let mut sum = [0.0f32; 4];
+        for y in ys {
+            for x in xs {
+                let o = (y as usize * width as usize + x as usize) * bpp;
+                let px = format.decode(&src[o..o + bpp]);
+                for c in 0..4 {
+                    sum[c] += px[c];
+                }
             }
         }
-        Ok(())
+        let start = out.len();
+        out.resize(start + bpp, 0);
+        format.encode(sum.map(|s| s / 4.0), &mut out[start..]);
     }
 }
 
@@ -517,6 +664,21 @@ fn shape_uint(m: &Module, ty: TypeId, v: [u32; 3], what: &str) -> Res<Val> {
     }
 }
 
+/// Make a fetched vertex attribute fit the shader's argument: extra components are dropped and
+/// numbers take the width the argument has.
+fn fit_attribute(m: &Module, ty: TypeId, v: &Val) -> Val {
+    let scalar = |ty: TypeId, v: &Val| match (m.ty(ty), v) {
+        (Type::Half, Val::Float(f)) => Val::Half(round_half(*f)),
+        (Type::Int(w), Val::Int { v, .. }) => Val::Int { bits: *w, v: v & mask(*w) },
+        _ => v.clone(),
+    };
+    match (m.ty(ty), v) {
+        (Type::Vector { n, elem }, Val::Vec(items)) => Val::Vec(items.iter().take(*n as usize).map(|i| scalar(*elem, i)).collect()),
+        (_, Val::Vec(items)) if !items.is_empty() => scalar(ty, &items[0]),
+        _ => scalar(ty, v),
+    }
+}
+
 /// Build the argument list of an entry point for one invocation.
 pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val>> {
     let f = &m.functions[entry.function];
@@ -549,6 +711,10 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
                 let slot = item.int_after("air.location_index").ok_or_else(|| ExecError("texture without a slot".into()))? as u32;
                 Val::Ptr(Ptr { space: Space::Texture, id: slot, off: 0 })
             }
+            "air.sampler" => {
+                let slot = item.int_after("air.location_index").ok_or_else(|| ExecError("sampler without a slot".into()))? as u32;
+                Val::Ptr(Ptr { space: Space::Sampler, id: slot, off: 1 })
+            }
             "air.thread_position_in_grid" => shape_uint(m, ty, ctx.thread_position_in_grid, kind)?,
             "air.thread_position_in_threadgroup" => shape_uint(m, ty, ctx.thread_position_in_threadgroup, kind)?,
             "air.threadgroup_position_in_grid" => shape_uint(m, ty, ctx.threadgroup_position_in_grid, kind)?,
@@ -562,7 +728,7 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
             "air.instance_id" => Val::uint(ctx.instance_id),
             "air.vertex_input" => {
                 let loc = item.ints().get(1).copied().unwrap_or(0) as u32;
-                ctx.attributes.get(&loc).cloned().ok_or_else(|| ExecError(format!("no value for vertex attribute {loc}")))?
+                fit_attribute(m, ty, ctx.attributes.get(&loc).ok_or_else(|| ExecError(format!("no value for vertex attribute {loc}")))?)
             }
             "air.position" if entry.stage == Stage::Fragment => Val::float4(ctx.frag_coord),
             "air.primitive_id" => Val::uint(ctx.primitive_id),
@@ -1475,14 +1641,19 @@ impl<'a> Exec<'a> {
             }
             _ => return bail(format!("'{name}' needs a texture")),
         };
-        let global = match &a[1] {
-            Val::Ptr(p) if p.space == Space::Sampler => p.id,
-            _ => return bail("only samplers declared in the shader are supported"),
+        let pointer = match &a[1] {
+            Val::Ptr(p) if p.space == Space::Sampler => *p,
+            _ => return bail(format!("'{name}' needs a sampler")),
         };
-        let init = *self.m.global_inits.get(&global).ok_or_else(|| ExecError("sampler without a value".into()))?;
-        let state = self.eval_const(init)?;
-        let bits = state.components().and_then(|c| c.first()).and_then(Val::as_u64).ok_or_else(|| ExecError("unreadable sampler value".into()))?;
-        let sampler = SamplerState::decode(bits)?;
+        // `off` 1 marks a `[[sampler(n)]]` argument, 0 a sampler declared in the shader
+        let sampler = if pointer.off == 1 {
+            *bufs.samplers.get(&pointer.id).ok_or_else(|| ExecError(format!("no sampler is bound at index {}", pointer.id)))?
+        } else {
+            let init = *self.m.global_inits.get(&pointer.id).ok_or_else(|| ExecError("sampler without a value".into()))?;
+            let state = self.eval_const(init)?;
+            let bits = state.components().and_then(|c| c.first()).and_then(Val::as_u64).ok_or_else(|| ExecError("unreadable sampler value".into()))?;
+            SamplerDescriptor::decode(bits)?
+        };
 
         let pair = |v: &Val| -> Res<[f32; 2]> {
             match floats(v)?[..] {
@@ -1498,9 +1669,6 @@ impl<'a> Exec<'a> {
             // the third argument is 1 in every sample seen
             if a[2].as_u64() != Some(1) {
                 return Err(unsupported());
-            }
-            if !sampler.compare_less_equal {
-                return bail("the sampler has no compare function");
             }
             Some(float(&a[4])?)
         } else {

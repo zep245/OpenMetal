@@ -128,7 +128,7 @@ fn the_depth_test_compares_and_writes() {
     let s = setup();
     let target = s.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
     let depth = s.device.new_texture_2d(PixelFormat::Depth32Float, 8, 8).unwrap();
-    let state = |compare, write| s.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: compare, depth_write_enabled: write });
+    let state = |compare, write| s.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: compare, depth_write_enabled: write, ..Default::default() });
     // each draw puts the triangle (z = 0) at the depth `znear`, so its depth is that number
     let viewport = |znear: f64| Viewport { origin_x: 0.0, origin_y: 0.0, width: 8.0, height: 8.0, znear, zfar: 1.0 };
     let cb = s.queue.new_command_buffer();
@@ -220,7 +220,7 @@ fn several_colour_attachments_and_a_depth_output() {
         let mut e = cb.new_render_command_encoder_with_descriptor(&desc).unwrap();
         e.set_render_pipeline_state(&pipeline);
         e.set_front_facing_winding(winding);
-        e.set_depth_stencil_state(&s.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: true }));
+        e.set_depth_stencil_state(&s.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: true, ..Default::default() }));
         e.set_viewport(Viewport { origin_x: 0.0, origin_y: 0.0, width: 8.0, height: 8.0, znear: 0.4, zfar: 1.0 });
         e.draw_triangles(0, 3).unwrap();
         e.end_encoding();
@@ -337,6 +337,7 @@ fn pipeline_with(s: &Setup, colors: Vec<RenderPipelineColorAttachmentDescriptor>
         vertex_function: Some(library.new_function("vs").unwrap()),
         fragment_function: Some(library.new_function("fs").unwrap()),
         color_attachments: colors,
+        ..Default::default()
     };
     s.device.new_render_pipeline_state_with_descriptor(&descriptor).unwrap()
 }
@@ -523,6 +524,7 @@ fn each_attachment_has_its_own_blend_state() {
         vertex_function: Some(vs_lib.new_function("vs").unwrap()),
         fragment_function: Some(fs_lib.new_function("fs_outputs").unwrap()),
         color_attachments: vec![RenderPipelineColorAttachmentDescriptor::default(), add(BlendFactor::One, BlendFactor::One)],
+        ..Default::default()
     };
     let pipeline = s.device.new_render_pipeline_state_with_descriptor(&descriptor).unwrap();
     let c0 = s.device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
@@ -550,6 +552,7 @@ fn pipeline_descriptors_are_checked() {
         vertex_function: vertex.then(|| library.new_function("vs").unwrap()),
         fragment_function: fragment.then(|| library.new_function("fs").unwrap()),
         color_attachments: vec![RenderPipelineColorAttachmentDescriptor::default(); colors],
+        ..Default::default()
     };
     assert!(s.device.new_render_pipeline_state_with_descriptor(&with(1, true, true)).is_ok());
     assert!(s.device.new_render_pipeline_state_with_descriptor(&with(8, true, true)).is_ok());
@@ -711,7 +714,7 @@ fn geo() -> Geo {
     let vs_lib = device.new_library_with_data(include_bytes!("data/samples/10_packed_and_instances.metallib")).unwrap();
     let fs_lib = device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
     let make = |colors: Vec<RenderPipelineColorAttachmentDescriptor>| {
-        let d = RenderPipelineDescriptor { vertex_function: Some(vs_lib.new_function("vs_inst").unwrap()), fragment_function: Some(fs_lib.new_function("fs").unwrap()), color_attachments: colors };
+        let d = RenderPipelineDescriptor { vertex_function: Some(vs_lib.new_function("vs_inst").unwrap()), fragment_function: Some(fs_lib.new_function("fs").unwrap()), color_attachments: colors, ..Default::default() };
         device.new_render_pipeline_state_with_descriptor(&d).unwrap()
     };
     let additive = make(vec![add(BlendFactor::One, BlendFactor::One)]);
@@ -825,7 +828,7 @@ fn a_line_is_interpolated_along_its_length() {
     let cb = g.queue.new_command_buffer();
     let mut e = cb.new_render_command_encoder_with_descriptor(&pass).unwrap();
     e.set_render_pipeline_state(&g.plain);
-    e.set_depth_stencil_state(&g.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: true }));
+    e.set_depth_stencil_state(&g.device.new_depth_stencil_state(&DepthStencilDescriptor { depth_compare: Compare::Always, depth_write_enabled: true, ..Default::default() }));
     e.set_vertex_buffer(&off, 0, 0).unwrap();
     e.set_vertex_buffer(&pos, 0, 1).unwrap();
     e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap();
