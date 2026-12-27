@@ -63,9 +63,21 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 ## A pure Metal interface
 
-`objc/` holds `Metal/Metal.h` and its classes in Objective-C, on top of the Rust core. It covers
-the basic compute path on the CPU. Next: more of compute, then render, then a GPU driver
-underneath.
+Goals: drivers for hardware macOS does not support, and Mac apps on an XNU-based OS. Running Mac
+apps on Linux is a later, optional goal; the SPIR-V translator is kept for it.
+
+`objc/` holds `Metal/Metal.h` and its classes in Objective-C, on top of the Rust core. It runs on
+the CPU. The `Metal API` workflow builds the programs in `objc/examples` against OpenMetal and
+against Apple's Metal and compares their output.
+
+1. ~~Basic compute~~ (done).
+2. ~~Textures, threadgroup memory, blit buffer copy and fill, loading libraries~~ (done).
+3. Basic drawing: render pipeline, one colour attachment, vertex and fragment buffers, textures,
+   samplers, `drawPrimitives:` (written; done when the workflow passes).
+4. Rest of drawing: indexed and instanced draws, `setVertexBytes:`, depth and stencil, blending,
+   vertex descriptors, several colour attachments.
+5. A real `Metal.framework` bundle that apps can link to.
+6. A GPU driver underneath, for one GPU first.
 
 ## Not in this repository
 

@@ -44,6 +44,7 @@ typedef NS_ENUM(NSUInteger, MTLPixelFormat) {
 typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
     MTLTextureUsageShaderRead = 1,
     MTLTextureUsageShaderWrite = 2,
+    MTLTextureUsageRenderTarget = 4,
 };
 
 @interface MTLTextureDescriptor : NSObject <NSCopying>
@@ -55,6 +56,85 @@ typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
 @property NSUInteger width;
 @property NSUInteger height;
 @property MTLTextureUsage usage;
+@end
+
+typedef struct {
+    double red, green, blue, alpha;
+} MTLClearColor;
+
+static inline MTLClearColor MTLClearColorMake(double red, double green, double blue, double alpha) {
+    MTLClearColor c = {red, green, blue, alpha};
+    return c;
+}
+
+typedef NS_ENUM(NSUInteger, MTLPrimitiveType) {
+    MTLPrimitiveTypePoint = 0,
+    MTLPrimitiveTypeLine = 1,
+    MTLPrimitiveTypeLineStrip = 2,
+    MTLPrimitiveTypeTriangle = 3,
+    MTLPrimitiveTypeTriangleStrip = 4,
+};
+
+typedef NS_ENUM(NSUInteger, MTLLoadAction) {
+    MTLLoadActionDontCare = 0,
+    MTLLoadActionLoad = 1,
+    MTLLoadActionClear = 2,
+};
+
+typedef NS_ENUM(NSUInteger, MTLStoreAction) {
+    MTLStoreActionDontCare = 0,
+    MTLStoreActionStore = 1,
+};
+
+typedef NS_ENUM(NSUInteger, MTLSamplerMinMagFilter) {
+    MTLSamplerMinMagFilterNearest = 0,
+    MTLSamplerMinMagFilterLinear = 1,
+};
+
+typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
+    MTLSamplerAddressModeClampToEdge = 0,
+    MTLSamplerAddressModeRepeat = 2,
+    MTLSamplerAddressModeMirrorRepeat = 3,
+    MTLSamplerAddressModeClampToZero = 4,
+};
+
+@protocol MTLTexture, MTLFunction;
+
+@interface MTLSamplerDescriptor : NSObject
+@property MTLSamplerMinMagFilter minFilter;
+@property MTLSamplerMinMagFilter magFilter;
+@property MTLSamplerAddressMode sAddressMode;
+@property MTLSamplerAddressMode tAddressMode;
+@end
+
+@interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
+@property MTLPixelFormat pixelFormat;
+@end
+
+@interface MTLRenderPipelineColorAttachmentDescriptorArray : NSObject
+- (MTLRenderPipelineColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
+@end
+
+@interface MTLRenderPipelineDescriptor : NSObject
+@property (strong, nullable) id<MTLFunction> vertexFunction;
+@property (strong, nullable) id<MTLFunction> fragmentFunction;
+@property (readonly) MTLRenderPipelineColorAttachmentDescriptorArray *colorAttachments;
+@end
+
+@interface MTLRenderPassColorAttachmentDescriptor : NSObject
+@property (strong, nullable) id<MTLTexture> texture;
+@property MTLLoadAction loadAction;
+@property MTLStoreAction storeAction;
+@property MTLClearColor clearColor;
+@end
+
+@interface MTLRenderPassColorAttachmentDescriptorArray : NSObject
+- (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
+@end
+
+@interface MTLRenderPassDescriptor : NSObject
++ (MTLRenderPassDescriptor *)renderPassDescriptor;
+@property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
 @end
 
 typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
@@ -105,6 +185,23 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 @property (readonly) NSUInteger threadExecutionWidth;
 @end
 
+@protocol MTLSamplerState <NSObject>
+@end
+
+@protocol MTLRenderPipelineState <NSObject>
+@end
+
+@protocol MTLRenderCommandEncoder <NSObject>
+@property (copy, nullable) NSString *label;
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state;
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index;
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount;
+- (void)endEncoding;
+@end
+
 @protocol MTLComputeCommandEncoder <NSObject>
 @property (copy, nullable) NSString *label;
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state;
@@ -126,6 +223,7 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 @property (readonly, nullable) NSError *error;
 - (nullable id<MTLComputeCommandEncoder>)computeCommandEncoder;
 - (nullable id<MTLBlitCommandEncoder>)blitCommandEncoder;
+- (nullable id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor;
 - (void)addCompletedHandler:(MTLCommandBufferHandler)block;
 - (void)commit;
 - (void)waitUntilCompleted;
@@ -147,6 +245,8 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (nullable id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error;
 - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error;
 - (nullable id<MTLCommandQueue>)newCommandQueue;
+- (nullable id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error;
 @end
 
 FOUNDATION_EXTERN id<MTLDevice> _Nullable MTLCreateSystemDefaultDevice(void) NS_RETURNS_RETAINED;

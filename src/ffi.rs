@@ -55,7 +55,8 @@ macro_rules! free {
 
 free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, om_function_free: Function,
       om_pipeline_free: ComputePipelineState, om_queue_free: CommandQueue, om_command_buffer_free: CommandBuffer,
-      om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture);
+      om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture,
+      om_render_pipeline_free: RenderPipelineState, om_sampler_free: SamplerState);
 
 /// The message of the last failure on this thread.
 #[no_mangle]
@@ -248,5 +249,89 @@ pub unsafe extern "C" fn om_blit_fill(enc: *mut BlitCommandEncoder, buffer: *con
 /// Ends the encoder and frees it.
 #[no_mangle]
 pub unsafe extern "C" fn om_blit_end(enc: *mut BlitCommandEncoder) {
+    (*Box::from_raw(enc)).end_encoding();
+}
+
+// -------------------------------------------------------------------- render
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_pipeline_new(device: *const Device, vertex: *const Function, fragment: *const Function) -> *mut RenderPipelineState {
+    or_null((*device).new_render_pipeline_state(&*vertex, &*fragment))
+}
+
+/// The filters are Apple's numbers (0 nearest, 1 linear), and so are the address modes
+/// (0 clamp to edge, 2 repeat, 3 mirror repeat, 4 clamp to zero).
+#[no_mangle]
+pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u32, s: u32, t: u32) -> *mut SamplerState {
+    let filter = |v| if v == 1 { SamplerMinMagFilter::Linear } else { SamplerMinMagFilter::Nearest };
+    let address = |v| match v {
+        0 => Some(SamplerAddressMode::ClampToEdge),
+        2 => Some(SamplerAddressMode::Repeat),
+        3 => Some(SamplerAddressMode::MirrorRepeat),
+        4 => Some(SamplerAddressMode::ClampToZero),
+        _ => None,
+    };
+    let (Some(s), Some(t)) = (address(s), address(t)) else {
+        set_error("this sampler address mode is not supported yet");
+        return null_mut();
+    };
+    let descriptor = SamplerDescriptor { min_filter: filter(min), mag_filter: filter(mag), s_address_mode: s, t_address_mode: t, ..Default::default() };
+    boxed((*device).new_sampler_state(&descriptor))
+}
+
+/// One colour attachment: `clear` points at four values to clear with, or is null to keep the
+/// texture's contents.
+#[no_mangle]
+pub unsafe extern "C" fn om_render_new(cb: *const CommandBuffer, target: *const Texture, clear: *const f32) -> *mut RenderCommandEncoder {
+    let clear_color = (!clear.is_null()).then(|| [*clear, *clear.add(1), *clear.add(2), *clear.add(3)]);
+    let attachment = ColorAttachment { texture: (*target).clone(), clear_color };
+    let descriptor = RenderPassDescriptor { colors: vec![Some(attachment)], ..Default::default() };
+    or_null((*cb).new_render_command_encoder_with_descriptor(&descriptor))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_pipeline(enc: *mut RenderCommandEncoder, pipeline: *const RenderPipelineState) {
+    (*enc).set_render_pipeline_state(&*pipeline);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_buffer(enc: *mut RenderCommandEncoder, buffer: *const Buffer, offset: usize, index: u32, fragment: bool) -> bool {
+    if fragment {
+        check((*enc).set_fragment_buffer(&*buffer, offset, index))
+    } else {
+        check((*enc).set_vertex_buffer(&*buffer, offset, index))
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_texture(enc: *mut RenderCommandEncoder, texture: *const Texture, index: u32) -> bool {
+    check((*enc).set_fragment_texture(&*texture, index))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_sampler(enc: *mut RenderCommandEncoder, sampler: *const SamplerState, index: u32) -> bool {
+    check((*enc).set_fragment_sampler_state(&*sampler, index))
+}
+
+/// `primitive` is Apple's `MTLPrimitiveType` number.
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw(enc: *mut RenderCommandEncoder, primitive: u32, start: u32, count: u32) -> bool {
+    let primitive = match primitive {
+        0 => PrimitiveType::Point,
+        1 => PrimitiveType::Line,
+        2 => PrimitiveType::LineStrip,
+        3 => PrimitiveType::Triangle,
+        4 => PrimitiveType::TriangleStrip,
+        _ => {
+            set_error("unknown primitive type");
+            return false;
+        }
+    };
+    check((*enc).draw_primitives(primitive, start, count))
+}
+
+/// Ends the encoder and frees it.
+#[no_mangle]
+pub unsafe extern "C" fn om_render_end(enc: *mut RenderCommandEncoder) {
     (*Box::from_raw(enc)).end_encoding();
 }

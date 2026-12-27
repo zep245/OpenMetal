@@ -69,6 +69,73 @@ extern void om_blit_end(void *);
 }
 @end
 
+extern void *om_render_pipeline_new(const void *, const void *, const void *);
+extern void om_render_pipeline_free(void *);
+extern void *om_sampler_new(const void *, uint32_t, uint32_t, uint32_t, uint32_t);
+extern void om_sampler_free(void *);
+extern void *om_render_new(const void *, const void *, const float *);
+extern void om_render_set_pipeline(void *, const void *);
+extern bool om_render_set_buffer(void *, const void *, size_t, uint32_t, bool);
+extern bool om_render_set_texture(void *, const void *, uint32_t);
+extern bool om_render_set_sampler(void *, const void *, uint32_t);
+extern bool om_render_draw(void *, uint32_t, uint32_t, uint32_t);
+extern void om_render_end(void *);
+
+@implementation MTLSamplerDescriptor
+@end
+
+@implementation MTLRenderPipelineColorAttachmentDescriptor
+@end
+
+// Only attachment 0 is supported so far.
+static void OMFirstOnly(NSUInteger index) {
+    if (index != 0) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: only colour attachment 0 is supported by this interface yet"];
+}
+
+@implementation MTLRenderPipelineColorAttachmentDescriptorArray {
+    MTLRenderPipelineColorAttachmentDescriptor *_first;
+}
+- (instancetype)init {
+    if ((self = [super init])) _first = [MTLRenderPipelineColorAttachmentDescriptor new];
+    return self;
+}
+- (MTLRenderPipelineColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index {
+    OMFirstOnly(index);
+    return _first;
+}
+@end
+
+@implementation MTLRenderPipelineDescriptor
+- (instancetype)init {
+    if ((self = [super init])) _colorAttachments = [MTLRenderPipelineColorAttachmentDescriptorArray new];
+    return self;
+}
+@end
+
+@implementation MTLRenderPassColorAttachmentDescriptor
+@end
+
+@implementation MTLRenderPassColorAttachmentDescriptorArray {
+    MTLRenderPassColorAttachmentDescriptor *_first;
+}
+- (instancetype)init {
+    if ((self = [super init])) _first = [MTLRenderPassColorAttachmentDescriptor new];
+    return self;
+}
+- (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index {
+    OMFirstOnly(index);
+    return _first;
+}
+@end
+
+@implementation MTLRenderPassDescriptor
++ (MTLRenderPassDescriptor *)renderPassDescriptor { return [MTLRenderPassDescriptor new]; }
+- (instancetype)init {
+    if ((self = [super init])) _colorAttachments = [MTLRenderPassColorAttachmentDescriptorArray new];
+    return self;
+}
+@end
+
 static NSError *OMError(void) {
     NSString *text = [NSString stringWithUTF8String:om_last_error()] ?: @"unknown error";
     return [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : text}];
@@ -172,6 +239,24 @@ static void OMRequire(bool ok) {
 - (void)dealloc { om_pipeline_free(_core); }
 @end
 
+@interface OMSampler : NSObject <MTLSamplerState> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMSampler
+- (void)dealloc { om_sampler_free(_core); }
+@end
+
+@interface OMRenderPipeline : NSObject <MTLRenderPipelineState> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMRenderPipeline
+- (void)dealloc { om_render_pipeline_free(_core); }
+@end
+
 @interface OMCommandBuffer : NSObject <MTLCommandBuffer> {
   @public
     void *_core;
@@ -256,6 +341,44 @@ static void OMRequire(bool ok) {
 - (void)dealloc { [self endEncoding]; }
 @end
 
+@interface OMRender : NSObject <MTLRenderCommandEncoder> {
+  @public
+    void *_core;
+    OMCommandBuffer *_buffer;
+}
+@end
+@implementation OMRender
+@synthesize label = _label;
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
+    om_render_set_pipeline(_core, ((OMRenderPipeline *)state)->_core);
+}
+- (void)bind:(id<MTLBuffer>)buffer offset:(NSUInteger)offset index:(NSUInteger)index fragment:(bool)fragment {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_render_set_buffer(_core, b->_core, offset, (uint32_t)index, fragment));
+    [_buffer->_used addObject:b];
+}
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    [self bind:buffer offset:offset index:index fragment:false];
+}
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    [self bind:buffer offset:offset index:index fragment:true];
+}
+- (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
+    OMRequire(om_render_set_texture(_core, ((OMTexture *)texture)->_core, (uint32_t)index));
+}
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {
+    OMRequire(om_render_set_sampler(_core, ((OMSampler *)sampler)->_core, (uint32_t)index));
+}
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount {
+    OMRequire(om_render_draw(_core, (uint32_t)primitiveType, (uint32_t)vertexStart, (uint32_t)vertexCount));
+}
+- (void)endEncoding {
+    if (_core) om_render_end(_core);
+    _core = NULL;
+}
+- (void)dealloc { [self endEncoding]; }
+@end
+
 @implementation OMCommandBuffer
 @synthesize label = _label;
 - (MTLCommandBufferStatus)status { return _status; }
@@ -272,6 +395,19 @@ static void OMRequire(bool ok) {
     void *core = om_blit_new(_core);
     if (!core) return nil;
     OMBlit *e = [OMBlit new];
+    e->_core = core;
+    e->_buffer = self;
+    return e;
+}
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor {
+    MTLRenderPassColorAttachmentDescriptor *color = descriptor.colorAttachments[0];
+    OMTexture *target = (OMTexture *)color.texture;
+    if (!target) return nil;
+    MTLClearColor c = color.clearColor;
+    float clear[4] = {(float)c.red, (float)c.green, (float)c.blue, (float)c.alpha};
+    void *core = om_render_new(_core, target->_core, color.loadAction == MTLLoadActionClear ? clear : NULL);
+    if (!core) return nil;
+    OMRender *e = [OMRender new];
     e->_core = core;
     e->_buffer = self;
     return e;
@@ -373,6 +509,25 @@ static void OMRequire(bool ok) {
         default: t->_bytesPerPixel = 4; break;
     }
     return t;
+}
+- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
+    void *core = om_sampler_new(_core, (uint32_t)descriptor.minFilter, (uint32_t)descriptor.magFilter,
+                                (uint32_t)descriptor.sAddressMode, (uint32_t)descriptor.tAddressMode);
+    if (!core) return nil;
+    OMSampler *s = [OMSampler new];
+    s->_core = core;
+    return s;
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error {
+    OMFunction *vertex = (OMFunction *)descriptor.vertexFunction, *fragment = (OMFunction *)descriptor.fragmentFunction;
+    void *core = vertex && fragment ? om_render_pipeline_new(_core, vertex->_core, fragment->_core) : NULL;
+    if (!core) {
+        if (error) *error = vertex && fragment ? OMError() : [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : @"both a vertex and a fragment function are needed"}];
+        return nil;
+    }
+    OMRenderPipeline *p = [OMRenderPipeline new];
+    p->_core = core;
+    return p;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error {
     void *core = om_pipeline_new(_core, ((OMFunction *)function)->_core);
