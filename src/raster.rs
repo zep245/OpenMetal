@@ -8,7 +8,7 @@
 //! multisampling.
 
 use crate::cpu::{fragment_outputs, run_function, run_quad, BufferSpace, ExecError, Res, TextureData, ThreadCtx, Val};
-use crate::ir::{EntryPoint, IoItem, Module};
+use crate::ir::{EntryPoint, IoItem, Module, Type};
 use std::collections::HashMap;
 
 /// One shader stage of a draw.
@@ -46,6 +46,11 @@ impl VertexFormat {
             Float3 => 12,
             Float4 => 16,
         }
+    }
+
+    /// Does the format hold floating-point values (also normalized ones) rather than integers?
+    pub fn is_float(self) -> bool {
+        !matches!(self, VertexFormat::UChar4 | VertexFormat::Int | VertexFormat::UInt)
     }
 
     /// The four components, missing ones filled with 0, 0, 0, 1.
@@ -495,7 +500,7 @@ fn fetch_attributes(stage: &StageInput, descriptor: &VertexDescriptor, id: u32, 
     let mut out = HashMap::new();
     for (&location, a) in &descriptor.attributes {
         let layout = descriptor.layouts.get(&a.buffer_index).copied().unwrap_or_default();
-        if layout.stride == 0 {
+        if layout.stride == 0 && layout.step_function != VertexStepFunction::Constant {
             return err(format!("the vertex descriptor has no stride for buffer {}", a.buffer_index));
         }
         let rate = layout.step_rate.max(1);
@@ -510,9 +515,96 @@ fn fetch_attributes(stage: &StageInput, descriptor: &VertexDescriptor, id: u32, 
         let start = (index as usize).checked_mul(layout.stride).and_then(|n| n.checked_add(base)).and_then(|n| n.checked_add(a.offset));
         let bytes = start.and_then(|s| data.get(s..s.checked_add(a.format.size())?));
         let bytes = bytes.ok_or_else(|| ExecError(format!("vertex attribute {location} of vertex {index} is outside buffer {}", a.buffer_index)))?;
-        out.insert(location, a.format.read(bytes));
+        let value = a.format.read(bytes);
+        let value = match attribute_inputs(stage.module, stage.entry).into_iter().find(|(_, n, _)| *n == location) {
+            Some((_, _, ty)) => adapt_attribute(stage.module, ty, value, location)?,
+            None => value,
+        };
+        out.insert(location, value);
     }
     Ok(out)
+}
+
+/// The type of each `[[attribute(n)]]` argument of a vertex function: (argument number, attribute, type).
+fn attribute_inputs(module: &Module, entry: &EntryPoint) -> Vec<(usize, u32, crate::ir::TypeId)> {
+    let f = &module.functions[entry.function];
+    entry
+        .inputs
+        .iter()
+        .filter(|i| i.kind() == Some("air.vertex_input"))
+        .filter_map(|i| {
+            let arg = i.first_int()? as usize;
+            let attribute = i.ints().get(1).copied().unwrap_or(0) as u32;
+            Some((arg, attribute, f.values.get(arg)?.ty))
+        })
+        .collect()
+}
+
+/// The element type of a scalar or vector type.
+fn scalar_of(module: &Module, ty: crate::ir::TypeId) -> Option<&Type> {
+    match module.ty(ty) {
+        Type::Vector { elem, .. } => Some(module.ty(*elem)),
+        t @ (Type::Float | Type::Half | Type::Int(_)) => Some(t),
+        _ => None,
+    }
+}
+
+/// A vertex format's four components (the missing ones already filled with 0, 0, 0, 1) as the type
+/// the shader declares: a scalar takes the first component, a vector the first `n`, and a `half`
+/// attribute holds halves.
+fn adapt_attribute(module: &Module, ty: crate::ir::TypeId, four: Val, location: u32) -> Res<Val> {
+    let comps = four.components().ok_or_else(|| ExecError("a vertex attribute is not a vector".into()))?;
+    let (count, elem) = match module.ty(ty) {
+        Type::Vector { n, elem } => (*n as usize, *elem),
+        _ => (0, ty),
+    };
+    if count > comps.len() {
+        return err(format!("attribute {location} has more than four components"));
+    }
+    let convert = |v: &Val| -> Res<Val> {
+        Ok(match (module.ty(elem), v) {
+            (Type::Float, Val::Float(x)) => Val::Float(*x),
+            (Type::Half, Val::Float(x)) => Val::Half(*x),
+            (Type::Int(bits), Val::Int { v, .. }) => Val::Int { bits: *bits, v: *v & if *bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 } },
+            _ => return err(format!("attribute {location}: the vertex format does not match the type of the shader's attribute")),
+        })
+    };
+    if count == 0 {
+        convert(&comps[0])
+    } else {
+        Ok(Val::Vec(comps[..count].iter().map(convert).collect::<Res<Vec<_>>>()?))
+    }
+}
+
+/// Check, when a pipeline is made, that a vertex descriptor can feed the vertex function: every
+/// `[[attribute(n)]]` has an attribute whose buffer has a layout, the format fits in the stride, a
+/// per-instance step has a rate, and float formats go with float types and integer formats with
+/// integer types.
+pub fn check_vertex_descriptor(module: &Module, entry: &EntryPoint, desc: Option<&VertexDescriptor>) -> Result<(), String> {
+    let inputs = attribute_inputs(module, entry);
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let desc = desc.ok_or_else(|| "the vertex function reads [[stage_in]] attributes, so the pipeline needs a vertex descriptor".to_string())?;
+    for (_, n, ty) in inputs {
+        let a = desc.attributes.get(&n).ok_or_else(|| format!("the vertex descriptor has no attribute {n}"))?;
+        let layout = desc.layouts.get(&a.buffer_index).ok_or_else(|| format!("attribute {n} uses buffer {}, which has no layout", a.buffer_index))?;
+        if layout.step_function != VertexStepFunction::Constant && layout.stride < a.offset + a.format.size() {
+            return Err(format!("attribute {n} ({} bytes at offset {}) does not fit in the stride {} of buffer {}", a.format.size(), a.offset, layout.stride, a.buffer_index));
+        }
+        if layout.step_function == VertexStepFunction::PerInstance && layout.step_rate == 0 {
+            return Err(format!("buffer {} steps per instance with a rate of 0", a.buffer_index));
+        }
+        let shader_float = match scalar_of(module, ty) {
+            Some(Type::Float) | Some(Type::Half) => true,
+            Some(Type::Int(_)) => false,
+            _ => return Err(format!("attribute {n} has a type that cannot be read from a buffer")),
+        };
+        if shader_float != a.format.is_float() {
+            return Err(format!("attribute {n}: the format {:?} does not match the type of the shader's attribute", a.format));
+        }
+    }
+    Ok(())
 }
 
 fn shade_vertex(stage: &mut StageInput, id: u32, instance: u32, base_instance: u32) -> Res<Vertex> {

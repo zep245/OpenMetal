@@ -344,6 +344,7 @@ impl Device {
         colors[..descriptor.color_attachments.len()].copy_from_slice(&descriptor.color_attachments);
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
+        raster::check_vertex_descriptor(&vertex.0, &vertex.1, descriptor.vertex_descriptor.as_ref()).map_err(Error::Pipeline)?;
         Ok(RenderPipelineState { inner: Arc::new(RenderInner { sample_count: descriptor.raster_sample_count.max(1), vertex_descriptor: descriptor.vertex_descriptor.clone(), vertex, fragment, colors }) })
     }
 
