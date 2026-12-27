@@ -7,6 +7,8 @@ description = "OpenMetal: an open, clean-room implementation of the Metal API (r
 [lib]
 name = "openmetal"
 path = "src/lib.rs"
+# the static library is what the Objective-C layer in objc/ links against
+crate-type = ["rlib", "staticlib"]
 
 [[bin]]
 name = "metallib-info"

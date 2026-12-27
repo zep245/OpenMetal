@@ -1,0 +1,252 @@
+// The Metal classes, on top of the OpenMetal core (see src/ffi.rs). Build with ARC.
+//
+// Shared buffers: `contents` is memory owned here. It is copied into the core when a command
+// buffer that uses it is committed, and copied back when that command buffer has run. So unlike
+// Apple's Metal, the CPU must not change a buffer between encoding work and `commit` expecting
+// an older value, and it sees results only after `commit` returns.
+#import <Metal/Metal.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+extern const char *om_last_error(void);
+extern void *om_device_create(void);
+extern void om_device_free(void *);
+extern void *om_buffer_new(const void *, size_t);
+extern void om_buffer_free(void *);
+extern bool om_buffer_write(const void *, const void *, size_t);
+extern bool om_buffer_read(const void *, void *, size_t);
+extern void *om_library_new(const void *, const void *, size_t);
+extern void om_library_free(void *);
+extern void *om_function_new(const void *, const char *);
+extern void om_function_free(void *);
+extern void *om_pipeline_new(const void *, const void *);
+extern void om_pipeline_free(void *);
+extern uint64_t om_pipeline_max_threads(const void *);
+extern uint64_t om_pipeline_execution_width(const void *);
+extern void *om_queue_new(const void *);
+extern void om_queue_free(void *);
+extern void *om_command_buffer_new(const void *);
+extern void om_command_buffer_free(void *);
+extern bool om_command_buffer_commit(const void *);
+extern void *om_encoder_new(const void *);
+extern void om_encoder_set_pipeline(void *, const void *);
+extern bool om_encoder_set_buffer(void *, const void *, size_t, uint32_t);
+extern bool om_encoder_set_bytes(void *, const void *, size_t, uint32_t);
+extern bool om_encoder_dispatch(void *, const uint64_t *, const uint64_t *, bool);
+extern void om_encoder_end(void *);
+
+static NSError *OMError(void) {
+    NSString *text = [NSString stringWithUTF8String:om_last_error()] ?: @"unknown error";
+    return [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : text}];
+}
+
+// Wrong API use stops the program, as Metal's validation does.
+static void OMRequire(bool ok) {
+    if (!ok) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: %s", om_last_error()];
+}
+
+@interface OMBuffer : NSObject <MTLBuffer> {
+  @public
+    void *_core;
+    void *_contents;
+    NSUInteger _length;
+}
+@end
+@implementation OMBuffer
+@synthesize label = _label;
+- (NSUInteger)length { return _length; }
+- (void *)contents { return _contents; }
+- (void)dealloc {
+    om_buffer_free(_core);
+    free(_contents);
+}
+@end
+
+@interface OMFunction : NSObject <MTLFunction> {
+  @public
+    void *_core;
+    NSString *_name;
+}
+@end
+@implementation OMFunction
+- (NSString *)name { return _name; }
+- (void)dealloc { om_function_free(_core); }
+@end
+
+@interface OMLibrary : NSObject <MTLLibrary> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMLibrary
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name {
+    void *core = om_function_new(_core, name.UTF8String);
+    if (!core) return nil;
+    OMFunction *f = [OMFunction new];
+    f->_core = core;
+    f->_name = [name copy];
+    return f;
+}
+- (void)dealloc { om_library_free(_core); }
+@end
+
+@interface OMPipeline : NSObject <MTLComputePipelineState> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMPipeline
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return (NSUInteger)om_pipeline_max_threads(_core); }
+- (NSUInteger)threadExecutionWidth { return (NSUInteger)om_pipeline_execution_width(_core); }
+- (void)dealloc { om_pipeline_free(_core); }
+@end
+
+@interface OMCommandBuffer : NSObject <MTLCommandBuffer> {
+  @public
+    void *_core;
+    NSMutableSet<OMBuffer *> *_used;
+    NSMutableArray<MTLCommandBufferHandler> *_handlers;
+    MTLCommandBufferStatus _status;
+    NSError *_error;
+}
+@end
+
+@interface OMEncoder : NSObject <MTLComputeCommandEncoder> {
+  @public
+    void *_core;
+    OMCommandBuffer *_buffer;
+}
+@end
+@implementation OMEncoder
+@synthesize label = _label;
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
+    om_encoder_set_pipeline(_core, ((OMPipeline *)state)->_core);
+}
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_encoder_set_buffer(_core, b ? b->_core : NULL, offset, (uint32_t)index));
+    if (b) [_buffer->_used addObject:b];
+}
+- (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
+    OMRequire(om_encoder_set_bytes(_core, bytes, length, (uint32_t)index));
+}
+- (void)dispatch:(MTLSize)grid group:(MTLSize)group inThreadgroups:(bool)inThreadgroups {
+    uint64_t a[3] = {grid.width, grid.height, grid.depth};
+    uint64_t b[3] = {group.width, group.height, group.depth};
+    OMRequire(om_encoder_dispatch(_core, a, b, inThreadgroups));
+}
+- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)group {
+    [self dispatch:threads group:group inThreadgroups:false];
+}
+- (void)dispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)group {
+    [self dispatch:threadgroups group:group inThreadgroups:true];
+}
+- (void)endEncoding {
+    if (_core) om_encoder_end(_core);
+    _core = NULL;
+}
+- (void)dealloc { [self endEncoding]; }
+@end
+
+@implementation OMCommandBuffer
+@synthesize label = _label;
+- (MTLCommandBufferStatus)status { return _status; }
+- (NSError *)error { return _error; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+    void *core = om_encoder_new(_core);
+    if (!core) return nil;
+    OMEncoder *e = [OMEncoder new];
+    e->_core = core;
+    e->_buffer = self;
+    return e;
+}
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block { [_handlers addObject:[block copy]]; }
+- (void)commit {
+    for (OMBuffer *b in _used) OMRequire(om_buffer_write(b->_core, b->_contents, b->_length));
+    bool ok = om_command_buffer_commit(_core);
+    if (!ok) _error = OMError();
+    for (OMBuffer *b in _used) OMRequire(om_buffer_read(b->_core, b->_contents, b->_length));
+    _status = ok ? MTLCommandBufferStatusCompleted : MTLCommandBufferStatusError;
+    for (MTLCommandBufferHandler handler in _handlers) handler(self);
+    [_handlers removeAllObjects];
+}
+- (void)waitUntilCompleted {
+    // the CPU device has finished by the time `commit` returns
+}
+- (void)dealloc { om_command_buffer_free(_core); }
+@end
+
+@interface OMQueue : NSObject <MTLCommandQueue> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMQueue
+@synthesize label = _label;
+- (id<MTLCommandBuffer>)commandBuffer {
+    OMCommandBuffer *cb = [OMCommandBuffer new];
+    cb->_core = om_command_buffer_new(_core);
+    cb->_used = [NSMutableSet set];
+    cb->_handlers = [NSMutableArray array];
+    return cb;
+}
+- (void)dealloc { om_queue_free(_core); }
+@end
+
+@interface OMDevice : NSObject <MTLDevice> {
+  @public
+    void *_core;
+}
+@end
+@implementation OMDevice
+- (NSString *)name { return @"OpenMetal CPU"; }
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
+    if (options != MTLResourceStorageModeShared) return nil;
+    void *core = om_buffer_new(_core, length);
+    if (!core) return nil;
+    OMBuffer *b = [OMBuffer new];
+    b->_core = core;
+    b->_length = length;
+    b->_contents = calloc(1, length ? length : 1);
+    return b->_contents ? b : nil;
+}
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options {
+    id<MTLBuffer> b = [self newBufferWithLength:length options:options];
+    if (b) memcpy(b.contents, pointer, length);
+    return b;
+}
+- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
+    if (!data) return nil;
+    void *core = om_library_new(_core, data.bytes, data.length);
+    if (!core) {
+        if (error) *error = OMError();
+        return nil;
+    }
+    OMLibrary *l = [OMLibrary new];
+    l->_core = core;
+    return l;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error {
+    void *core = om_pipeline_new(_core, ((OMFunction *)function)->_core);
+    if (!core) {
+        if (error) *error = OMError();
+        return nil;
+    }
+    OMPipeline *p = [OMPipeline new];
+    p->_core = core;
+    return p;
+}
+- (id<MTLCommandQueue>)newCommandQueue {
+    OMQueue *q = [OMQueue new];
+    q->_core = om_queue_new(_core);
+    return q;
+}
+- (void)dealloc { om_device_free(_core); }
+@end
+
+id<MTLDevice> MTLCreateSystemDefaultDevice(void) {
+    OMDevice *d = [OMDevice new];
+    d->_core = om_device_create();
+    return d;
+}

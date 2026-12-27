@@ -1,0 +1,30 @@
+name: Metal API
+
+# Builds one Objective-C Metal program against OpenMetal and against Apple's Metal,
+# and compares what they print. Runs only when you start it by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  compare:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and run with OpenMetal
+        run: |
+          sh objc/build.sh
+          out/add_arrays_openmetal | tee out/openmetal.txt
+
+      - name: Build and run with Apple's Metal
+        run: |
+          clang -fobjc-arc objc/examples/add_arrays.m -framework Foundation -framework Metal -o out/add_arrays_apple
+          status=0
+          out/add_arrays_apple > out/apple.txt || status=$?
+          if [ "$status" = 2 ]; then
+            echo "::warning::This runner has no Metal device, so there is nothing to compare with."
+          else
+            [ "$status" = 0 ]
+            diff out/apple.txt out/openmetal.txt
+            echo "Same output as Apple's Metal."
+          fi

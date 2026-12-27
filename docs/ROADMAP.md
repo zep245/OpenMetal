@@ -61,6 +61,12 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 9. **A C interface and C++ headers** so that programs written against Metal can
     be compiled against OpenMetal (similar in spirit to Apple's `metal-cpp`).
 
+## A pure Metal interface
+
+`objc/` holds `Metal/Metal.h` and its classes in Objective-C, on top of the Rust core. It covers
+the basic compute path on the CPU. Next: more of compute, then render, then a GPU driver
+underneath.
+
 ## Not in this repository
 
 - GPU backends (drivers). The backend boundary exists so they can be written

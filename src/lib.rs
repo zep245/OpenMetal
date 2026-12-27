@@ -15,6 +15,7 @@
 pub mod bitstream;
 pub mod cfg;
 pub mod cpu;
+pub mod ffi;
 pub mod ir;
 pub mod layout;
 pub mod metallib;
