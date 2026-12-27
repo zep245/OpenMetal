@@ -55,7 +55,7 @@ macro_rules! free {
 
 free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, om_function_free: Function,
       om_pipeline_free: ComputePipelineState, om_queue_free: CommandQueue, om_command_buffer_free: CommandBuffer,
-      om_encoder_free: ComputeCommandEncoder);
+      om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture);
 
 /// The message of the last failure on this thread.
 #[no_mangle]
@@ -177,4 +177,76 @@ pub unsafe extern "C" fn om_command_buffer_commit(cb: *const CommandBuffer) -> b
         None => set_error("the command buffer did not complete"),
     }
     false
+}
+
+// ------------------------------------------------------------------ textures
+
+/// `format` is Apple's `MTLPixelFormat` number.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, width: u32, height: u32) -> *mut Texture {
+    let format = match format {
+        10 => PixelFormat::R8Unorm,
+        55 => PixelFormat::R32Float,
+        70 => PixelFormat::Rgba8Unorm,
+        80 => PixelFormat::Bgra8Unorm,
+        115 => PixelFormat::Rgba16Float,
+        125 => PixelFormat::Rgba32Float,
+        other => {
+            set_error(format!("pixel format {other} is not supported by this interface yet"));
+            return null_mut();
+        }
+    };
+    or_null((*device).new_texture_2d(format, width, height))
+}
+
+/// Replace all of the texture's pixels; `length` must be its exact size, rows packed.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_write(texture: *const Texture, bytes: *const u8, length: usize) -> bool {
+    check((*texture).replace(std::slice::from_raw_parts(bytes, length)))
+}
+
+/// Copy all of the texture's pixels to `out`, which must be exactly their size.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_read(texture: *const Texture, out: *mut u8, length: usize) -> bool {
+    let bytes = (*texture).get_bytes();
+    if bytes.len() != length {
+        set_error("the size does not match the texture");
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, length);
+    true
+}
+
+/// `texture` may be null to unbind.
+#[no_mangle]
+pub unsafe extern "C" fn om_encoder_set_texture(enc: *mut ComputeCommandEncoder, texture: *const Texture, index: u32) -> bool {
+    check((*enc).set_texture(texture.as_ref(), index))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_encoder_set_threadgroup_memory(enc: *mut ComputeCommandEncoder, length: usize, index: u32) -> bool {
+    check((*enc).set_threadgroup_memory_length(length, index))
+}
+
+// ---------------------------------------------------------------------- blit
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_new(cb: *const CommandBuffer) -> *mut BlitCommandEncoder {
+    or_null((*cb).new_blit_command_encoder())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_copy(enc: *mut BlitCommandEncoder, src: *const Buffer, src_offset: usize, dst: *const Buffer, dst_offset: usize, size: usize) -> bool {
+    check((*enc).copy_from_buffer(&*src, src_offset, &*dst, dst_offset, size))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_fill(enc: *mut BlitCommandEncoder, buffer: *const Buffer, start: usize, length: usize, value: u8) -> bool {
+    check((*enc).fill_buffer(&*buffer, start, length, value))
+}
+
+/// Ends the encoder and frees it.
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_end(enc: *mut BlitCommandEncoder) {
+    (*Box::from_raw(enc)).end_encoding();
 }

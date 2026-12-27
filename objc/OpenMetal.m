@@ -35,6 +35,40 @@ extern bool om_encoder_set_bytes(void *, const void *, size_t, uint32_t);
 extern bool om_encoder_dispatch(void *, const uint64_t *, const uint64_t *, bool);
 extern void om_encoder_end(void *);
 
+extern void *om_texture_new(const void *, uint32_t, uint32_t, uint32_t);
+extern void om_texture_free(void *);
+extern bool om_texture_write(const void *, const void *, size_t);
+extern bool om_texture_read(const void *, void *, size_t);
+extern bool om_encoder_set_texture(void *, const void *, uint32_t);
+extern bool om_encoder_set_threadgroup_memory(void *, size_t, uint32_t);
+extern void *om_blit_new(const void *);
+extern bool om_blit_copy(void *, const void *, size_t, const void *, size_t, size_t);
+extern bool om_blit_fill(void *, const void *, size_t, size_t, uint8_t);
+extern void om_blit_end(void *);
+
+@implementation MTLTextureDescriptor
++ (MTLTextureDescriptor *)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pixelFormat
+                                                       width:(NSUInteger)width
+                                                      height:(NSUInteger)height
+                                                   mipmapped:(BOOL)mipmapped {
+    if (mipmapped) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: mipmapped textures are not supported by this interface yet"];
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.pixelFormat = pixelFormat;
+    d.width = width;
+    d.height = height;
+    d.usage = MTLTextureUsageShaderRead;
+    return d;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.pixelFormat = _pixelFormat;
+    d.width = _width;
+    d.height = _height;
+    d.usage = _usage;
+    return d;
+}
+@end
+
 static NSError *OMError(void) {
     NSString *text = [NSString stringWithUTF8String:om_last_error()] ?: @"unknown error";
     return [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : text}];
@@ -60,6 +94,43 @@ static void OMRequire(bool ok) {
     om_buffer_free(_core);
     free(_contents);
 }
+@end
+
+@interface OMTexture : NSObject <MTLTexture> {
+  @public
+    void *_core;
+    NSUInteger _width, _height, _bytesPerPixel;
+    MTLPixelFormat _pixelFormat;
+}
+@end
+@implementation OMTexture
+@synthesize label = _label;
+- (NSUInteger)width { return _width; }
+- (NSUInteger)height { return _height; }
+- (MTLPixelFormat)pixelFormat { return _pixelFormat; }
+// The core moves whole images, so a region is copied through a full-size one.
+- (void)copyRegion:(MTLRegion)region bytes:(uint8_t *)bytes bytesPerRow:(NSUInteger)bytesPerRow level:(NSUInteger)level write:(bool)write {
+    NSUInteger x = region.origin.x, y = region.origin.y, w = region.size.width, h = region.size.height;
+    if (level != 0 || region.origin.z != 0 || region.size.depth != 1 || x > _width || w > _width - x || y > _height || h > _height - y)
+        [NSException raise:NSInvalidArgumentException format:@"OpenMetal: the region is outside the texture"];
+    size_t row = _width * _bytesPerPixel;
+    NSMutableData *image = [NSMutableData dataWithLength:row * _height];
+    uint8_t *all = image.mutableBytes;
+    OMRequire(om_texture_read(_core, all, image.length));
+    for (NSUInteger i = 0; i < h; i++) {
+        uint8_t *inside = all + (y + i) * row + x * _bytesPerPixel;
+        if (write) memcpy(inside, bytes + i * bytesPerRow, w * _bytesPerPixel);
+        else memcpy(bytes + i * bytesPerRow, inside, w * _bytesPerPixel);
+    }
+    if (write) OMRequire(om_texture_write(_core, all, image.length));
+}
+- (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow {
+    [self copyRegion:region bytes:(uint8_t *)pixelBytes bytesPerRow:bytesPerRow level:level write:true];
+}
+- (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level {
+    [self copyRegion:region bytes:pixelBytes bytesPerRow:bytesPerRow level:level write:false];
+}
+- (void)dealloc { om_texture_free(_core); }
 @end
 
 @interface OMFunction : NSObject <MTLFunction> {
@@ -130,6 +201,13 @@ static void OMRequire(bool ok) {
 - (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
     OMRequire(om_encoder_set_bytes(_core, bytes, length, (uint32_t)index));
 }
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
+    OMTexture *t = (OMTexture *)texture;
+    OMRequire(om_encoder_set_texture(_core, t ? t->_core : NULL, (uint32_t)index));
+}
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
+    OMRequire(om_encoder_set_threadgroup_memory(_core, length, (uint32_t)index));
+}
 - (void)dispatch:(MTLSize)grid group:(MTLSize)group inThreadgroups:(bool)inThreadgroups {
     uint64_t a[3] = {grid.width, grid.height, grid.depth};
     uint64_t b[3] = {group.width, group.height, group.depth};
@@ -148,6 +226,36 @@ static void OMRequire(bool ok) {
 - (void)dealloc { [self endEncoding]; }
 @end
 
+@interface OMBlit : NSObject <MTLBlitCommandEncoder> {
+  @public
+    void *_core;
+    OMCommandBuffer *_buffer;
+}
+@end
+@implementation OMBlit
+@synthesize label = _label;
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+          sourceOffset:(NSUInteger)sourceOffset
+              toBuffer:(id<MTLBuffer>)destinationBuffer
+     destinationOffset:(NSUInteger)destinationOffset
+                  size:(NSUInteger)size {
+    OMBuffer *s = (OMBuffer *)sourceBuffer, *d = (OMBuffer *)destinationBuffer;
+    OMRequire(om_blit_copy(_core, s->_core, sourceOffset, d->_core, destinationOffset, size));
+    [_buffer->_used addObject:s];
+    [_buffer->_used addObject:d];
+}
+- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_blit_fill(_core, b->_core, range.location, range.length, value));
+    [_buffer->_used addObject:b];
+}
+- (void)endEncoding {
+    if (_core) om_blit_end(_core);
+    _core = NULL;
+}
+- (void)dealloc { [self endEncoding]; }
+@end
+
 @implementation OMCommandBuffer
 @synthesize label = _label;
 - (MTLCommandBufferStatus)status { return _status; }
@@ -156,6 +264,14 @@ static void OMRequire(bool ok) {
     void *core = om_encoder_new(_core);
     if (!core) return nil;
     OMEncoder *e = [OMEncoder new];
+    e->_core = core;
+    e->_buffer = self;
+    return e;
+}
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder {
+    void *core = om_blit_new(_core);
+    if (!core) return nil;
+    OMBlit *e = [OMBlit new];
     e->_core = core;
     e->_buffer = self;
     return e;
@@ -218,7 +334,22 @@ static void OMRequire(bool ok) {
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
     NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
     if (!data) return nil;
-    void *core = om_library_new(_core, data.bytes, data.length);
+    return [self libraryWithBytes:data.bytes length:data.length error:error];
+}
+- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
+    NSMutableData *all = [NSMutableData data];
+    dispatch_data_apply(data, ^bool(dispatch_data_t region, size_t offset, const void *bytes, size_t size) {
+        [all appendBytes:bytes length:size];
+        return true;
+    });
+    return [self libraryWithBytes:all.bytes length:all.length error:error];
+}
+- (id<MTLLibrary>)newDefaultLibrary {
+    NSURL *url = [[NSBundle mainBundle] URLForResource:@"default" withExtension:@"metallib"];
+    return url ? [self newLibraryWithURL:url error:NULL] : nil;
+}
+- (id<MTLLibrary>)libraryWithBytes:(const void *)bytes length:(NSUInteger)length error:(NSError **)error {
+    void *core = om_library_new(_core, bytes, length);
     if (!core) {
         if (error) *error = OMError();
         return nil;
@@ -226,6 +357,22 @@ static void OMRequire(bool ok) {
     OMLibrary *l = [OMLibrary new];
     l->_core = core;
     return l;
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    void *core = om_texture_new(_core, (uint32_t)descriptor.pixelFormat, (uint32_t)descriptor.width, (uint32_t)descriptor.height);
+    if (!core) return nil;
+    OMTexture *t = [OMTexture new];
+    t->_core = core;
+    t->_width = descriptor.width;
+    t->_height = descriptor.height;
+    t->_pixelFormat = descriptor.pixelFormat;
+    switch (descriptor.pixelFormat) {
+        case MTLPixelFormatR8Unorm: t->_bytesPerPixel = 1; break;
+        case MTLPixelFormatRGBA16Float: t->_bytesPerPixel = 8; break;
+        case MTLPixelFormatRGBA32Float: t->_bytesPerPixel = 16; break;
+        default: t->_bytesPerPixel = 4; break;
+    }
+    return t;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error {
     void *core = om_pipeline_new(_core, ((OMFunction *)function)->_core);

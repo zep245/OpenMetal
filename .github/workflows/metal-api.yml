@@ -14,17 +14,22 @@ jobs:
       - name: Build and run with OpenMetal
         run: |
           sh objc/build.sh
-          out/add_arrays_openmetal | tee out/openmetal.txt
+          for name in add_arrays compute_features; do
+            "out/${name}_openmetal" > "out/$name.openmetal.txt"
+            cat "out/$name.openmetal.txt"
+          done
 
       - name: Build and run with Apple's Metal
         run: |
-          clang -fobjc-arc objc/examples/add_arrays.m -framework Foundation -framework Metal -o out/add_arrays_apple
-          status=0
-          out/add_arrays_apple > out/apple.txt || status=$?
-          if [ "$status" = 2 ]; then
-            echo "::warning::This runner has no Metal device, so there is nothing to compare with."
-          else
-            [ "$status" = 0 ]
-            diff out/apple.txt out/openmetal.txt
-            echo "Same output as Apple's Metal."
-          fi
+          for name in add_arrays compute_features; do
+            clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal -o "out/${name}_apple"
+            status=0
+            "out/${name}_apple" > "out/$name.apple.txt" || status=$?
+            if [ "$status" = 2 ]; then
+              echo "::warning::This runner has no Metal device, so there is nothing to compare with."
+            else
+              [ "$status" = 0 ]
+              diff "out/$name.apple.txt" "out/$name.openmetal.txt"
+              echo "$name: same output as Apple's Metal."
+            fi
+          done
