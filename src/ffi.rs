@@ -22,7 +22,7 @@ fn boxed<T>(value: T) -> *mut T {
     Box::into_raw(Box::new(value))
 }
 
-fn or_null<T, E: std::fmt::Display>(result: Result<T, E>) -> *mut T {
+fn or_null<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> *mut T {
     match result {
         Ok(v) => boxed(v),
         Err(e) => {
@@ -32,7 +32,7 @@ fn or_null<T, E: std::fmt::Display>(result: Result<T, E>) -> *mut T {
     }
 }
 
-fn check<E: std::fmt::Display>(result: Result<(), E>) -> bool {
+fn check<E: std::fmt::Display>(result: std::result::Result<(), E>) -> bool {
     match result {
         Ok(()) => true,
         Err(e) => {
