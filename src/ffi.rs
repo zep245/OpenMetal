@@ -6,6 +6,7 @@
 
 use crate::runtime::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::ptr::null_mut;
 
@@ -56,7 +57,8 @@ macro_rules! free {
 free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, om_function_free: Function,
       om_pipeline_free: ComputePipelineState, om_queue_free: CommandQueue, om_command_buffer_free: CommandBuffer,
       om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture,
-      om_render_pipeline_free: RenderPipelineState, om_sampler_free: SamplerState);
+      om_render_pipeline_free: RenderPipelineState, om_sampler_free: SamplerState,
+      om_pipeline_desc_free: RenderPipelineDescriptor, om_pass_free: RenderPassDescriptor, om_depth_state_free: DepthStencilState);
 
 /// The message of the last failure on this thread.
 #[no_mangle]
@@ -192,6 +194,7 @@ pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, widt
         80 => PixelFormat::Bgra8Unorm,
         115 => PixelFormat::Rgba16Float,
         125 => PixelFormat::Rgba32Float,
+        252 => PixelFormat::Depth32Float,
         other => {
             set_error(format!("pixel format {other} is not supported by this interface yet"));
             return null_mut();
@@ -254,9 +257,144 @@ pub unsafe extern "C" fn om_blit_end(enc: *mut BlitCommandEncoder) {
 
 // -------------------------------------------------------------------- render
 
+/// The most colour attachments, vertex attributes or buffer slots this layer accepts.
+const MAX_SLOTS: u32 = 31;
+
 #[no_mangle]
-pub unsafe extern "C" fn om_render_pipeline_new(device: *const Device, vertex: *const Function, fragment: *const Function) -> *mut RenderPipelineState {
-    or_null((*device).new_render_pipeline_state(&*vertex, &*fragment))
+pub unsafe extern "C" fn om_pipeline_desc_new(vertex: *const Function, fragment: *const Function) -> *mut RenderPipelineDescriptor {
+    boxed(RenderPipelineDescriptor { vertex_function: Some((*vertex).clone()), fragment_function: Some((*fragment).clone()), ..Default::default() })
+}
+
+fn blend_factor(v: u32) -> Option<BlendFactor> {
+    use BlendFactor::*;
+    // in Apple's numbering order; the blend-colour factors are not offered yet
+    [Zero, One, SourceColor, OneMinusSourceColor, SourceAlpha, OneMinusSourceAlpha, DestinationColor,
+     OneMinusDestinationColor, DestinationAlpha, OneMinusDestinationAlpha, SourceAlphaSaturated].get(v as usize).copied()
+}
+
+fn blend_operation(v: u32) -> Option<BlendOperation> {
+    use BlendOperation::*;
+    [Add, Subtract, ReverseSubtract, Min, Max].get(v as usize).copied()
+}
+
+/// `state` is nine values: blending on, then source RGB, destination RGB, RGB operation, source
+/// alpha, destination alpha, alpha operation (Apple's numbers), then Apple's write mask.
+#[no_mangle]
+pub unsafe extern "C" fn om_pipeline_desc_color(d: *mut RenderPipelineDescriptor, index: u32, state: *const u32) -> bool {
+    let s = std::slice::from_raw_parts(state, 8);
+    let parts = (blend_factor(s[1]), blend_factor(s[2]), blend_operation(s[3]), blend_factor(s[4]), blend_factor(s[5]), blend_operation(s[6]));
+    let (Some(src_rgb), Some(dst_rgb), Some(op_rgb), Some(src_a), Some(dst_a), Some(op_a)) = parts else {
+        set_error("this blend factor or operation is not supported yet");
+        return false;
+    };
+    if index >= 8 {
+        set_error("a pipeline has at most 8 colour attachments");
+        return false;
+    }
+    let colors = &mut (*d).color_attachments;
+    while colors.len() <= index as usize {
+        colors.push(Default::default());
+    }
+    let mask = s[7];
+    colors[index as usize] = RenderPipelineColorAttachmentDescriptor {
+        blending_enabled: s[0] != 0,
+        source_rgb_blend_factor: src_rgb,
+        destination_rgb_blend_factor: dst_rgb,
+        rgb_blend_operation: op_rgb,
+        source_alpha_blend_factor: src_a,
+        destination_alpha_blend_factor: dst_a,
+        alpha_blend_operation: op_a,
+        write_mask: [mask & 8 != 0, mask & 4 != 0, mask & 2 != 0, mask & 1 != 0],
+    };
+    true
+}
+
+fn vertex_descriptor(d: &mut RenderPipelineDescriptor) -> &mut VertexDescriptor {
+    d.vertex_descriptor.get_or_insert_with(|| VertexDescriptor { attributes: HashMap::new(), layouts: HashMap::new() })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pipeline_desc_attribute(d: *mut RenderPipelineDescriptor, index: u32, format: u32, offset: usize, buffer_index: u32) -> bool {
+    let format = match format {
+        9 => VertexFormat::UChar4Normalized,
+        28 => VertexFormat::Float,
+        29 => VertexFormat::Float2,
+        30 => VertexFormat::Float3,
+        31 => VertexFormat::Float4,
+        32 => VertexFormat::Int,
+        36 => VertexFormat::UInt,
+        other => {
+            set_error(format!("vertex format {other} is not supported by this interface yet"));
+            return false;
+        }
+    };
+    if index >= MAX_SLOTS || buffer_index >= MAX_SLOTS {
+        set_error("vertex attribute or buffer index out of range");
+        return false;
+    }
+    vertex_descriptor(&mut *d).attributes.insert(index, VertexAttributeDescriptor { format, offset, buffer_index });
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pipeline_desc_layout(d: *mut RenderPipelineDescriptor, index: u32, stride: usize, step_function: u32, step_rate: u32) -> bool {
+    let step_function = match step_function {
+        0 => VertexStepFunction::Constant,
+        1 => VertexStepFunction::PerVertex,
+        2 => VertexStepFunction::PerInstance,
+        _ => {
+            set_error("this vertex step function is not supported yet");
+            return false;
+        }
+    };
+    if index >= MAX_SLOTS {
+        set_error("vertex buffer index out of range");
+        return false;
+    }
+    vertex_descriptor(&mut *d).layouts.insert(index, VertexBufferLayoutDescriptor { stride, step_function, step_rate });
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_pipeline_new(device: *const Device, d: *const RenderPipelineDescriptor) -> *mut RenderPipelineState {
+    or_null((*device).new_render_pipeline_state_with_descriptor(&*d))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_depth_state_new(device: *const Device, compare: u32, write: bool) -> *mut DepthStencilState {
+    use Compare::*;
+    let Some(depth_compare) = [Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always].get(compare as usize).copied() else {
+        set_error("unknown compare function");
+        return null_mut();
+    };
+    let descriptor = DepthStencilDescriptor { depth_compare, depth_write_enabled: write, ..Default::default() };
+    boxed((*device).new_depth_stencil_state(&descriptor))
+}
+
+#[no_mangle]
+pub extern "C" fn om_pass_new() -> *mut RenderPassDescriptor {
+    boxed(RenderPassDescriptor::default())
+}
+
+/// `clear` points at four values to clear with, or is null to keep the texture's contents.
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_color(p: *mut RenderPassDescriptor, index: u32, target: *const Texture, clear: *const f32) -> bool {
+    if index >= 8 {
+        set_error("a render pass has at most 8 colour attachments");
+        return false;
+    }
+    let clear_color = (!clear.is_null()).then(|| [*clear, *clear.add(1), *clear.add(2), *clear.add(3)]);
+    let colors = &mut (*p).colors;
+    while colors.len() <= index as usize {
+        colors.push(None);
+    }
+    colors[index as usize] = Some(ColorAttachment { texture: (*target).clone(), clear_color });
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_depth(p: *mut RenderPassDescriptor, target: *const Texture, clear: *const f32) {
+    (*p).set_depth_attachment(&*target, (!clear.is_null()).then(|| *clear));
 }
 
 /// The filters are Apple's numbers (0 nearest, 1 linear), and so are the address modes
@@ -279,14 +417,9 @@ pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u3
     boxed((*device).new_sampler_state(&descriptor))
 }
 
-/// One colour attachment: `clear` points at four values to clear with, or is null to keep the
-/// texture's contents.
 #[no_mangle]
-pub unsafe extern "C" fn om_render_new(cb: *const CommandBuffer, target: *const Texture, clear: *const f32) -> *mut RenderCommandEncoder {
-    let clear_color = (!clear.is_null()).then(|| [*clear, *clear.add(1), *clear.add(2), *clear.add(3)]);
-    let attachment = ColorAttachment { texture: (*target).clone(), clear_color };
-    let descriptor = RenderPassDescriptor { colors: vec![Some(attachment)], ..Default::default() };
-    or_null((*cb).new_render_command_encoder_with_descriptor(&descriptor))
+pub unsafe extern "C" fn om_render_new(cb: *const CommandBuffer, pass: *const RenderPassDescriptor) -> *mut RenderCommandEncoder {
+    or_null((*cb).new_render_command_encoder_with_descriptor(&*pass))
 }
 
 #[no_mangle]
@@ -313,20 +446,24 @@ pub unsafe extern "C" fn om_render_set_sampler(enc: *mut RenderCommandEncoder, s
     check((*enc).set_fragment_sampler_state(&*sampler, index))
 }
 
-/// `primitive` is Apple's `MTLPrimitiveType` number.
-#[no_mangle]
-pub unsafe extern "C" fn om_render_draw(enc: *mut RenderCommandEncoder, primitive: u32, start: u32, count: u32) -> bool {
-    let primitive = match primitive {
-        0 => PrimitiveType::Point,
-        1 => PrimitiveType::Line,
-        2 => PrimitiveType::LineStrip,
-        3 => PrimitiveType::Triangle,
-        4 => PrimitiveType::TriangleStrip,
+/// Apple's `MTLPrimitiveType` number.
+fn primitive_type(primitive: u32) -> Option<PrimitiveType> {
+    match primitive {
+        0 => Some(PrimitiveType::Point),
+        1 => Some(PrimitiveType::Line),
+        2 => Some(PrimitiveType::LineStrip),
+        3 => Some(PrimitiveType::Triangle),
+        4 => Some(PrimitiveType::TriangleStrip),
         _ => {
             set_error("unknown primitive type");
-            return false;
+            None
         }
-    };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw(enc: *mut RenderCommandEncoder, primitive: u32, start: u32, count: u32) -> bool {
+    let Some(primitive) = primitive_type(primitive) else { return false };
     check((*enc).draw_primitives(primitive, start, count))
 }
 
@@ -334,4 +471,33 @@ pub unsafe extern "C" fn om_render_draw(enc: *mut RenderCommandEncoder, primitiv
 #[no_mangle]
 pub unsafe extern "C" fn om_render_end(enc: *mut RenderCommandEncoder) {
     (*Box::from_raw(enc)).end_encoding();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_depth_state(enc: *mut RenderCommandEncoder, state: *const DepthStencilState) {
+    (*enc).set_depth_stencil_state(&*state);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_cull_mode(enc: *mut RenderCommandEncoder, mode: u32) {
+    let mode = match mode {
+        1 => CullMode::Front,
+        2 => CullMode::Back,
+        _ => CullMode::None,
+    };
+    (*enc).set_cull_mode(mode);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw_instanced(enc: *mut RenderCommandEncoder, primitive: u32, start: u32, count: u32, instances: u32) -> bool {
+    let Some(primitive) = primitive_type(primitive) else { return false };
+    check((*enc).draw_primitives_instanced(primitive, start, count, instances))
+}
+
+/// `index_type` is Apple's `MTLIndexType`: 0 for 16-bit, 1 for 32-bit.
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw_indexed(enc: *mut RenderCommandEncoder, primitive: u32, count: usize, index_type: u32, indices: *const Buffer, offset: usize, instances: u32) -> bool {
+    let Some(primitive) = primitive_type(primitive) else { return false };
+    let index_type = if index_type == 0 { IndexType::UInt16 } else { IndexType::UInt32 };
+    check((*enc).draw_indexed_primitives_instanced(primitive, count, index_type, &*indices, offset, instances))
 }

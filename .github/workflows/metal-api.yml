@@ -14,14 +14,14 @@ jobs:
       - name: Build and run with OpenMetal
         run: |
           sh objc/build.sh
-          for name in add_arrays compute_features render; do
+          for name in add_arrays compute_features render render_features; do
             "out/${name}_openmetal" > "out/$name.openmetal.txt"
             cat "out/$name.openmetal.txt"
           done
 
       - name: Build and run with Apple's Metal
         run: |
-          for name in add_arrays compute_features render; do
+          for name in add_arrays compute_features render render_features; do
             clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal -o "out/${name}_apple"
             status=0
             "out/${name}_apple" > "out/$name.apple.txt" || status=$?

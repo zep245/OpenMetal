@@ -3,7 +3,7 @@
 set -e
 cargo build --release
 mkdir -p out
-for name in add_arrays compute_features render; do
+for name in add_arrays compute_features render render_features; do
   clang -fobjc-arc -Wall -Iobjc/include objc/OpenMetal.m "objc/examples/$name.m" \
     target/release/libopenmetal.a -framework Foundation -liconv -o "out/${name}_openmetal"
 done

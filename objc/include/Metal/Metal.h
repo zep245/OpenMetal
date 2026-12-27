@@ -39,12 +39,19 @@ typedef NS_ENUM(NSUInteger, MTLPixelFormat) {
     MTLPixelFormatBGRA8Unorm = 80,
     MTLPixelFormatRGBA16Float = 115,
     MTLPixelFormatRGBA32Float = 125,
+    MTLPixelFormatDepth32Float = 252,
 };
 
 typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
     MTLTextureUsageShaderRead = 1,
     MTLTextureUsageShaderWrite = 2,
     MTLTextureUsageRenderTarget = 4,
+};
+
+typedef NS_ENUM(NSUInteger, MTLStorageMode) {
+    MTLStorageModeShared = 0,
+    MTLStorageModeManaged = 1,
+    MTLStorageModePrivate = 2,
 };
 
 @interface MTLTextureDescriptor : NSObject <NSCopying>
@@ -56,6 +63,8 @@ typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
 @property NSUInteger width;
 @property NSUInteger height;
 @property MTLTextureUsage usage;
+/// accepted and ignored: every texture here is in CPU memory
+@property MTLStorageMode storageMode;
 @end
 
 typedef struct {
@@ -107,8 +116,117 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 @property MTLSamplerAddressMode tAddressMode;
 @end
 
+typedef NS_ENUM(NSUInteger, MTLBlendFactor) {
+    MTLBlendFactorZero = 0,
+    MTLBlendFactorOne = 1,
+    MTLBlendFactorSourceColor = 2,
+    MTLBlendFactorOneMinusSourceColor = 3,
+    MTLBlendFactorSourceAlpha = 4,
+    MTLBlendFactorOneMinusSourceAlpha = 5,
+    MTLBlendFactorDestinationColor = 6,
+    MTLBlendFactorOneMinusDestinationColor = 7,
+    MTLBlendFactorDestinationAlpha = 8,
+    MTLBlendFactorOneMinusDestinationAlpha = 9,
+    MTLBlendFactorSourceAlphaSaturated = 10,
+};
+
+typedef NS_ENUM(NSUInteger, MTLBlendOperation) {
+    MTLBlendOperationAdd = 0,
+    MTLBlendOperationSubtract = 1,
+    MTLBlendOperationReverseSubtract = 2,
+    MTLBlendOperationMin = 3,
+    MTLBlendOperationMax = 4,
+};
+
+typedef NS_OPTIONS(NSUInteger, MTLColorWriteMask) {
+    MTLColorWriteMaskNone = 0,
+    MTLColorWriteMaskAlpha = 1,
+    MTLColorWriteMaskBlue = 2,
+    MTLColorWriteMaskGreen = 4,
+    MTLColorWriteMaskRed = 8,
+    MTLColorWriteMaskAll = 15,
+};
+
+typedef NS_ENUM(NSUInteger, MTLCompareFunction) {
+    MTLCompareFunctionNever = 0,
+    MTLCompareFunctionLess = 1,
+    MTLCompareFunctionEqual = 2,
+    MTLCompareFunctionLessEqual = 3,
+    MTLCompareFunctionGreater = 4,
+    MTLCompareFunctionNotEqual = 5,
+    MTLCompareFunctionGreaterEqual = 6,
+    MTLCompareFunctionAlways = 7,
+};
+
+typedef NS_ENUM(NSUInteger, MTLCullMode) {
+    MTLCullModeNone = 0,
+    MTLCullModeFront = 1,
+    MTLCullModeBack = 2,
+};
+
+typedef NS_ENUM(NSUInteger, MTLIndexType) {
+    MTLIndexTypeUInt16 = 0,
+    MTLIndexTypeUInt32 = 1,
+};
+
+typedef NS_ENUM(NSUInteger, MTLVertexFormat) {
+    MTLVertexFormatInvalid = 0,
+    MTLVertexFormatUChar4Normalized = 9,
+    MTLVertexFormatFloat = 28,
+    MTLVertexFormatFloat2 = 29,
+    MTLVertexFormatFloat3 = 30,
+    MTLVertexFormatFloat4 = 31,
+    MTLVertexFormatInt = 32,
+    MTLVertexFormatUInt = 36,
+};
+
+typedef NS_ENUM(NSUInteger, MTLVertexStepFunction) {
+    MTLVertexStepFunctionConstant = 0,
+    MTLVertexStepFunctionPerVertex = 1,
+    MTLVertexStepFunctionPerInstance = 2,
+};
+
+@interface MTLVertexAttributeDescriptor : NSObject
+@property MTLVertexFormat format;
+@property NSUInteger offset;
+@property NSUInteger bufferIndex;
+@end
+
+@interface MTLVertexAttributeDescriptorArray : NSObject
+- (MTLVertexAttributeDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
+@end
+
+@interface MTLVertexBufferLayoutDescriptor : NSObject
+@property NSUInteger stride;
+@property MTLVertexStepFunction stepFunction;
+@property NSUInteger stepRate;
+@end
+
+@interface MTLVertexBufferLayoutDescriptorArray : NSObject
+- (MTLVertexBufferLayoutDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
+@end
+
+@interface MTLVertexDescriptor : NSObject
++ (MTLVertexDescriptor *)vertexDescriptor;
+@property (readonly) MTLVertexAttributeDescriptorArray *attributes;
+@property (readonly) MTLVertexBufferLayoutDescriptorArray *layouts;
+@end
+
+@interface MTLDepthStencilDescriptor : NSObject
+@property MTLCompareFunction depthCompareFunction;
+@property (getter=isDepthWriteEnabled) BOOL depthWriteEnabled;
+@end
+
 @interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
 @property MTLPixelFormat pixelFormat;
+@property (getter=isBlendingEnabled) BOOL blendingEnabled;
+@property MTLBlendFactor sourceRGBBlendFactor;
+@property MTLBlendFactor destinationRGBBlendFactor;
+@property MTLBlendOperation rgbBlendOperation;
+@property MTLBlendFactor sourceAlphaBlendFactor;
+@property MTLBlendFactor destinationAlphaBlendFactor;
+@property MTLBlendOperation alphaBlendOperation;
+@property MTLColorWriteMask writeMask;
 @end
 
 @interface MTLRenderPipelineColorAttachmentDescriptorArray : NSObject
@@ -119,6 +237,8 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 @property (strong, nullable) id<MTLFunction> vertexFunction;
 @property (strong, nullable) id<MTLFunction> fragmentFunction;
 @property (readonly) MTLRenderPipelineColorAttachmentDescriptorArray *colorAttachments;
+@property (strong, nullable) MTLVertexDescriptor *vertexDescriptor;
+@property MTLPixelFormat depthAttachmentPixelFormat;
 @end
 
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
@@ -132,9 +252,17 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 - (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+@interface MTLRenderPassDepthAttachmentDescriptor : NSObject
+@property (strong, nullable) id<MTLTexture> texture;
+@property MTLLoadAction loadAction;
+@property MTLStoreAction storeAction;
+@property double clearDepth;
+@end
+
 @interface MTLRenderPassDescriptor : NSObject
 + (MTLRenderPassDescriptor *)renderPassDescriptor;
 @property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
+@property (readonly) MTLRenderPassDepthAttachmentDescriptor *depthAttachment;
 @end
 
 typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
@@ -188,6 +316,9 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 @protocol MTLSamplerState <NSObject>
 @end
 
+@protocol MTLDepthStencilState <NSObject>
+@end
+
 @protocol MTLRenderPipelineState <NSObject>
 @end
 
@@ -199,6 +330,13 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index;
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
 - (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount;
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
+- (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)state;
+- (void)setCullMode:(MTLCullMode)cullMode;
 - (void)endEncoding;
 @end
 
@@ -245,6 +383,7 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (nullable id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error;
 - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error;
 - (nullable id<MTLCommandQueue>)newCommandQueue;
+- (nullable id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor;
 - (nullable id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
 - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error;
 @end
