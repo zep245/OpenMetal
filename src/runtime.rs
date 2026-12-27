@@ -481,7 +481,7 @@ impl Buffer {
     /// texture are written back after it. So a single command that reaches the same pixels through
     /// both the buffer and the texture does not see its own writes through the other one.
     pub fn new_texture_2d(&self, format: PixelFormat, width: u32, height: u32, offset: usize, bytes_per_row: usize) -> Result<Texture> {
-        if !format.is_color() {
+        if matches!(format, PixelFormat::Depth32Float | PixelFormat::Stencil8) {
             return invalid("a texture on a buffer cannot have a depth format");
         }
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
@@ -974,6 +974,9 @@ impl CommandBuffer {
         };
         for (i, a) in descriptor.colors.iter().enumerate() {
             let Some(a) = a else { continue };
+            if a.texture.pixel_format().integer().is_some() {
+                return invalid("integer colour targets are not supported yet");
+            }
             if !a.texture.pixel_format().is_color() {
                 return invalid("a depth or stencil texture cannot be a colour target");
             }
@@ -2277,6 +2280,9 @@ impl BlitCommandEncoder {
     /// 2x2 box filter (an odd edge repeats its last row or column). Not for depth formats.
     pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<()> {
         texture.single_sample()?;
+        if texture.pixel_format().integer().is_some() {
+            return invalid("mipmaps cannot be generated for an integer texture");
+        }
         if !texture.pixel_format().is_color() {
             return invalid("mipmaps cannot be generated for a depth texture");
         }

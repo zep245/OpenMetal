@@ -355,6 +355,15 @@ pub enum TexelFormat {
     R32Float,
     Rg32Float,
     Rgba32Float,
+    /// the `Uint` and `Sint` formats are read and written by shaders as integers
+    Rgba8Uint,
+    Rgba8Sint,
+    Rgba16Uint,
+    Rgba16Sint,
+    R32Uint,
+    R32Sint,
+    Rgba32Uint,
+    Rgba32Sint,
     /// one 32-bit float depth value per pixel
     Depth32Float,
     /// one 8-bit stencil value per pixel (read and written as 0..255)
@@ -369,13 +378,29 @@ impl TexelFormat {
             Rg8Unorm | Rg8Snorm | R16Float | R16Unorm => 2,
             Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float | Rgba8Snorm | Rg16Unorm | Rgb10A2Unorm => 4,
             Rgba16Float | Rg32Float | Rgba16Unorm => 8,
-            Rgba32Float => 16,
+            Rgba32Float | Rgba32Uint | Rgba32Sint => 16,
+            Rgba8Uint | Rgba8Sint | R32Uint | R32Sint => 4,
+            Rgba16Uint | Rgba16Sint => 8,
         }
     }
 
     /// Can it be a colour attachment, and have mipmaps made?
     pub fn is_color(self) -> bool {
-        !matches!(self, TexelFormat::Depth32Float | TexelFormat::Stencil8)
+        !matches!(self, TexelFormat::Depth32Float | TexelFormat::Stencil8) && self.integer().is_none()
+    }
+
+    /// For an integer format: (bytes per channel, is it signed).
+    pub(crate) fn integer(self) -> Option<(usize, bool)> {
+        use TexelFormat::*;
+        match self {
+            Rgba8Uint => Some((1, false)),
+            Rgba8Sint => Some((1, true)),
+            Rgba16Uint => Some((2, false)),
+            Rgba16Sint => Some((2, true)),
+            R32Uint | Rgba32Uint => Some((4, false)),
+            R32Sint | Rgba32Sint => Some((4, true)),
+            _ => None,
+        }
     }
 
     /// Does it hold only values from 0 to 1?
@@ -392,7 +417,7 @@ impl TexelFormat {
     fn channels(self) -> usize {
         use TexelFormat::*;
         match self {
-            R8Unorm | R8Snorm | R16Unorm | R16Float | R32Float | Depth32Float | Stencil8 => 1,
+            R8Unorm | R8Snorm | R16Unorm | R16Float | R32Float | R32Uint | R32Sint | Depth32Float | Stencil8 => 1,
             Rg8Unorm | Rg8Snorm | Rg16Unorm | Rg16Float | Rg32Float => 2,
             _ => 4,
         }
@@ -426,6 +451,8 @@ impl TexelFormat {
                 R16Float | Rg16Float | Rgba16Float => f16_bits_to_f32(u16::from_le_bytes([b[2 * i], b[2 * i + 1]])),
                 R32Float | Rg32Float | Rgba32Float | Depth32Float => f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]),
                 Stencil8 => f32::from(b[i]),
+                // shaders do not read these as floats: see `read_int`
+                Rgba8Uint | Rgba8Sint | Rgba16Uint | Rgba16Sint | R32Uint | R32Sint | Rgba32Uint | Rgba32Sint => 0.0,
             };
         }
         if matches!(self, Bgra8Unorm | Bgra8UnormSrgb) {
@@ -465,6 +492,7 @@ impl TexelFormat {
                 R16Float | Rg16Float | Rgba16Float => b[2 * i..2 * i + 2].copy_from_slice(&f32_to_f16_bits(c).to_le_bytes()),
                 R32Float | Rg32Float | Rgba32Float | Depth32Float => b[4 * i..4 * i + 4].copy_from_slice(&c.to_le_bytes()),
                 Stencil8 => b[i] = c.clamp(0.0, 255.0) as u8,
+                Rgba8Uint | Rgba8Sint | Rgba16Uint | Rgba16Sint | R32Uint | R32Sint | Rgba32Uint | Rgba32Sint => {}
             }
         }
     }
@@ -582,6 +610,38 @@ impl TextureData {
         let o = self.image_range(0, sample).start + self.offset(x, y)?;
         let n = self.format.bytes_per_pixel();
         self.format.encode(px, &mut self.data[o..o + n]);
+        Ok(())
+    }
+
+    /// A pixel of an integer texture as four 32-bit values; missing channels read as 0, 0, 0, 1.
+    fn read_int(&self, x: i64, y: i64) -> Res<[u32; 4]> {
+        let Some((size, signed)) = self.format.integer() else { return bail("not an integer texture") };
+        let o = self.offset(x, y)?;
+        let mut px = [0, 0, 0, 1];
+        for (i, out) in px.iter_mut().enumerate().take(self.format.channels()) {
+            let mut b = [0u8; 4];
+            b[..size].copy_from_slice(&self.data[o + i * size..][..size]);
+            let v = u32::from_le_bytes(b);
+            let shift = 32 - 8 * size as u32;
+            *out = if signed { (((v << shift) as i32) >> shift) as u32 } else { v };
+        }
+        Ok(px)
+    }
+
+    /// Store integers, limited to what a channel can hold.
+    fn write_int(&mut self, x: i64, y: i64, px: [u32; 4]) -> Res<()> {
+        let Some((size, signed)) = self.format.integer() else { return bail("not an integer texture") };
+        let o = self.offset(x, y)?;
+        let bits = 8 * size as u32;
+        for (i, &v) in px.iter().enumerate().take(self.format.channels()) {
+            let v = if signed {
+                let max = (1i64 << (bits - 1)) - 1;
+                i64::from(v as i32).clamp(-max - 1, max) as u32
+            } else {
+                u64::from(v).min((1u64 << bits) - 1) as u32
+            };
+            self.data[o + i * size..][..size].copy_from_slice(&v.to_le_bytes()[..size]);
+        }
         Ok(())
     }
 
@@ -764,6 +824,8 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
             "air.threads_per_grid" => shape_uint(m, ty, ctx.threads_per_grid, kind)?,
             "air.thread_index_in_threadgroup" => Val::uint(ctx.thread_index_in_threadgroup),
             "air.thread_index_in_simdgroup" => Val::uint(ctx.thread_index_in_simdgroup),
+            // declared as `ushort`
+            "air.thread_index_in_quadgroup" => Val::Int { bits: 16, v: u64::from(ctx.thread_index_in_simdgroup % 4) },
             "air.threads_per_simdgroup" => Val::uint(ctx.threads_per_simdgroup),
             "air.vertex_id" => Val::uint(ctx.vertex_id),
             "air.instance_id" => Val::uint(ctx.instance_id),
@@ -847,6 +909,7 @@ const SIMD_OPS: &[(&str, usize)] = &[
     ("prefix_inclusive_sum", 1),
     ("prefix_exclusive_sum", 1),
     ("broadcast_first", 1),
+    ("broadcast", 2),
     ("shuffle", 2),
     ("shuffle_down", 2),
     ("shuffle_up", 2),
@@ -856,7 +919,7 @@ const SIMD_OPS: &[(&str, usize)] = &[
 ];
 
 fn simd_op(name: &str) -> Option<&str> {
-    name.strip_prefix("air.simd_")?.split('.').next()
+    name.strip_prefix("air.simd_").or_else(|| name.strip_prefix("air.quad_"))?.split('.').next()
 }
 
 /// Bytes of static threadgroup memory (variables in address space 3) the module declares.
@@ -1437,7 +1500,7 @@ impl<'a> Exec<'a> {
                                 self.ip += 1;
                                 return Ok(Event::Quad { name: name.to_string(), args: vals, result: inst.result });
                             }
-                            if name.starts_with("air.simd_") {
+                            if name.starts_with("air.simd_") || name.starts_with("air.quad_") {
                                 let wanted = simd_op(name).and_then(|op| SIMD_OPS.iter().find(|(n, _)| *n == op)).map(|(_, c)| *c);
                                 if wanted != Some(args.len()) {
                                     return bail(format!("SIMD function '{name}' is not implemented yet"));
@@ -1647,6 +1710,9 @@ impl<'a> Exec<'a> {
         if name.starts_with("air.sample_") {
             return self.sample_call(bufs, name, &a, None).map(Some);
         }
+        if name.starts_with("air.gather_") {
+            return self.gather_call(bufs, name, &a).map(Some);
+        }
         if name.contains("_texture_") || name == "air.get_read_sampler" {
             return self.texture_call(bufs, name, &a);
         }
@@ -1703,7 +1769,7 @@ impl<'a> Exec<'a> {
             }
         };
         let float = |v: &Val| v.as_f32().ok_or_else(|| ExecError("expected a float".into()));
-        if compare != (tex.format == TexelFormat::Depth32Float) {
+        if compare != (tex.format == TexelFormat::Depth32Float) || tex.format.integer().is_some() {
             return bail(format!("'{name}' does not match the texture's pixel format"));
         }
         let reference = if compare {
@@ -1772,6 +1838,78 @@ impl<'a> Exec<'a> {
         Ok(Val::Agg(vec![colour, Val::Int { bits: 8, v: 1 }]))
     }
 
+    /// `gather` and `gather_compare`: one channel of the four texels linear filtering would use,
+    /// at mip level 0, in Metal's order: (x0,y1), (x1,y1), (x1,y0), (x0,y0).
+    fn gather_call(&mut self, bufs: &BufferSpace, name: &str, a: &[Val]) -> Res<Val> {
+        let unsupported = || ExecError(format!("texture function '{name}' is not implemented yet"));
+        // (positions of the coordinate and of the "has offset" flag, is it a depth texture)
+        let (coord_at, flag_at, depth) = match name {
+            "air.gather_texture_2d.v4f32" => (2, 3, false),
+            "air.gather_depth_2d.v4f32" => (3, 4, true),
+            "air.gather_compare_depth_2d.f32" => (3, 5, true),
+            _ => return Err(unsupported()),
+        };
+        let compare = name.starts_with("air.gather_compare_");
+        if a.len() < flag_at + 3 {
+            return Err(unsupported());
+        }
+        let (id, bound) = match &a[1] {
+            Val::Ptr(p) if p.space == Space::Sampler => (p.id, p.off == 1),
+            _ => return bail(format!("'{name}' needs a sampler")),
+        };
+        let sampler = if bound {
+            *bufs.samplers.get(&id).ok_or_else(|| ExecError(format!("no sampler is bound at index {id}")))?
+        } else {
+            let init = *self.m.global_inits.get(&id).ok_or_else(|| ExecError("sampler without a value".into()))?;
+            let state = self.eval_const(init)?;
+            let bits = state.components().and_then(|c| c.first()).and_then(Val::as_u64).ok_or_else(|| ExecError("unreadable sampler value".into()))?;
+            SamplerDescriptor::decode(bits)?
+        };
+        let tex = match &a[0] {
+            Val::Ptr(p) if p.space == Space::Texture => {
+                let idx = bufs.texture_slots.get(&p.id).ok_or_else(|| ExecError(format!("no texture is bound at index {}", p.id)))?;
+                &bufs.textures[*idx]
+            }
+            _ => return bail(format!("'{name}' needs a texture")),
+        };
+        if depth != (tex.format == TexelFormat::Depth32Float) || tex.format.integer().is_some() {
+            return bail(format!("'{name}' does not match the texture's pixel format"));
+        }
+        let uv = match floats(&a[coord_at])?[..] {
+            [u, v] => [u as f32, v as f32],
+            _ => return bail("texture coordinates must have two components"),
+        };
+        let mut off = [0i64; 2];
+        if a[flag_at].as_u64() == Some(1) {
+            let Some([x, y]) = a[flag_at + 1].components() else { return bail("offset must have two components") };
+            let int = |v: &Val| v.as_u64().map(|v| i64::from(v as u32 as i32)).ok_or_else(|| ExecError("offset must be an integer".into()));
+            off = [int(x)?, int(y)?];
+        }
+        let channel = if depth {
+            0
+        } else {
+            a[flag_at + 2].as_u64().filter(|&c| c < 4).ok_or_else(|| ExecError("gather component must be 0 to 3".into()))? as usize
+        };
+        let reference = if compare {
+            Some(a[coord_at + 1].as_f32().ok_or_else(|| ExecError("expected a float".into()))?)
+        } else {
+            None
+        };
+        let (w, h) = (tex.width as f32, tex.height as f32);
+        let (x0, y0) = ((uv[0] * w - 0.5).floor(), (uv[1] * h - 0.5).floor());
+        let mut out = [0.0f32; 4];
+        for (o, (dx, dy)) in out.iter_mut().zip([(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]) {
+            // a nearest lookup at the texel's centre applies the addressing modes
+            let centre = [(x0 + dx + 0.5) / w, (y0 + dy + 0.5) / h];
+            let px = tex.filter(&sampler, false, 0, 0, centre, off, None);
+            *o = match reference {
+                Some(r) => f32::from(u8::from(sampler.compare_function.passes(r, px[0]))),
+                None => px[channel],
+            };
+        }
+        Ok(Val::Agg(vec![Val::float4(out), Val::Int { bits: 8, v: 1 }]))
+    }
+
     /// Texture reads, writes and size queries (2D, mip level 0, float4 colours).
     fn texture_call(&mut self, bufs: &mut BufferSpace, name: &str, a: &[Val]) -> Res<Option<Val>> {
         // `read()` passes a sampler that the CPU backend has no use for
@@ -1784,6 +1922,8 @@ impl<'a> Exec<'a> {
             "air.get_width_texture_2d" | "air.get_height_texture_2d" => (2, 1),
             "air.read_texture_2d.v4f32" => (6, 4),
             "air.write_texture_2d.v4f32" => (5, 3),
+            "air.read_texture_2d.u.v4i32" | "air.read_texture_2d.s.v4i32" => (6, 4),
+            "air.write_texture_2d.u.v4i32" | "air.write_texture_2d.s.v4i32" => (5, 3),
             _ => return Err(unsupported()),
         };
         if a.len() != argc {
@@ -1807,9 +1947,44 @@ impl<'a> Exec<'a> {
             }
         };
         let tex = &mut bufs.textures[idx];
+        // the function and the texture must agree on float, uint or int
+        if !name.starts_with("air.get_") {
+            let wanted = if name.ends_with(".u.v4i32") {
+                Some(false)
+            } else if name.ends_with(".s.v4i32") {
+                Some(true)
+            } else {
+                None
+            };
+            if tex.format.integer().map(|(_, signed)| signed) != wanted {
+                return bail(format!("'{name}' does not match the texture's pixel format"));
+            }
+        }
         Ok(match name {
             "air.get_width_texture_2d" => Some(Val::uint(tex.width)),
             "air.get_height_texture_2d" => Some(Val::uint(tex.height)),
+            "air.read_texture_2d.u.v4i32" | "air.read_texture_2d.s.v4i32" => {
+                let ((x, y), (dx, dy)) = (xy(&a[2])?, xy(&a[3])?);
+                let px = tex.read_int(x + dx, y + dy)?;
+                let colour = Val::Vec(px.iter().map(|&v| Val::Int { bits: 32, v: u64::from(v) }).collect());
+                Some(Val::Agg(vec![colour, Val::Int { bits: 8, v: 1 }]))
+            }
+            "air.write_texture_2d.u.v4i32" | "air.write_texture_2d.s.v4i32" => {
+                let (x, y) = xy(&a[1])?;
+                let mut px = [0u32; 4];
+                match a[2].components() {
+                    Some(c) if c.len() == 4 => {
+                        for (o, v) in px.iter_mut().zip(c) {
+                            *o = v.as_u64().ok_or_else(|| ExecError("colour must be int4 or uint4".into()))? as u32;
+                        }
+                    }
+                    _ => return bail("colour must be int4 or uint4"),
+                }
+                if !self.discarded {
+                    tex.write_int(x, y, px)?;
+                }
+                None
+            }
             "air.read_texture_2d.v4f32" => {
                 let ((x, y), (dx, dy)) = (xy(&a[2])?, xy(&a[3])?);
                 let px = tex.read(x + dx, y + dy)?;
@@ -2358,8 +2533,21 @@ fn simd_compute(name: &str, lanes: &[(u32, Vec<Val>)]) -> Res<Vec<Val>> {
         "min" | "max" => {
             let mut acc = value(0).clone();
             for i in 1..n {
-                let (x, y) = (fval(&acc)?, fval(value(i))?);
-                let pick = if op == "min" { y < x } else { y > x };
+                let pick = match (&acc, value(i)) {
+                    (Val::Int { bits, v: x }, Val::Int { v: y, .. }) => {
+                        // the name says whether the integers are signed: `.s.i32` or `.u.i32`
+                        let (x, y) = if name.contains(".s.") {
+                            (i128::from(sext(*x, *bits)), i128::from(sext(*y, *bits)))
+                        } else {
+                            (i128::from(*x), i128::from(*y))
+                        };
+                        if op == "min" { y < x } else { y > x }
+                    }
+                    _ => {
+                        let (x, y) = (fval(&acc)?, fval(value(i))?);
+                        if op == "min" { y < x } else { y > x }
+                    }
+                };
                 if pick {
                     acc = value(i).clone();
                 }
@@ -2381,6 +2569,15 @@ fn simd_compute(name: &str, lanes: &[(u32, Vec<Val>)]) -> Res<Vec<Val>> {
             Ok(out)
         }
         "broadcast_first" => Ok(vec![value(0).clone(); n]),
+        "broadcast" => {
+            let mut out = Vec::with_capacity(n);
+            for (i, (_, args)) in lanes.iter().enumerate() {
+                let lane = args[1].as_u64().ok_or_else(|| ExecError("broadcast needs an integer lane".into()))?;
+                let found = lanes.iter().position(|(l, _)| u64::from(*l) == lane);
+                out.push(value(found.unwrap_or(i)).clone());
+            }
+            Ok(out)
+        }
         "shuffle" | "shuffle_down" | "shuffle_up" => {
             // A lane that asks for a lane that does not exist (out of range, or already
             // finished) gets its own value: Metal leaves that case undefined.
@@ -2448,13 +2645,14 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
             progress = true;
         }
         // SIMD-groups: every live lane of the group has reached the same function
-        let width = bufs.simd() as usize;
+        // Quad-groups are runs of four lanes and work the same way.
+        for (prefix, width) in [("air.simd_", bufs.simd() as usize), ("air.quad_", 4)] {
         for g in 0..n.div_ceil(width) {
             let lo = g * width;
             let lanes: Vec<usize> = (lo..(lo + width).min(n)).filter(|&t| !matches!(status[t], Status::Done)).collect();
             let Some(&first_lane) = lanes.first() else { continue };
             let first = match &status[first_lane] {
-                Status::Simd { name, .. } => name.clone(),
+                Status::Simd { name, .. } if name.starts_with(prefix) => name.clone(),
                 _ => continue,
             };
             if lanes.iter().all(|&t| matches!(&status[t], Status::Simd { name, .. } if *name == first)) {
@@ -2471,6 +2669,7 @@ fn run_group(exec: &mut Exec, bufs: &mut BufferSpace, states: &mut [ThreadState]
                 }
                 progress = true;
             }
+        }
         }
         if !progress {
             return bail("threads wait at different barriers or SIMD functions (a barrier must be reached by every thread of the threadgroup)");

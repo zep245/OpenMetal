@@ -37,16 +37,16 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 ## Next: finish the compute path (nearly there)
 
 1. **The remaining odd corners of atomics and SIMD-groups**: the strong
-   compare-exchange, float atomics, integer SIMD min and max, quad-group
-   functions. Each waits for a real sample.
+   compare-exchange and float atomics (`samples/29_float_atomics.metal` still
+   has to be compiled).
 2. ~~`MTLDevice`, `MTLBuffer`, command buffer errors~~ (done; the CPU backend has no shader logs).
 3. ~~Blit encoder counters~~ (done: timestamps).
 4. **Faster execution**: threadgroups already run on several CPU threads (see README). Inside a threadgroup, fewer copies per thread and per call are done; `examples/bench.rs` and the `Benchmark` workflow measure it. Values are now mostly read without copying, loads and stores do not use the heap, and thread memory is reused between threadgroups.
 
 ## Then: graphics
 
-5. **Textures and samplers, rest**: integer pixel formats, 1D and 3D textures, cube arrays,
-   reading multisampled textures in shaders, `gather`, anisotropic filtering.
+5. **Textures and samplers, rest**: more integer pixel formats and integer colour targets, 1D and 3D textures, cube arrays,
+   reading multisampled textures in shaders, `gather` on arrays and cubes, anisotropic filtering.
 6. **Render pipelines and a software rasterizer, rest**: points (they need `[[point_size]]` and
    `[[point_coord]]`, and a sample that shows how AIR encodes them), the combined depth-stencil formats,
    depth and stencil resolve, per-sample shading. Two rules are assumptions until a real GPU or
