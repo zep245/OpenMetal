@@ -108,7 +108,7 @@ int main(void) {
         dd.depthCompareFunction = MTLCompareFunctionAlways;
         [draw setDepthStencilState:[device newDepthStencilStateWithDescriptor:dd]];
         [draw setRenderPipelineState:pipeline(plain, YES, 1)];
-        [draw setVertexBytes:faintRed length:sizeof faintGreen atIndex:1];
+        [draw setVertexBytes:faintGreen length:sizeof faintGreen atIndex:1];
         [draw setVertexBuffer:vertices offset:0 atIndex:0];
         [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:1];
         [draw endEncoding];
