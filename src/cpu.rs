@@ -744,6 +744,8 @@ pub struct ThreadCtx {
     pub attributes: HashMap<u32, Val>,
     pub frag_coord: [f32; 4],
     pub front_facing: bool,
+    /// `[[point_coord]]`: where in a point the pixel is, from (0, 0) at the top left
+    pub point_coord: [f32; 2],
     /// `[[primitive_id]]`
     pub primitive_id: u32,
     /// a pixel outside the triangle, run only so its quad has derivatives:
@@ -835,6 +837,7 @@ pub fn bind_args(m: &Module, entry: &EntryPoint, ctx: &ThreadCtx) -> Res<Vec<Val
             }
             "air.position" if entry.stage == Stage::Fragment => Val::float4(ctx.frag_coord),
             "air.primitive_id" => Val::uint(ctx.primitive_id),
+            "air.point_coord" => Val::Vec(vec![Val::Float(ctx.point_coord[0]), Val::Float(ctx.point_coord[1])]),
             "air.front_facing" => Val::Int { bits: 1, v: ctx.front_facing as u64 },
             "air.fragment_input" => {
                 let v = ctx.varyings.get(varying).cloned().ok_or_else(|| ExecError(format!("no value for fragment input {varying}")))?;
@@ -2010,6 +2013,30 @@ impl<'a> Exec<'a> {
         })
     }
 
+    /// Atomics on an `atomic_float` (device memory only, as in Metal).
+    fn float_atomic(&mut self, bufs: &mut BufferSpace, rest: &str, op: &str, a: &[Val]) -> Res<Option<Val>> {
+        let Some(Val::Ptr(p)) = a.first() else { return bail("an atomic needs a pointer") };
+        let p = *p;
+        let value = || a.get(1).and_then(Val::as_f32).ok_or_else(|| ExecError("an atomic needs a float value".into()));
+        if op == "store" {
+            let v = value()?;
+            self.mem_write(bufs, p, &v.to_le_bytes())?;
+            return Ok(None);
+        }
+        let mut raw = [0u8; 4];
+        raw.copy_from_slice(self.mem_slice(bufs, p, 4)?);
+        let old = f32::from_le_bytes(raw);
+        let new = match op {
+            "load" => return Ok(Some(Val::Float(old))),
+            "add" => old + value()?,
+            "sub" => old - value()?,
+            "xchg" => value()?,
+            _ => return bail(format!("atomic function 'air.atomic.{rest}' is not implemented yet")),
+        };
+        self.mem_write(bufs, p, &new.to_le_bytes())?;
+        Ok(Some(Val::Float(old)))
+    }
+
     /// `air.atomic.<global|local>.<op>[.<s|u>].<type>(pointer, value, ordering, scope, flag)`.
     /// Also `load`, `store` and `cmpxchg.weak`. Operations return the value that
     /// was in memory before. Threads run one at a time here, so every atomic is
@@ -2020,6 +2047,9 @@ impl<'a> Exec<'a> {
             return bail(format!("unsupported atomic function 'air.atomic.{rest}'"));
         }
         let op = parts[1];
+        if parts[parts.len() - 1] == "f32" {
+            return self.float_atomic(bufs, rest, op, a);
+        }
         let bits = parts[parts.len() - 1]
             .strip_prefix('i')
             .and_then(|b| b.parse::<u32>().ok())

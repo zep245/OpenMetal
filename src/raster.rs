@@ -213,6 +213,8 @@ impl Default for StencilDescriptor {
 struct Vertex {
     position: [f32; 4],
     varyings: HashMap<String, Val>,
+    /// `[[point_size]]`, 1 if the vertex function does not write it
+    point_size: f32,
 }
 
 /// `MTLCompareFunction`
@@ -622,6 +624,7 @@ fn shade_vertex(stage: &mut StageInput, id: u32, instance: u32, base_instance: u
         return err("returned value does not match the shader outputs");
     }
     let mut position = None;
+    let mut point_size = 1.0;
     let mut varyings = HashMap::new();
     for (item, v) in stage.entry.outputs.iter().zip(values) {
         match item.kind() {
@@ -635,13 +638,13 @@ fn shade_vertex(stage: &mut StageInput, id: u32, instance: u32, base_instance: u
             Some("air.vertex_output") => {
                 varyings.insert(link_name(item)?.to_string(), v);
             }
-            // only points have a size
-            Some("air.point_size") => {}
+            // only points use it
+            Some("air.point_size") => point_size = v.as_f32().ok_or_else(|| ExecError("the point size must be a float".into()))?,
             other => return err(format!("vertex output '{}' is not supported yet", other.unwrap_or(""))),
         }
     }
     let position = position.ok_or_else(|| ExecError("the vertex function has no position".into()))?;
-    Ok(Vertex { position, varyings })
+    Ok(Vertex { position, varyings, point_size })
 }
 
 /// Weigh the three vertex values of one input. Only floats can be blended.
@@ -664,7 +667,7 @@ fn lerp_val(a: &Val, b: &Val, t: f32) -> Val {
 fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
     let position = std::array::from_fn(|i| a.position[i] + (b.position[i] - a.position[i]) * t);
     let varyings = a.varyings.iter().map(|(k, v)| (k.clone(), b.varyings.get(k).map_or_else(|| v.clone(), |w| lerp_val(v, w, t)))).collect();
-    Vertex { position, varyings }
+    Vertex { position, varyings, point_size: a.point_size }
 }
 
 /// Cut a triangle at the near plane (z >= 0) and at w > 0, so that every vertex can be divided by w.
@@ -715,9 +718,11 @@ pub fn draw_triangle_list(vs: &mut StageInput, fs: &mut StageInput, targets: &mu
     draw_primitives(vs, fs, targets, fixed, PrimitiveType::Triangle, ids, instances)
 }
 
-/// `MTLPrimitiveType`, without points.
+/// `MTLPrimitiveType`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
+    /// one square per vertex, `[[point_size]]` pixels wide
+    Point,
     /// vertices 0 and 1, then 2 and 3, and so on
     Line,
     /// vertices 0 and 1, then 1 and 2, then 2 and 3, and so on
@@ -749,6 +754,12 @@ pub fn draw_segments(vs: &mut StageInput, fs: &mut StageInput, targets: &mut Tar
         for ids in segments {
             let verts: Vec<Vertex> = ids.iter().map(|&id| shade_vertex(vs, id, instance, base)).collect::<Res<_>>()?;
             match primitive {
+                PrimitiveType::Point => {
+                    for v in &verts {
+                        rasterize_point(v, primitive_id, fs, targets, fixed)?;
+                        primitive_id = primitive_id.wrapping_add(1);
+                    }
+                }
                 PrimitiveType::Triangle | PrimitiveType::TriangleStrip => {
                     let count = if primitive == PrimitiveType::Triangle { verts.len() / 3 } else { verts.len().saturating_sub(2) };
                     for k in 0..count {
@@ -833,6 +844,65 @@ fn clip_line(line: &[Vertex; 2], mode: DepthClipMode) -> Option<[Vertex; 2]> {
         }
     }
     Some(l)
+}
+
+/// Draw a point: the pixels whose centres are inside a square of `[[point_size]]` pixels (1 to
+/// 511) around the vertex. A point whose centre is outside the depth range is dropped as a whole.
+/// Fragments run in 2x2 blocks, so derivatives of `[[point_coord]]` work.
+fn rasterize_point(v: &Vertex, primitive_id: u32, fs: &mut StageInput, targets: &mut Targets, fixed: &Fixed) -> Res<()> {
+    let w = v.position[3];
+    if !v.position.iter().all(|c| c.is_finite()) || w <= 0.0 || v.point_size.is_nan() {
+        return Ok(());
+    }
+    let z = v.position[2] / w;
+    if fixed.depth_clip == DepthClipMode::Clip && !(0.0..=1.0).contains(&z) {
+        return Ok(());
+    }
+    let z = z.clamp(0.0, 1.0);
+    let (width, height) = (targets.width, targets.height);
+    let vp = fixed.viewport.unwrap_or(Viewport { origin_x: 0.0, origin_y: 0.0, width: f64::from(width), height: f64::from(height), znear: 0.0, zfar: 1.0 });
+    let size = f64::from(v.point_size.clamp(1.0, 511.0));
+    let left = vp.origin_x + (f64::from(v.position[0] / w) + 1.0) * 0.5 * vp.width - size * 0.5;
+    let top = vp.origin_y + (1.0 - f64::from(v.position[1] / w)) * 0.5 * vp.height - size * 0.5;
+    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
+    let (win_x1, win_y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    let x0 = (left - 0.5).ceil().max(f64::from(sx)) as i64;
+    let x1 = ((left + size - 0.5).ceil() as i64).min(i64::from(win_x1));
+    let y0 = (top - 0.5).ceil().max(f64::from(sy)) as i64;
+    let y1 = ((top + size - 0.5).ceil() as i64).min(i64::from(win_y1));
+    if x0 >= x1 || y0 >= y1 {
+        return Ok(());
+    }
+    let inputs = gather_inputs(fs, [v, v, v], v)?;
+    let mut varyings = Vec::new();
+    for (_, _, flat) in &inputs {
+        varyings.push((*flat).clone());
+    }
+    let zw = (vp.znear + f64::from(z) * (vp.zfar - vp.znear)) as f32;
+    let all = (1u8 << sample_positions(fixed.sample_count).len()) - 1;
+    for qy in ((y0 & !1)..y1).step_by(2) {
+        for qx in ((x0 & !1)..x1).step_by(2) {
+            let at: [(i64, i64); 4] = [(qx, qy), (qx + 1, qy), (qx, qy + 1), (qx + 1, qy + 1)];
+            let inside = at.map(|(x, y)| x >= x0 && x < x1 && y >= y0 && y < y1);
+            let ctxs: [ThreadCtx; 4] = std::array::from_fn(|n| {
+                let (x, y) = at[n];
+                ThreadCtx {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, zw, 1.0 / w],
+                    point_coord: [((x as f64 + 0.5 - left) / size) as f32, ((y as f64 + 0.5 - top) / size) as f32],
+                    varyings: varyings.clone(),
+                    front_facing: true,
+                    primitive_id,
+                    buffer_offsets: fs.offsets.clone(),
+                    helper: !inside[n],
+                    ..Default::default()
+                }
+            });
+            let pixels = at.map(|(x, y)| (x as u32, y as u32));
+            let covered = inside.map(|i| if i { all } else { 0 });
+            shade_quad(pixels, covered, [[zw; 4]; 4], &ctxs, fs, targets, fixed)?;
+        }
+    }
+    Ok(())
 }
 
 /// Draw a one-pixel-wide line. Metal does not publish its line rules, so this uses plain ones: walk
@@ -1182,7 +1252,7 @@ mod tests {
         let module = Module::from_bitcode(lib.bitcode(f).unwrap()).unwrap();
         let entry = module.entry_points().remove(0);
         let name = link_name(entry.inputs.iter().find(|i| i.kind() == Some("air.fragment_input")).unwrap()).unwrap().to_string();
-        let vertex = |position, colour| Vertex { position, varyings: HashMap::from([(name.clone(), Val::float4(colour))]) };
+        let vertex = |position, colour| Vertex { position, varyings: HashMap::from([(name.clone(), Val::float4(colour))]), point_size: 1.0 };
         // covers the whole target; the second vertex is three times further away
         let tri = [
             vertex([-1.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]),

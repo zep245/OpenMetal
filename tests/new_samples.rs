@@ -1,4 +1,4 @@
-//! Quad-groups, integer SIMD min and max, integer textures and gather, from compiled samples.
+//! Tests of the features found in samples 24 to 29.
 
 use openmetal::runtime::*;
 
@@ -111,4 +111,76 @@ fn gather_returns_four_texels() {
     assert_eq!(got[4..8], [40.0, 40.0, 20.0, 20.0]);
     assert_eq!(got[8..12], [0.2, 0.8, 0.9, 0.1]);
     assert_eq!(got[12..16], [0.0, 1.0, 1.0, 0.0]);
+}
+
+#[test]
+fn float_atomics_add_and_exchange() {
+    let device = Device::system_default();
+    let p = pipeline(&device, include_bytes!("data/samples/29_float_atomics.metallib"), "k_float_atomics");
+    let input: Vec<u8> = [10.0f32, 10.0, 7.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let d = device.new_buffer_with_bytes(&input, StorageMode::Shared).unwrap();
+    let out = device.new_buffer(8, StorageMode::Shared).unwrap();
+    let cb = device.new_command_queue().new_command_buffer();
+    let mut enc = cb.new_compute_command_encoder().unwrap();
+    enc.set_compute_pipeline_state(&p);
+    enc.set_buffer(Some(&d), 0, 0).unwrap();
+    enc.set_buffer(Some(&out), 0, 1).unwrap();
+    enc.dispatch_threads(Size::d1(2), Size::d1(2)).unwrap();
+    enc.end_encoding();
+    finish(&cb);
+    assert_eq!(d.read::<f32>().unwrap(), [13.0, 9.0, 1.0, 2.0]);
+    assert_eq!(out.read::<f32>().unwrap(), [9.0, 2.0]);
+}
+
+fn pixel(bytes: &[u8], width: usize, x: usize, y: usize) -> [f32; 4] {
+    std::array::from_fn(|i| f32::from_le_bytes(bytes[(y * width + x) * 16 + i * 4..][..4].try_into().unwrap()))
+}
+
+#[test]
+fn a_textured_quad_uses_the_bound_sampler() {
+    let device = Device::system_default();
+    let library = device.new_library_with_data(include_bytes!("data/samples/24_textured_quad.metallib")).unwrap();
+    let pipeline = device.new_render_pipeline_state(&library.new_function("vs_quad").unwrap(), &library.new_function("fs_quad").unwrap()).unwrap();
+    let source = device.new_texture_2d(PixelFormat::Rgba32Float, 2, 2).unwrap();
+    let pixels: Vec<u8> = (1..=4).flat_map(|i| [i as f32, 0.0, 0.0, 1.0]).flat_map(f32::to_le_bytes).collect();
+    source.replace(&pixels).unwrap();
+    let target = device.new_texture_2d(PixelFormat::Rgba32Float, 2, 2).unwrap();
+    let sampler = device.new_sampler_state(&SamplerDescriptor::default());
+    let cb = device.new_command_queue().new_command_buffer();
+    let mut enc = cb.new_render_command_encoder(&target, [0.0; 4]).unwrap();
+    enc.set_render_pipeline_state(&pipeline);
+    enc.set_fragment_texture(&source, 0).unwrap();
+    enc.set_fragment_sampler_state(&sampler, 0).unwrap();
+    enc.draw_primitives(PrimitiveType::TriangleStrip, 0, 4).unwrap();
+    enc.end_encoding();
+    finish(&cb);
+    // texture coordinate v grows upwards on the screen here, so the rows swap
+    let got = target.get_bytes();
+    let red = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| pixel(&got, 2, x, y)[0]);
+    assert_eq!(red, [3.0, 4.0, 1.0, 2.0]);
+}
+
+#[test]
+fn a_point_covers_a_square_and_has_coordinates() {
+    let device = Device::system_default();
+    let library = device.new_library_with_data(include_bytes!("data/samples/27_points.metallib")).unwrap();
+    let pipeline = device.new_render_pipeline_state(&library.new_function("vs_point").unwrap(), &library.new_function("fs_point").unwrap()).unwrap();
+    let target = device.new_texture_2d(PixelFormat::Rgba32Float, 8, 8).unwrap();
+    // one point in the middle
+    let position = device.new_buffer(8, StorageMode::Shared).unwrap();
+    let cb = device.new_command_queue().new_command_buffer();
+    let mut enc = cb.new_render_command_encoder(&target, [0.0; 4]).unwrap();
+    enc.set_render_pipeline_state(&pipeline);
+    enc.set_vertex_buffer(&position, 0, 0).unwrap();
+    enc.draw_primitives(PrimitiveType::Point, 0, 1).unwrap();
+    enc.end_encoding();
+    finish(&cb);
+    let got = target.get_bytes();
+    for y in 0..8 {
+        for x in 0..8 {
+            let inside = (2..6).contains(&x) && (2..6).contains(&y);
+            let want = if inside { [(x as f32 - 1.5) / 4.0, (y as f32 - 1.5) / 4.0, 0.0, 1.0] } else { [0.0; 4] };
+            assert_eq!(pixel(&got, 8, x, y), want, "pixel ({x}, {y})");
+        }
+    }
 }
