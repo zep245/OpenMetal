@@ -175,3 +175,22 @@ fn a_constant_that_contains_itself_is_an_error_not_a_crash() {
     let err = translate(&m, &entry).err().expect("must be refused");
     assert!(err.to_string().contains("nested too deeply"), "{err}");
 }
+
+#[test]
+fn translates_integer_textures_gather_and_point_coordinates() {
+    let samples: [(&[u8], &str); 4] = [
+        (include_bytes!("data/samples/25_integer_textures.metallib"), "k_uint_texture"),
+        (include_bytes!("data/samples/25_integer_textures.metallib"), "k_int_texture"),
+        (include_bytes!("data/samples/26_gather.metallib"), "k_gather"),
+        (include_bytes!("data/samples/27_points.metallib"), "fs_point"),
+    ];
+    for (bytes, name) in samples {
+        let lib = openmetal::metallib::Library::parse(bytes).unwrap();
+        let f = lib.functions.iter().find(|f| f.name == name).unwrap();
+        let module = openmetal::ir::Module::from_bitcode(lib.bitcode(f).unwrap()).unwrap();
+        let entries = module.entry_points();
+        if let Err(e) = openmetal::translate::translate(&module, &entries[0]) {
+            panic!("{name}: {e}");
+        }
+    }
+}

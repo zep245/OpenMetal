@@ -257,6 +257,9 @@ pub fn translate(m: &Module, entry: &EntryPoint) -> Res<Translation> {
                 t.b.capability(CAP_GEOMETRY);
                 t.warn("primitive_id: Vulkan only has PrimitiveId in a fragment shader when the device supports geometry shaders");
             }
+            (Stage::Fragment, "air.point_coord") => {
+                t.b.decorate(var, DEC_BUILTIN, &[BI_POINT_COORD]);
+            }
             (Stage::Fragment, "air.front_facing") => {
                 t.b.decorate(var, DEC_BUILTIN, &[BI_FRONT_FACING]);
             }
@@ -932,8 +935,9 @@ impl<'a> Tr<'a> {
         let type_name = item.after("air.arg_type_name").unwrap_or("").to_string();
         let (base, rest) = type_name.split_once('<').ok_or_else(|| TranslateError(format!("cannot read the texture type '{type_name}'")))?;
         let mut parts = rest.trim_end_matches('>').split(',').map(str::trim);
-        if parts.next() != Some("float") {
-            return bail(format!("texture type '{type_name}' is not supported yet (only float textures)"));
+        let element = parts.next().unwrap_or("");
+        if !matches!(element, "float" | "int" | "uint") {
+            return bail(format!("texture type '{type_name}' is not supported yet (only float, int and uint textures)"));
         }
         let access = match parts.next().unwrap_or("sample") {
             "sample" => TexAccess::Sample,
@@ -951,12 +955,20 @@ impl<'a> Tr<'a> {
         if kind != TexKind::Tex2D && access == TexAccess::Write {
             return bail("only 2D textures can be written");
         }
-        let f32t = self.b.type_decl(OP_TYPE_FLOAT, &[32]);
+        // the sampled type: an image's integer signedness is part of its type
+        let sampled_type = match element {
+            "int" => self.b.type_decl(OP_TYPE_INT, &[32, 1]),
+            "uint" => self.b.type_decl(OP_TYPE_INT, &[32, 0]),
+            _ => self.b.type_decl(OP_TYPE_FLOAT, &[32]),
+        };
+        if element != "float" && access == TexAccess::Sample {
+            return bail(format!("sampling the texture type '{type_name}' is not supported yet"));
+        }
         let dim = if kind == TexKind::Cube { 3 } else { 1 };
         let depth = u32::from(kind == TexKind::Depth2D);
         let arrayed = u32::from(kind == TexKind::Tex2DArray);
         let sampled = if access == TexAccess::Write { 2 } else { 1 };
-        let img = self.b.type_decl(OP_TYPE_IMAGE, &[f32t, dim, depth, arrayed, 0, sampled, 0]);
+        let img = self.b.type_decl(OP_TYPE_IMAGE, &[sampled_type, dim, depth, arrayed, 0, sampled, 0]);
         let ptr = self.b.type_decl(OP_TYPE_POINTER, &[SC_UNIFORM_CONSTANT, img]);
         let var = self.b.global_variable(ptr, SC_UNIFORM_CONSTANT);
         self.b.decorate(var, DEC_DESCRIPTOR_SET, &[1]);
@@ -1104,6 +1116,96 @@ impl<'a> Tr<'a> {
                 let lod = self.val(arg(4)?)?;
                 let image = self.emit(OP_LOAD, img, &[var]);
                 let color = self.emit(OP_IMAGE_FETCH, v4, &[image, coord, 0x2, lod]);
+                if let Some(res) = result {
+                    self.vals.insert(res, L::Sampled { color });
+                }
+                return Ok(());
+            }
+            "air.read_texture_2d.u.v4i32" | "air.read_texture_2d.s.v4i32" => {
+                if args.len() != 6 || kind != TexKind::Tex2D || access == TexAccess::Write {
+                    return Err(unsupported());
+                }
+                let mut coord = self.val(arg(2)?)?;
+                if !self.is_zero(arg(3)?) {
+                    let off = self.val(arg(3)?)?;
+                    let v2u = self.b.type_decl(OP_TYPE_VECTOR, &[u32t, 2]);
+                    coord = self.emit(OP_I_ADD, v2u, &[coord, off]);
+                }
+                let lod = self.val(arg(4)?)?;
+                let image = self.emit(OP_LOAD, img, &[var]);
+                let v4u = self.b.type_decl(OP_TYPE_VECTOR, &[u32t, 4]);
+                let color = if name.ends_with(".s.v4i32") {
+                    // fetched as signed, kept unsigned like every other integer here
+                    let i32t = self.b.type_decl(OP_TYPE_INT, &[32, 1]);
+                    let v4i = self.b.type_decl(OP_TYPE_VECTOR, &[i32t, 4]);
+                    let signed = self.emit(OP_IMAGE_FETCH, v4i, &[image, coord, 0x2, lod]);
+                    self.emit(OP_BITCAST, v4u, &[signed])
+                } else {
+                    self.emit(OP_IMAGE_FETCH, v4u, &[image, coord, 0x2, lod])
+                };
+                if let Some(res) = result {
+                    self.vals.insert(res, L::Sampled { color });
+                }
+                return Ok(());
+            }
+            "air.write_texture_2d.u.v4i32" | "air.write_texture_2d.s.v4i32" => {
+                if args.len() != 5 || kind != TexKind::Tex2D || access != TexAccess::Write {
+                    return Err(unsupported());
+                }
+                if !self.is_zero(arg(3)?) {
+                    return bail("only mip level 0 can be written");
+                }
+                let coord = self.val(arg(1)?)?;
+                let mut texel = self.val(arg(2)?)?;
+                if name.ends_with(".s.v4i32") {
+                    let i32t = self.b.type_decl(OP_TYPE_INT, &[32, 1]);
+                    let v4i = self.b.type_decl(OP_TYPE_VECTOR, &[i32t, 4]);
+                    texel = self.emit(OP_BITCAST, v4i, &[texel]);
+                }
+                let image = self.emit(OP_LOAD, img, &[var]);
+                self.code.push(enc(OP_IMAGE_WRITE, &[image, coord, texel]));
+                return Ok(());
+            }
+            "air.gather_texture_2d.v4f32" | "air.gather_depth_2d.v4f32" | "air.gather_compare_depth_2d.f32" => {
+                // where the coordinate and the "has offset" flag are
+                let (want, coord_at, flag_at) = match name {
+                    "air.gather_texture_2d.v4f32" => (TexKind::Tex2D, 2, 3),
+                    "air.gather_depth_2d.v4f32" => (TexKind::Depth2D, 3, 4),
+                    _ => (TexKind::Depth2D, 3, 5),
+                };
+                if args.len() < flag_at + 3 || kind != want || access != TexAccess::Sample {
+                    return Err(unsupported());
+                }
+                let samp = self.sampler_for(arg(1)?)?;
+                let coord = self.val(arg(coord_at)?)?;
+                // the component to gather, or the reference value of a comparison
+                let compare = name.starts_with("air.gather_compare_");
+                let third = if compare {
+                    self.val(arg(coord_at + 1)?)?
+                } else if want == TexKind::Depth2D {
+                    self.const_u32(0)
+                } else {
+                    let c = arg(flag_at + 2)?;
+                    let Some(c) = self.m.int_const(self.f, c) else { return bail("the gather component must be a constant") };
+                    self.const_u32(c as u32)
+                };
+                let mut operands = Vec::new();
+                if self.flag(arg(flag_at)?)? && !self.is_zero(arg(flag_at + 1)?) {
+                    let off = arg(flag_at + 1)?;
+                    if self.m.value(self.f, off).map(|v| matches!(v.kind, ValueKind::Const(_))) != Some(true) {
+                        return bail("a texture offset must be a constant");
+                    }
+                    operands.push(0x8);
+                    operands.push(self.lower_const(off)?);
+                }
+                let image = self.emit(OP_LOAD, img, &[var]);
+                let st = self.b.type_decl(OP_TYPE_SAMPLER, &[]);
+                let sampler = self.emit(OP_LOAD, st, &[samp]);
+                let sit = self.b.type_decl(OP_TYPE_SAMPLED_IMAGE, &[img]);
+                let sampled = self.emit(OP_SAMPLED_IMAGE, sit, &[image, sampler]);
+                let mut words = vec![sampled, coord, third];
+                words.extend(operands);
+                let color = self.emit(if compare { OP_IMAGE_DREF_GATHER } else { OP_IMAGE_GATHER }, v4, &words);
                 if let Some(res) = result {
                     self.vals.insert(res, L::Sampled { color });
                 }
@@ -1727,6 +1829,7 @@ impl<'a> Tr<'a> {
                 }
                 if name == "air.get_read_sampler"
                     || name.starts_with("air.sample_")
+                    || name.starts_with("air.gather_")
                     || name.starts_with("air.read_texture")
                     || name.starts_with("air.write_texture")
                     || name.starts_with("air.get_width_texture")
