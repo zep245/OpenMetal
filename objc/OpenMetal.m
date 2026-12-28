@@ -35,10 +35,21 @@ extern bool om_encoder_set_bytes(void *, const void *, size_t, uint32_t);
 extern bool om_encoder_dispatch(void *, const uint64_t *, const uint64_t *, bool);
 extern void om_encoder_end(void *);
 
-extern void *om_texture_new(const void *, uint32_t, uint32_t, uint32_t);
+extern void *om_texture_new(const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern bool om_blit_buffer_to_texture(void *, const void *, size_t, size_t, const void *, const uint32_t *);
+extern bool om_blit_texture_to_buffer(void *, const void *, const uint32_t *, const void *, size_t, size_t);
+extern bool om_blit_texture(void *, const void *, const void *);
+extern bool om_blit_mipmaps(void *, const void *);
+extern void om_pipeline_desc_samples(void *, uint32_t);
+extern void om_pass_resolve(void *, uint32_t, const void *);
+extern void om_pass_visibility(void *, const void *);
+extern bool om_render_set_visibility(void *, uint32_t, size_t);
+extern void om_render_set_fill_mode(void *, uint32_t);
+extern void om_render_set_depth_clip(void *, uint32_t);
+extern void om_render_set_depth_bias(void *, float, float, float);
 extern void om_texture_free(void *);
-extern bool om_texture_write(const void *, const void *, size_t);
-extern bool om_texture_read(const void *, void *, size_t);
+extern bool om_texture_write(const void *, uint32_t, const void *, size_t);
+extern bool om_texture_read(const void *, uint32_t, void *, size_t);
 extern bool om_encoder_set_texture(void *, const void *, uint32_t);
 extern bool om_encoder_set_threadgroup_memory(void *, size_t, uint32_t);
 extern void *om_blit_new(const void *);
@@ -51,13 +62,23 @@ extern void om_blit_end(void *);
                                                        width:(NSUInteger)width
                                                       height:(NSUInteger)height
                                                    mipmapped:(BOOL)mipmapped {
-    if (mipmapped) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: mipmapped textures are not supported by this interface yet"];
     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
     d.pixelFormat = pixelFormat;
     d.width = width;
     d.height = height;
     d.usage = MTLTextureUsageShaderRead;
+    if (mipmapped) {
+        for (NSUInteger side = MAX(width, height); side > 1; side >>= 1) d.mipmapLevelCount += 1;
+    }
     return d;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _textureType = MTLTextureType2D;
+        _mipmapLevelCount = 1;
+        _sampleCount = 1;
+    }
+    return self;
 }
 - (id)copyWithZone:(NSZone *)zone {
     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
@@ -65,6 +86,9 @@ extern void om_blit_end(void *);
     d.width = _width;
     d.height = _height;
     d.usage = _usage;
+    d.textureType = _textureType;
+    d.mipmapLevelCount = _mipmapLevelCount;
+    d.sampleCount = _sampleCount;
     d.storageMode = _storageMode;
     return d;
 }
@@ -95,7 +119,7 @@ extern void om_render_set_cull_mode(void *, uint32_t);
 extern bool om_render_draw_instanced(void *, uint32_t, uint32_t, uint32_t, uint32_t);
 extern bool om_render_draw_indexed(void *, uint32_t, size_t, uint32_t, const void *, size_t, uint32_t);
 extern void om_render_pipeline_free(void *);
-extern void *om_sampler_new(const void *, uint32_t, uint32_t, uint32_t, uint32_t);
+extern void *om_sampler_new(const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 extern void om_sampler_free(void *);
 extern void *om_render_new(const void *, const void *);
 extern void om_render_set_pipeline(void *, const void *);
@@ -250,7 +274,7 @@ static void OMRequire(bool ok) {
 @interface OMTexture : NSObject <MTLTexture> {
   @public
     void *_core;
-    NSUInteger _width, _height, _bytesPerPixel;
+    NSUInteger _width, _height, _bytesPerPixel, _mipmapLevelCount, _sampleCount;
     MTLPixelFormat _pixelFormat;
 }
 @end
@@ -258,22 +282,25 @@ static void OMRequire(bool ok) {
 @synthesize label = _label;
 - (NSUInteger)width { return _width; }
 - (NSUInteger)height { return _height; }
+- (NSUInteger)mipmapLevelCount { return _mipmapLevelCount; }
+- (NSUInteger)sampleCount { return _sampleCount; }
 - (MTLPixelFormat)pixelFormat { return _pixelFormat; }
 // The core moves whole images, so a region is copied through a full-size one.
 - (void)copyRegion:(MTLRegion)region bytes:(uint8_t *)bytes bytesPerRow:(NSUInteger)bytesPerRow level:(NSUInteger)level write:(bool)write {
     NSUInteger x = region.origin.x, y = region.origin.y, w = region.size.width, h = region.size.height;
-    if (level != 0 || region.origin.z != 0 || region.size.depth != 1 || x > _width || w > _width - x || y > _height || h > _height - y)
+    NSUInteger width = MAX((NSUInteger)1, _width >> level), height = MAX((NSUInteger)1, _height >> level);
+    if (level >= _mipmapLevelCount || region.origin.z != 0 || region.size.depth != 1 || x > width || w > width - x || y > height || h > height - y)
         [NSException raise:NSInvalidArgumentException format:@"OpenMetal: the region is outside the texture"];
-    size_t row = _width * _bytesPerPixel;
-    NSMutableData *image = [NSMutableData dataWithLength:row * _height];
+    size_t row = width * _bytesPerPixel;
+    NSMutableData *image = [NSMutableData dataWithLength:row * height];
     uint8_t *all = image.mutableBytes;
-    OMRequire(om_texture_read(_core, all, image.length));
+    OMRequire(om_texture_read(_core, (uint32_t)level, all, image.length));
     for (NSUInteger i = 0; i < h; i++) {
         uint8_t *inside = all + (y + i) * row + x * _bytesPerPixel;
         if (write) memcpy(inside, bytes + i * bytesPerRow, w * _bytesPerPixel);
         else memcpy(bytes + i * bytesPerRow, inside, w * _bytesPerPixel);
     }
-    if (write) OMRequire(om_texture_write(_core, all, image.length));
+    if (write) OMRequire(om_texture_write(_core, (uint32_t)level, all, image.length));
 }
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow {
     [self copyRegion:region bytes:(uint8_t *)pixelBytes bytesPerRow:bytesPerRow level:level write:true];
@@ -428,6 +455,42 @@ static void OMRequire(bool ok) {
     OMRequire(om_blit_fill(_core, b->_core, range.location, range.length, value));
     [_buffer->_used addObject:b];
 }
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+          sourceOffset:(NSUInteger)sourceOffset
+     sourceBytesPerRow:(NSUInteger)sourceBytesPerRow
+   sourceBytesPerImage:(NSUInteger)sourceBytesPerImage
+            sourceSize:(MTLSize)size
+             toTexture:(id<MTLTexture>)destinationTexture
+      destinationSlice:(NSUInteger)slice
+      destinationLevel:(NSUInteger)level
+     destinationOrigin:(MTLOrigin)origin {
+    if (slice != 0 || size.depth != 1 || origin.z != 0) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: only 2D textures are supported"];
+    OMBuffer *b = (OMBuffer *)sourceBuffer;
+    uint32_t region[5] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level};
+    OMRequire(om_blit_buffer_to_texture(_core, b->_core, sourceOffset, sourceBytesPerRow, ((OMTexture *)destinationTexture)->_core, region));
+    [_buffer->_used addObject:b];
+}
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+              sourceSlice:(NSUInteger)slice
+              sourceLevel:(NSUInteger)level
+             sourceOrigin:(MTLOrigin)origin
+               sourceSize:(MTLSize)size
+                 toBuffer:(id<MTLBuffer>)destinationBuffer
+        destinationOffset:(NSUInteger)destinationOffset
+   destinationBytesPerRow:(NSUInteger)destinationBytesPerRow
+ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+    if (slice != 0 || size.depth != 1 || origin.z != 0) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: only 2D textures are supported"];
+    OMBuffer *b = (OMBuffer *)destinationBuffer;
+    uint32_t region[5] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level};
+    OMRequire(om_blit_texture_to_buffer(_core, ((OMTexture *)sourceTexture)->_core, region, b->_core, destinationOffset, destinationBytesPerRow));
+    [_buffer->_used addObject:b];
+}
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)destinationTexture {
+    OMRequire(om_blit_texture(_core, ((OMTexture *)sourceTexture)->_core, ((OMTexture *)destinationTexture)->_core));
+}
+- (void)generateMipmapsForTexture:(id<MTLTexture>)texture {
+    OMRequire(om_blit_mipmaps(_core, ((OMTexture *)texture)->_core));
+}
 - (void)endEncoding {
     if (_core) om_blit_end(_core);
     _core = NULL;
@@ -488,6 +551,12 @@ static void OMRequire(bool ok) {
     om_render_set_depth_state(_core, ((OMDepthState *)state)->_core);
 }
 - (void)setCullMode:(MTLCullMode)cullMode { om_render_set_cull_mode(_core, (uint32_t)cullMode); }
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
+    OMRequire(om_render_set_visibility(_core, (uint32_t)mode, offset));
+}
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { om_render_set_fill_mode(_core, (uint32_t)mode); }
+- (void)setDepthClipMode:(MTLDepthClipMode)mode { om_render_set_depth_clip(_core, (uint32_t)mode); }
+- (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp { om_render_set_depth_bias(_core, bias, slope, clamp); }
 - (void)setFrontFacingWinding:(MTLWinding)winding { om_render_set_winding(_core, (uint32_t)winding); }
 - (void)setViewport:(MTLViewport)v {
     om_render_set_viewport(_core, v.originX, v.originY, v.width, v.height, v.znear, v.zfar);
@@ -549,6 +618,8 @@ static void OMRequire(bool ok) {
         MTLClearColor c = color.clearColor;
         float clear[4] = {(float)c.red, (float)c.green, (float)c.blue, (float)c.alpha};
         OMRequire(om_pass_color(pass, i, target->_core, color.loadAction == MTLLoadActionClear ? clear : NULL));
+        if (color.storeAction == MTLStoreActionMultisampleResolve && color.resolveTexture)
+            om_pass_resolve(pass, i, ((OMTexture *)color.resolveTexture)->_core);
     }
     MTLRenderPassDepthAttachmentDescriptor *depth = descriptor.depthAttachment;
     if (depth.texture) {
@@ -559,6 +630,11 @@ static void OMRequire(bool ok) {
     if (stencil.texture) {
         uint8_t clear = (uint8_t)stencil.clearStencil;
         om_pass_stencil(pass, ((OMTexture *)stencil.texture)->_core, stencil.loadAction == MTLLoadActionClear ? &clear : NULL);
+    }
+    OMBuffer *visibility = (OMBuffer *)descriptor.visibilityResultBuffer;
+    if (visibility) {
+        om_pass_visibility(pass, visibility->_core);
+        [_used addObject:visibility];
     }
     void *core = om_render_new(_core, pass);
     om_pass_free(pass);
@@ -653,12 +729,16 @@ static void OMRequire(bool ok) {
     return l;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
-    void *core = om_texture_new(_core, (uint32_t)descriptor.pixelFormat, (uint32_t)descriptor.width, (uint32_t)descriptor.height);
+    bool multisample = descriptor.textureType == MTLTextureType2DMultisample;
+    void *core = om_texture_new(_core, (uint32_t)descriptor.pixelFormat, (uint32_t)descriptor.width, (uint32_t)descriptor.height,
+                                (uint32_t)descriptor.mipmapLevelCount, multisample ? (uint32_t)descriptor.sampleCount : 1);
     if (!core) return nil;
     OMTexture *t = [OMTexture new];
     t->_core = core;
     t->_width = descriptor.width;
     t->_height = descriptor.height;
+    t->_mipmapLevelCount = descriptor.mipmapLevelCount;
+    t->_sampleCount = multisample ? descriptor.sampleCount : 1;
     t->_pixelFormat = descriptor.pixelFormat;
     switch (descriptor.pixelFormat) {
         case MTLPixelFormatR8Unorm:
@@ -672,7 +752,7 @@ static void OMRequire(bool ok) {
 }
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
     void *core = om_sampler_new(_core, (uint32_t)descriptor.minFilter, (uint32_t)descriptor.magFilter,
-                                (uint32_t)descriptor.sAddressMode, (uint32_t)descriptor.tAddressMode);
+                                (uint32_t)descriptor.sAddressMode, (uint32_t)descriptor.tAddressMode, (uint32_t)descriptor.mipFilter);
     if (!core) return nil;
     OMSampler *s = [OMSampler new];
     s->_core = core;
@@ -722,6 +802,7 @@ static void OMRequire(bool ok) {
         if (ok && l.stride != 0)
             ok = om_pipeline_desc_layout(d, i, l.stride, (uint32_t)l.stepFunction, (uint32_t)l.stepRate);
     }
+    om_pipeline_desc_samples(d, (uint32_t)descriptor.rasterSampleCount);
     void *core = ok ? om_render_pipeline_new(_core, d) : NULL;
     if (!core && error) *error = OMError();
     om_pipeline_desc_free(d);

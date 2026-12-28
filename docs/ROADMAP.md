@@ -76,9 +76,12 @@ against Apple's Metal and compares their output.
    attachments, viewport, scissor, culling~~ (done).
 5. ~~A real `Metal.framework` bundle that programs link to with `-framework Metal`, built by
    `objc/build.sh`~~ (done).
-6. Programs already built for Apple's Metal run on OpenMetal without being recompiled (being
-   tested by the `Metal API` workflow with the example programs).
-7. A GPU driver underneath, for one GPU first.
+6. ~~Programs already built for Apple's Metal run on OpenMetal without being recompiled~~ (done for
+   the example programs; only the library path inside each file is changed).
+7. What the CPU core has and `Metal.h` did not: mipmaps, texture blits, multisampling with resolve,
+   occlusion queries (written; done when the workflow passes). Also added, without a test yet: fill
+   mode, depth clip and depth bias. Still missing: events, fences, heaps, cube and array textures.
+8. A GPU driver underneath, for one GPU first.
 
 ## Not in this repository
 

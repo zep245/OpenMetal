@@ -65,6 +65,11 @@ typedef NS_ENUM(NSUInteger, MTLStorageMode) {
     MTLStorageModePrivate = 2,
 };
 
+typedef NS_ENUM(NSUInteger, MTLTextureType) {
+    MTLTextureType2D = 2,
+    MTLTextureType2DMultisample = 4,
+};
+
 OM_CLASS(MTLTextureDescriptor)
 @interface MTLTextureDescriptor : NSObject <NSCopying>
 + (MTLTextureDescriptor *)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pixelFormat
@@ -72,6 +77,9 @@ OM_CLASS(MTLTextureDescriptor)
                                                       height:(NSUInteger)height
                                                    mipmapped:(BOOL)mipmapped;
 @property MTLPixelFormat pixelFormat;
+@property MTLTextureType textureType;
+@property NSUInteger mipmapLevelCount;
+@property NSUInteger sampleCount;
 @property NSUInteger width;
 @property NSUInteger height;
 @property MTLTextureUsage usage;
@@ -105,11 +113,34 @@ typedef NS_ENUM(NSUInteger, MTLLoadAction) {
 typedef NS_ENUM(NSUInteger, MTLStoreAction) {
     MTLStoreActionDontCare = 0,
     MTLStoreActionStore = 1,
+    MTLStoreActionMultisampleResolve = 2,
 };
 
 typedef NS_ENUM(NSUInteger, MTLSamplerMinMagFilter) {
     MTLSamplerMinMagFilterNearest = 0,
     MTLSamplerMinMagFilterLinear = 1,
+};
+
+typedef NS_ENUM(NSUInteger, MTLSamplerMipFilter) {
+    MTLSamplerMipFilterNotMipmapped = 0,
+    MTLSamplerMipFilterNearest = 1,
+    MTLSamplerMipFilterLinear = 2,
+};
+
+typedef NS_ENUM(NSUInteger, MTLVisibilityResultMode) {
+    MTLVisibilityResultModeDisabled = 0,
+    MTLVisibilityResultModeBoolean = 1,
+    MTLVisibilityResultModeCounting = 2,
+};
+
+typedef NS_ENUM(NSUInteger, MTLTriangleFillMode) {
+    MTLTriangleFillModeFill = 0,
+    MTLTriangleFillModeLines = 1,
+};
+
+typedef NS_ENUM(NSUInteger, MTLDepthClipMode) {
+    MTLDepthClipModeClip = 0,
+    MTLDepthClipModeClamp = 1,
 };
 
 typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
@@ -119,12 +150,13 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
     MTLSamplerAddressModeClampToZero = 4,
 };
 
-@protocol MTLTexture, MTLFunction;
+@protocol MTLTexture, MTLFunction, MTLBuffer;
 
 OM_CLASS(MTLSamplerDescriptor)
 @interface MTLSamplerDescriptor : NSObject
 @property MTLSamplerMinMagFilter minFilter;
 @property MTLSamplerMinMagFilter magFilter;
+@property MTLSamplerMipFilter mipFilter;
 @property MTLSamplerAddressMode sAddressMode;
 @property MTLSamplerAddressMode tAddressMode;
 @end
@@ -302,6 +334,7 @@ OM_CLASS(MTLRenderPipelineDescriptor)
 @property (strong, nullable) MTLVertexDescriptor *vertexDescriptor;
 @property MTLPixelFormat depthAttachmentPixelFormat;
 @property MTLPixelFormat stencilAttachmentPixelFormat;
+@property NSUInteger rasterSampleCount;
 @end
 
 OM_CLASS(MTLRenderPassColorAttachmentDescriptor)
@@ -310,6 +343,7 @@ OM_CLASS(MTLRenderPassColorAttachmentDescriptor)
 @property MTLLoadAction loadAction;
 @property MTLStoreAction storeAction;
 @property MTLClearColor clearColor;
+@property (strong, nullable) id<MTLTexture> resolveTexture;
 @end
 
 OM_CLASS(MTLRenderPassColorAttachmentDescriptorArray)
@@ -339,6 +373,7 @@ OM_CLASS(MTLRenderPassDescriptor)
 @property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
 @property (readonly) MTLRenderPassDepthAttachmentDescriptor *depthAttachment;
 @property (readonly) MTLRenderPassStencilAttachmentDescriptor *stencilAttachment;
+@property (strong, nullable) id<MTLBuffer> visibilityResultBuffer;
 @end
 
 typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
@@ -360,6 +395,8 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 @property (copy, nullable) NSString *label;
 @property (readonly) NSUInteger width;
 @property (readonly) NSUInteger height;
+@property (readonly) NSUInteger mipmapLevelCount;
+@property (readonly) NSUInteger sampleCount;
 @property (readonly) MTLPixelFormat pixelFormat;
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow;
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level;
@@ -373,6 +410,26 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
      destinationOffset:(NSUInteger)destinationOffset
                   size:(NSUInteger)size;
 - (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value;
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+          sourceOffset:(NSUInteger)sourceOffset
+     sourceBytesPerRow:(NSUInteger)sourceBytesPerRow
+   sourceBytesPerImage:(NSUInteger)sourceBytesPerImage
+            sourceSize:(MTLSize)sourceSize
+             toTexture:(id<MTLTexture>)destinationTexture
+      destinationSlice:(NSUInteger)destinationSlice
+      destinationLevel:(NSUInteger)destinationLevel
+     destinationOrigin:(MTLOrigin)destinationOrigin;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+              sourceSlice:(NSUInteger)sourceSlice
+              sourceLevel:(NSUInteger)sourceLevel
+             sourceOrigin:(MTLOrigin)sourceOrigin
+               sourceSize:(MTLSize)sourceSize
+                 toBuffer:(id<MTLBuffer>)destinationBuffer
+        destinationOffset:(NSUInteger)destinationOffset
+   destinationBytesPerRow:(NSUInteger)destinationBytesPerRow
+ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)destinationTexture;
+- (void)generateMipmapsForTexture:(id<MTLTexture>)texture;
 - (void)endEncoding;
 @end
 
@@ -413,6 +470,10 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state;
 - (void)setCullMode:(MTLCullMode)cullMode;
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset;
+- (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode;
+- (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode;
+- (void)setDepthBias:(float)depthBias slopeScale:(float)slopeScale clamp:(float)clamp;
 - (void)setFrontFacingWinding:(MTLWinding)winding;
 - (void)setViewport:(MTLViewport)viewport;
 - (void)setScissorRect:(MTLScissorRect)rect;

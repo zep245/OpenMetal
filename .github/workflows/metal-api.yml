@@ -17,7 +17,7 @@ jobs:
           # this sample has no compiled copy in the repository, so compile it here
           xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
           sh objc/build.sh
-          for name in add_arrays compute_features render render_features render_state; do
+          for name in add_arrays compute_features render render_features render_state resources; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
             "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
@@ -31,7 +31,7 @@ jobs:
 
       - name: Build and run with Apple's Metal
         run: |
-          for name in add_arrays compute_features render render_features render_state; do
+          for name in add_arrays compute_features render render_features render_state resources; do
             clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal -o "out/${name}_apple"
             status=0
             "out/${name}_apple" > "out/$name.apple.txt" || status=$?
@@ -51,7 +51,7 @@ jobs:
           APPLE_CLASS_NAMES=1 sh objc/build.sh out/swap
           system=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
           failed=""
-          for name in add_arrays compute_features render render_features render_state; do
+          for name in add_arrays compute_features render render_features render_state resources; do
             program="out/${name}_swapped"
             cp "out/${name}_apple" "$program"
             install_name_tool -change "$system" @rpath/Metal.framework/Versions/A/Metal \

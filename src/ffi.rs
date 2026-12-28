@@ -184,9 +184,9 @@ pub unsafe extern "C" fn om_command_buffer_commit(cb: *const CommandBuffer) -> b
 
 // ------------------------------------------------------------------ textures
 
-/// `format` is Apple's `MTLPixelFormat` number.
+/// `format` is Apple's `MTLPixelFormat` number. `samples` above 1 makes a multisample texture.
 #[no_mangle]
-pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, width: u32, height: u32) -> *mut Texture {
+pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, width: u32, height: u32, levels: u32, samples: u32) -> *mut Texture {
     let format = match format {
         10 => PixelFormat::R8Unorm,
         55 => PixelFormat::R32Float,
@@ -201,25 +201,36 @@ pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, widt
             return null_mut();
         }
     };
-    or_null((*device).new_texture_2d(format, width, height))
-}
-
-/// Replace all of the texture's pixels; `length` must be its exact size, rows packed.
-#[no_mangle]
-pub unsafe extern "C" fn om_texture_write(texture: *const Texture, bytes: *const u8, length: usize) -> bool {
-    check((*texture).replace(std::slice::from_raw_parts(bytes, length)))
-}
-
-/// Copy all of the texture's pixels to `out`, which must be exactly their size.
-#[no_mangle]
-pub unsafe extern "C" fn om_texture_read(texture: *const Texture, out: *mut u8, length: usize) -> bool {
-    let bytes = (*texture).get_bytes();
-    if bytes.len() != length {
-        set_error("the size does not match the texture");
-        return false;
+    if samples > 1 {
+        or_null((*device).new_texture_2d_multisample(format, width, height, samples))
+    } else {
+        or_null((*device).new_texture_2d_array(format, width, height, 1, levels))
     }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, length);
-    true
+}
+
+/// Replace all pixels of one mip level; `length` must be its exact size, rows packed.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_write(texture: *const Texture, level: u32, bytes: *const u8, length: usize) -> bool {
+    check((*texture).replace_image(level, 0, std::slice::from_raw_parts(bytes, length)))
+}
+
+/// Copy all pixels of one mip level to `out`, which must be exactly their size.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_read(texture: *const Texture, level: u32, out: *mut u8, length: usize) -> bool {
+    match (*texture).get_image(level, 0) {
+        Ok(bytes) if bytes.len() == length => {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, length);
+            true
+        }
+        Ok(_) => {
+            set_error("the size does not match the texture");
+            false
+        }
+        Err(e) => {
+            set_error(e);
+            false
+        }
+    }
 }
 
 /// `texture` may be null to unbind.
@@ -428,7 +439,12 @@ pub unsafe extern "C" fn om_pass_depth(p: *mut RenderPassDescriptor, target: *co
 /// The filters are Apple's numbers (0 nearest, 1 linear), and so are the address modes
 /// (0 clamp to edge, 2 repeat, 3 mirror repeat, 4 clamp to zero).
 #[no_mangle]
-pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u32, s: u32, t: u32) -> *mut SamplerState {
+pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u32, s: u32, t: u32, mip: u32) -> *mut SamplerState {
+    let mip_filter = match mip {
+        1 => SamplerMipFilter::Nearest,
+        2 => SamplerMipFilter::Linear,
+        _ => SamplerMipFilter::NotMipmapped,
+    };
     let filter = |v| if v == 1 { SamplerMinMagFilter::Linear } else { SamplerMinMagFilter::Nearest };
     let address = |v| match v {
         0 => Some(SamplerAddressMode::ClampToEdge),
@@ -441,7 +457,7 @@ pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u3
         set_error("this sampler address mode is not supported yet");
         return null_mut();
     };
-    let descriptor = SamplerDescriptor { min_filter: filter(min), mag_filter: filter(mag), s_address_mode: s, t_address_mode: t, ..Default::default() };
+    let descriptor = SamplerDescriptor { min_filter: filter(min), mag_filter: filter(mag), s_address_mode: s, t_address_mode: t, mip_filter, ..Default::default() };
     boxed((*device).new_sampler_state(&descriptor))
 }
 
@@ -571,4 +587,68 @@ pub unsafe extern "C" fn om_render_draw_indexed_indirect(enc: *mut RenderCommand
     let Some(primitive) = primitive_type(primitive) else { return false };
     let index_type = if index_type == 0 { IndexType::UInt16 } else { IndexType::UInt32 };
     check((*enc).draw_indexed_primitives_indirect(primitive, index_type, &*indices, index_offset, &*arguments, offset))
+}
+
+/// `region` is five values: x, y, width, height, mip level.
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_buffer_to_texture(enc: *mut BlitCommandEncoder, src: *const Buffer, offset: usize, bytes_per_row: usize, dst: *const Texture, region: *const u32) -> bool {
+    let r = std::slice::from_raw_parts(region, 5);
+    check((*enc).copy_from_buffer_to_texture(&*src, offset, bytes_per_row, (r[2], r[3]), &*dst, 0, r[4], (r[0], r[1])))
+}
+
+/// `region` as in `om_blit_buffer_to_texture`.
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_texture_to_buffer(enc: *mut BlitCommandEncoder, src: *const Texture, region: *const u32, dst: *const Buffer, offset: usize, bytes_per_row: usize) -> bool {
+    let r = std::slice::from_raw_parts(region, 5);
+    check((*enc).copy_from_texture_to_buffer(&*src, 0, r[4], (r[0], r[1]), (r[2], r[3]), &*dst, offset, bytes_per_row))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_texture(enc: *mut BlitCommandEncoder, src: *const Texture, dst: *const Texture) -> bool {
+    check((*enc).copy_from_texture_to_texture(&*src, &*dst))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_mipmaps(enc: *mut BlitCommandEncoder, texture: *const Texture) -> bool {
+    check((*enc).generate_mipmaps(&*texture))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pipeline_desc_samples(d: *mut RenderPipelineDescriptor, samples: u32) {
+    (*d).raster_sample_count = samples;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_resolve(p: *mut RenderPassDescriptor, index: u32, target: *const Texture) {
+    (*p).set_color_resolve_texture(index as usize, &*target);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_visibility(p: *mut RenderPassDescriptor, buffer: *const Buffer) {
+    (*p).visibility_result_buffer = Some((*buffer).clone());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_visibility(enc: *mut RenderCommandEncoder, mode: u32, offset: usize) -> bool {
+    let mode = match mode {
+        1 => VisibilityResultMode::Boolean,
+        2 => VisibilityResultMode::Counting,
+        _ => VisibilityResultMode::Disabled,
+    };
+    check((*enc).set_visibility_result_mode(mode, offset))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_fill_mode(enc: *mut RenderCommandEncoder, mode: u32) {
+    (*enc).set_triangle_fill_mode(if mode == 1 { TriangleFillMode::Lines } else { TriangleFillMode::Fill });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_depth_clip(enc: *mut RenderCommandEncoder, mode: u32) {
+    (*enc).set_depth_clip_mode(if mode == 1 { DepthClipMode::Clamp } else { DepthClipMode::Clip });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_depth_bias(enc: *mut RenderCommandEncoder, bias: f32, slope: f32, clamp: f32) {
+    (*enc).set_depth_bias(bias, slope, clamp);
 }
