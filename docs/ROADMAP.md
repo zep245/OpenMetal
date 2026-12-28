@@ -74,9 +74,11 @@ against Apple's Metal and compares their output.
 4. ~~Rest of drawing: indexed, instanced and indirect draws, `setVertexBytes:` and
    `setFragmentBytes:`, depth and stencil tests, blending, vertex descriptors, several colour
    attachments, viewport, scissor, culling~~ (done).
-5. A real `Metal.framework` bundle that programs link to with `-framework Metal`, built by
-   `objc/build.sh` (written; done when the workflow passes).
-6. A GPU driver underneath, for one GPU first.
+5. ~~A real `Metal.framework` bundle that programs link to with `-framework Metal`, built by
+   `objc/build.sh`~~ (done).
+6. Programs already built for Apple's Metal run on OpenMetal without being recompiled (being
+   tested by the `Metal API` workflow with the example programs).
+7. A GPU driver underneath, for one GPU first.
 
 ## Not in this repository
 

@@ -44,6 +44,32 @@ jobs:
             fi
           done
 
+      # The programs built for Apple's Metal, not recompiled: only the path of the Metal library
+      # inside a copy of each file is changed to ours.
+      - name: Run the Apple-built programs on OpenMetal
+        run: |
+          APPLE_CLASS_NAMES=1 sh objc/build.sh out/swap
+          system=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
+          failed=""
+          for name in add_arrays compute_features render render_features render_state; do
+            program="out/${name}_swapped"
+            cp "out/${name}_apple" "$program"
+            install_name_tool -change "$system" @rpath/Metal.framework/Versions/A/Metal \
+              -add_rpath @executable_path/swap "$program"
+            codesign -f -s - "$program"
+            otool -L "$program" | grep -q '@rpath/Metal.framework'
+            # "implemented in both" warnings are expected here: macOS also loads its own Metal
+            if "$program" > "out/$name.swapped.txt" 2> "out/$name.swapped.stderr.txt" &&
+               diff "out/$name.openmetal.txt" "out/$name.swapped.txt"; then
+              echo "$name: the Apple-built program gives the same output on OpenMetal."
+            else
+              grep -v 'implemented in both' "out/$name.swapped.stderr.txt" | tail -20 || true
+              echo "::error::$name does not work with the swapped framework"
+              failed="$failed $name"
+            fi
+          done
+          [ -z "$failed" ]
+
       # packed with tar, which keeps the framework's symbolic links
       - name: Pack the framework
         run: tar -czf Metal.framework.tar.gz -C out Metal.framework
