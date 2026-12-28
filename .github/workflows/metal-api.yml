@@ -18,8 +18,15 @@ jobs:
           xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
           sh objc/build.sh
           for name in add_arrays compute_features render render_features render_state; do
-            "out/${name}_openmetal" > "out/$name.openmetal.txt"
-            cat "out/$name.openmetal.txt"
+            # the program must be linked to our framework, not to the one in /System
+            otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
+            "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
+            cat "out/$name.openmetal.txt" "out/$name.stderr.txt"
+            # printed by macOS if Apple's Metal got loaded into the same program
+            if grep -q 'implemented in both' "out/$name.stderr.txt"; then
+              echo "::error::$name also loaded Apple's Metal"
+              exit 1
+            fi
           done
 
       - name: Build and run with Apple's Metal
@@ -36,3 +43,12 @@ jobs:
               echo "$name: same output as Apple's Metal."
             fi
           done
+
+      # packed with tar, which keeps the framework's symbolic links
+      - name: Pack the framework
+        run: tar -czf Metal.framework.tar.gz -C out Metal.framework
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal-framework
+          path: Metal.framework.tar.gz

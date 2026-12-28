@@ -71,10 +71,11 @@ against Apple's Metal and compares their output.
 2. ~~Textures, threadgroup memory, blit buffer copy and fill, loading libraries~~ (done).
 3. ~~Basic drawing: render pipeline, one colour attachment, vertex and fragment buffers, textures,
    samplers, `drawPrimitives:`~~ (done).
-4. Rest of drawing: ~~indexed and instanced draws, `setVertexBytes:`, depth test, blending, vertex
-   descriptors, several colour attachments~~ (done). Stencil, indirect draws, viewport, scissor,
-   blend colour, culling, `setFragmentBytes:` (written; done when the workflow passes).
-5. A real `Metal.framework` bundle that apps can link to.
+4. ~~Rest of drawing: indexed, instanced and indirect draws, `setVertexBytes:` and
+   `setFragmentBytes:`, depth and stencil tests, blending, vertex descriptors, several colour
+   attachments, viewport, scissor, culling~~ (done).
+5. A real `Metal.framework` bundle that programs link to with `-framework Metal`, built by
+   `objc/build.sh` (written; done when the workflow passes).
 6. A GPU driver underneath, for one GPU first.
 
 ## Not in this repository

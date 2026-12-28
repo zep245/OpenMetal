@@ -1,9 +1,33 @@
 #!/bin/sh
-# macOS only. Builds the example against OpenMetal: run from the project folder.
+# macOS only. Run from the project folder.
+#
+#   sh objc/build.sh [folder]     (default: out)
+#
+# Builds folder/Metal.framework, then the example programs linked against it. Apple's own
+# framework in /System is not touched: a program uses this one only if it was built with
+# `-F folder -framework Metal` and can find it at run time.
 set -e
+out=${1:-out}
+framework="$out/Metal.framework"
+
 cargo build --release
-mkdir -p out
+
+rm -rf "$framework"
+mkdir -p "$framework/Versions/A/Headers" "$framework/Versions/A/Resources"
+cp objc/include/Metal/Metal.h "$framework/Versions/A/Headers/"
+cp objc/Info.plist "$framework/Versions/A/Resources/"
+clang -dynamiclib -fobjc-arc -Wall -Iobjc/include objc/OpenMetal.m target/release/libopenmetal.a \
+  -framework Foundation -liconv \
+  -install_name @rpath/Metal.framework/Versions/A/Metal \
+  -compatibility_version 1.0 -current_version 1.0 \
+  -o "$framework/Versions/A/Metal"
+ln -s A "$framework/Versions/Current"
+for item in Metal Headers Resources; do
+  ln -s "Versions/Current/$item" "$framework/$item"
+done
+
 for name in add_arrays compute_features render render_features render_state; do
-  clang -fobjc-arc -Wall -Iobjc/include objc/OpenMetal.m "objc/examples/$name.m" \
-    target/release/libopenmetal.a -framework Foundation -liconv -o "out/${name}_openmetal"
+  clang -fobjc-arc -Wall -F "$out" "objc/examples/$name.m" \
+    -framework Foundation -framework Metal -Wl,-rpath,@executable_path \
+    -o "$out/${name}_openmetal"
 done
