@@ -13,15 +13,18 @@ jobs:
 
       - name: Build and run with OpenMetal
         run: |
+          mkdir -p out
+          # this sample has no compiled copy in the repository, so compile it here
+          xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
           sh objc/build.sh
-          for name in add_arrays compute_features render render_features; do
+          for name in add_arrays compute_features render render_features render_state; do
             "out/${name}_openmetal" > "out/$name.openmetal.txt"
             cat "out/$name.openmetal.txt"
           done
 
       - name: Build and run with Apple's Metal
         run: |
-          for name in add_arrays compute_features render render_features; do
+          for name in add_arrays compute_features render render_features render_state; do
             clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal -o "out/${name}_apple"
             status=0
             "out/${name}_apple" > "out/$name.apple.txt" || status=$?

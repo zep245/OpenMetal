@@ -195,6 +195,7 @@ pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, widt
         115 => PixelFormat::Rgba16Float,
         125 => PixelFormat::Rgba32Float,
         252 => PixelFormat::Depth32Float,
+        253 => PixelFormat::Stencil8,
         other => {
             set_error(format!("pixel format {other} is not supported by this interface yet"));
             return null_mut();
@@ -267,9 +268,10 @@ pub unsafe extern "C" fn om_pipeline_desc_new(vertex: *const Function, fragment:
 
 fn blend_factor(v: u32) -> Option<BlendFactor> {
     use BlendFactor::*;
-    // in Apple's numbering order; the blend-colour factors are not offered yet
+    // in Apple's numbering order
     [Zero, One, SourceColor, OneMinusSourceColor, SourceAlpha, OneMinusSourceAlpha, DestinationColor,
-     OneMinusDestinationColor, DestinationAlpha, OneMinusDestinationAlpha, SourceAlphaSaturated].get(v as usize).copied()
+     OneMinusDestinationColor, DestinationAlpha, OneMinusDestinationAlpha, SourceAlphaSaturated,
+     BlendColor, OneMinusBlendColor, BlendAlpha, OneMinusBlendAlpha].get(v as usize).copied()
 }
 
 fn blend_operation(v: u32) -> Option<BlendOperation> {
@@ -360,14 +362,40 @@ pub unsafe extern "C" fn om_render_pipeline_new(device: *const Device, d: *const
     or_null((*device).new_render_pipeline_state_with_descriptor(&*d))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn om_depth_state_new(device: *const Device, compare: u32, write: bool) -> *mut DepthStencilState {
+/// Six values: compare function, stencil-fail, depth-fail and pass operations, read and write mask.
+unsafe fn stencil(values: *const u32) -> Option<StencilDescriptor> {
+    if values.is_null() {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(values, 6);
+    Some(StencilDescriptor {
+        stencil_compare_function: compare_function(v[0])?,
+        stencil_failure_operation: stencil_operation(v[1])?,
+        depth_failure_operation: stencil_operation(v[2])?,
+        depth_stencil_pass_operation: stencil_operation(v[3])?,
+        read_mask: v[4],
+        write_mask: v[5],
+    })
+}
+
+fn compare_function(v: u32) -> Option<Compare> {
     use Compare::*;
-    let Some(depth_compare) = [Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always].get(compare as usize).copied() else {
+    [Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always].get(v as usize).copied()
+}
+
+fn stencil_operation(v: u32) -> Option<StencilOperation> {
+    use StencilOperation::*;
+    [Keep, Zero, Replace, IncrementClamp, DecrementClamp, Invert, IncrementWrap, DecrementWrap].get(v as usize).copied()
+}
+
+/// `front` and `back` are null when that side has no stencil test.
+#[no_mangle]
+pub unsafe extern "C" fn om_depth_state_new(device: *const Device, compare: u32, write: bool, front: *const u32, back: *const u32) -> *mut DepthStencilState {
+    let Some(depth_compare) = compare_function(compare) else {
         set_error("unknown compare function");
         return null_mut();
     };
-    let descriptor = DepthStencilDescriptor { depth_compare, depth_write_enabled: write, ..Default::default() };
+    let descriptor = DepthStencilDescriptor { depth_compare, depth_write_enabled: write, front_face_stencil: stencil(front), back_face_stencil: stencil(back) };
     boxed((*device).new_depth_stencil_state(&descriptor))
 }
 
@@ -500,4 +528,47 @@ pub unsafe extern "C" fn om_render_draw_indexed(enc: *mut RenderCommandEncoder, 
     let Some(primitive) = primitive_type(primitive) else { return false };
     let index_type = if index_type == 0 { IndexType::UInt16 } else { IndexType::UInt32 };
     check((*enc).draw_indexed_primitives_instanced(primitive, count, index_type, &*indices, offset, instances))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_stencil(p: *mut RenderPassDescriptor, target: *const Texture, clear: *const u8) {
+    (*p).set_stencil_attachment(&*target, (!clear.is_null()).then(|| *clear));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_viewport(enc: *mut RenderCommandEncoder, origin_x: f64, origin_y: f64, width: f64, height: f64, znear: f64, zfar: f64) {
+    (*enc).set_viewport(Viewport { origin_x, origin_y, width, height, znear, zfar });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_scissor(enc: *mut RenderCommandEncoder, x: u32, y: u32, width: u32, height: u32) -> bool {
+    check((*enc).set_scissor_rect(x, y, width, height))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_blend_color(enc: *mut RenderCommandEncoder, red: f32, green: f32, blue: f32, alpha: f32) {
+    (*enc).set_blend_color(red, green, blue, alpha);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_stencil_reference(enc: *mut RenderCommandEncoder, front: u32, back: u32) {
+    (*enc).set_stencil_reference_values(front, back);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_set_winding(enc: *mut RenderCommandEncoder, winding: u32) {
+    (*enc).set_front_facing_winding(if winding == 1 { Winding::CounterClockwise } else { Winding::Clockwise });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw_indirect(enc: *mut RenderCommandEncoder, primitive: u32, arguments: *const Buffer, offset: usize) -> bool {
+    let Some(primitive) = primitive_type(primitive) else { return false };
+    check((*enc).draw_primitives_indirect(primitive, &*arguments, offset))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_draw_indexed_indirect(enc: *mut RenderCommandEncoder, primitive: u32, index_type: u32, indices: *const Buffer, index_offset: usize, arguments: *const Buffer, offset: usize) -> bool {
+    let Some(primitive) = primitive_type(primitive) else { return false };
+    let index_type = if index_type == 0 { IndexType::UInt16 } else { IndexType::UInt32 };
+    check((*enc).draw_indexed_primitives_indirect(primitive, index_type, &*indices, index_offset, &*arguments, offset))
 }

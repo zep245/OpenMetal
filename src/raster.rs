@@ -864,8 +864,7 @@ fn rasterize_point(v: &Vertex, primitive_id: u32, fs: &mut StageInput, targets: 
     let size = f64::from(v.point_size.clamp(1.0, 511.0));
     let left = vp.origin_x + (f64::from(v.position[0] / w) + 1.0) * 0.5 * vp.width - size * 0.5;
     let top = vp.origin_y + (1.0 - f64::from(v.position[1] / w)) * 0.5 * vp.height - size * 0.5;
-    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
-    let (win_x1, win_y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    let [sx, sy, win_x1, win_y1] = window(fixed, width, height);
     let x0 = (left - 0.5).ceil().max(f64::from(sx)) as i64;
     let x1 = ((left + size - 0.5).ceil() as i64).min(i64::from(win_x1));
     let y0 = (top - 0.5).ceil().max(f64::from(sy)) as i64;
@@ -905,6 +904,25 @@ fn rasterize_point(v: &Vertex, primitive_id: u32, fs: &mut StageInput, targets: 
     Ok(())
 }
 
+/// The pixels that may be written, as (x0, y0, x1, y1): inside the scissor rectangle, inside the
+/// targets, and with their centres inside the viewport.
+fn window(fixed: &Fixed, width: u32, height: u32) -> [u32; 4] {
+    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
+    let (mut x0, mut y0) = (sx.min(width), sy.min(height));
+    let (mut x1, mut y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    if let Some(vp) = fixed.viewport {
+        let span = |origin: f64, size: f64, lo: u32, hi: u32| {
+            let (a, b) = (origin.min(origin + size), origin.max(origin + size));
+            let first = (a - 0.5).ceil().clamp(f64::from(lo), f64::from(hi)) as u32;
+            let end = (b - 0.5).ceil().clamp(f64::from(first), f64::from(hi)) as u32;
+            (first, end)
+        };
+        (x0, x1) = span(vp.origin_x, vp.width, x0, x1);
+        (y0, y1) = span(vp.origin_y, vp.height, y0, y1);
+    }
+    [x0, y0, x1, y1]
+}
+
 /// Draw a one-pixel-wide line. Metal does not publish its line rules, so this uses plain ones: walk
 /// the longer direction, and for each pixel centre in `[start, end)` along it light the pixel the
 /// line passes through (the one that holds the line's position there). A strip therefore lights each
@@ -929,8 +947,7 @@ fn rasterize_line(line: &[Vertex; 2], provoking: &Vertex, primitive_id: u32, fro
     // major axis 0 is x, 1 is y
     let major = if dx.abs() >= dy.abs() { 0 } else { 1 };
     let minor = 1 - major;
-    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
-    let (win_x1, win_y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    let [sx, sy, win_x1, win_y1] = window(fixed, width, height);
     let range = |axis: usize| if axis == 0 { (f64::from(sx), f64::from(win_x1)) } else { (f64::from(sy), f64::from(win_y1)) };
     let (m0, m1) = (p[0][major], p[1][major]);
     let (lo, hi) = (m0.min(m1), m0.max(m1));
@@ -1125,8 +1142,7 @@ fn rasterize(tri: &[Vertex; 3], provoking: &Vertex, primitive_id: u32, fs: &mut 
     };
 
     // the pixels the scissor rectangle lets through
-    let [sx, sy, sw, sh] = fixed.scissor.unwrap_or([0, 0, width, height]);
-    let (win_x1, win_y1) = (sx.saturating_add(sw).min(width), sy.saturating_add(sh).min(height));
+    let [sx, sy, win_x1, win_y1] = window(fixed, width, height);
     let bound = |k: usize| {
         let low = p.iter().map(|v| v[k]).fold(f64::INFINITY, f64::min);
         let high = p.iter().map(|v| v[k]).fold(f64::NEG_INFINITY, f64::max);

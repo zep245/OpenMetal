@@ -40,6 +40,7 @@ typedef NS_ENUM(NSUInteger, MTLPixelFormat) {
     MTLPixelFormatRGBA16Float = 115,
     MTLPixelFormatRGBA32Float = 125,
     MTLPixelFormatDepth32Float = 252,
+    MTLPixelFormatStencil8 = 253,
 };
 
 typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
@@ -128,6 +129,10 @@ typedef NS_ENUM(NSUInteger, MTLBlendFactor) {
     MTLBlendFactorDestinationAlpha = 8,
     MTLBlendFactorOneMinusDestinationAlpha = 9,
     MTLBlendFactorSourceAlphaSaturated = 10,
+    MTLBlendFactorBlendColor = 11,
+    MTLBlendFactorOneMinusBlendColor = 12,
+    MTLBlendFactorBlendAlpha = 13,
+    MTLBlendFactorOneMinusBlendAlpha = 14,
 };
 
 typedef NS_ENUM(NSUInteger, MTLBlendOperation) {
@@ -212,7 +217,42 @@ typedef NS_ENUM(NSUInteger, MTLVertexStepFunction) {
 @property (readonly) MTLVertexBufferLayoutDescriptorArray *layouts;
 @end
 
+typedef NS_ENUM(NSUInteger, MTLStencilOperation) {
+    MTLStencilOperationKeep = 0,
+    MTLStencilOperationZero = 1,
+    MTLStencilOperationReplace = 2,
+    MTLStencilOperationIncrementClamp = 3,
+    MTLStencilOperationDecrementClamp = 4,
+    MTLStencilOperationInvert = 5,
+    MTLStencilOperationIncrementWrap = 6,
+    MTLStencilOperationDecrementWrap = 7,
+};
+
+typedef NS_ENUM(NSUInteger, MTLWinding) {
+    MTLWindingClockwise = 0,
+    MTLWindingCounterClockwise = 1,
+};
+
+typedef struct {
+    double originX, originY, width, height, znear, zfar;
+} MTLViewport;
+
+typedef struct {
+    NSUInteger x, y, width, height;
+} MTLScissorRect;
+
+@interface MTLStencilDescriptor : NSObject
+@property MTLCompareFunction stencilCompareFunction;
+@property MTLStencilOperation stencilFailureOperation;
+@property MTLStencilOperation depthFailureOperation;
+@property MTLStencilOperation depthStencilPassOperation;
+@property uint32_t readMask;
+@property uint32_t writeMask;
+@end
+
 @interface MTLDepthStencilDescriptor : NSObject
+@property (strong, nullable) MTLStencilDescriptor *frontFaceStencil;
+@property (strong, nullable) MTLStencilDescriptor *backFaceStencil;
 @property MTLCompareFunction depthCompareFunction;
 @property (getter=isDepthWriteEnabled) BOOL depthWriteEnabled;
 @end
@@ -239,6 +279,7 @@ typedef NS_ENUM(NSUInteger, MTLVertexStepFunction) {
 @property (readonly) MTLRenderPipelineColorAttachmentDescriptorArray *colorAttachments;
 @property (strong, nullable) MTLVertexDescriptor *vertexDescriptor;
 @property MTLPixelFormat depthAttachmentPixelFormat;
+@property MTLPixelFormat stencilAttachmentPixelFormat;
 @end
 
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
@@ -259,10 +300,18 @@ typedef NS_ENUM(NSUInteger, MTLVertexStepFunction) {
 @property double clearDepth;
 @end
 
+@interface MTLRenderPassStencilAttachmentDescriptor : NSObject
+@property (strong, nullable) id<MTLTexture> texture;
+@property MTLLoadAction loadAction;
+@property MTLStoreAction storeAction;
+@property uint32_t clearStencil;
+@end
+
 @interface MTLRenderPassDescriptor : NSObject
 + (MTLRenderPassDescriptor *)renderPassDescriptor;
 @property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
 @property (readonly) MTLRenderPassDepthAttachmentDescriptor *depthAttachment;
+@property (readonly) MTLRenderPassStencilAttachmentDescriptor *stencilAttachment;
 @end
 
 typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
@@ -337,6 +386,14 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state;
 - (void)setCullMode:(MTLCullMode)cullMode;
+- (void)setFrontFacingWinding:(MTLWinding)winding;
+- (void)setViewport:(MTLViewport)viewport;
+- (void)setScissorRect:(MTLScissorRect)rect;
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha;
+- (void)setStencilReferenceValue:(uint32_t)value;
+- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
 - (void)endEncoding;
 @end
 

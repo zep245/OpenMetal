@@ -76,7 +76,15 @@ extern void om_pipeline_desc_free(void *);
 extern bool om_pipeline_desc_color(void *, uint32_t, const uint32_t *);
 extern bool om_pipeline_desc_attribute(void *, uint32_t, uint32_t, size_t, uint32_t);
 extern bool om_pipeline_desc_layout(void *, uint32_t, size_t, uint32_t, uint32_t);
-extern void *om_depth_state_new(const void *, uint32_t, bool);
+extern void *om_depth_state_new(const void *, uint32_t, bool, const uint32_t *, const uint32_t *);
+extern void om_pass_stencil(void *, const void *, const uint8_t *);
+extern void om_render_set_viewport(void *, double, double, double, double, double, double);
+extern bool om_render_set_scissor(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+extern void om_render_set_blend_color(void *, float, float, float, float);
+extern void om_render_set_stencil_reference(void *, uint32_t, uint32_t);
+extern void om_render_set_winding(void *, uint32_t);
+extern bool om_render_draw_indirect(void *, uint32_t, const void *, size_t);
+extern bool om_render_draw_indexed_indirect(void *, uint32_t, uint32_t, const void *, size_t, const void *, size_t);
 extern void om_depth_state_free(void *);
 extern void *om_pass_new(void);
 extern void om_pass_free(void *);
@@ -138,6 +146,20 @@ extern void om_render_end(void *);
 }
 @end
 
+@implementation MTLStencilDescriptor
+- (instancetype)init {
+    if ((self = [super init])) {
+        _stencilCompareFunction = MTLCompareFunctionAlways;
+        _readMask = 0xffffffff;
+        _writeMask = 0xffffffff;
+    }
+    return self;
+}
+@end
+
+@implementation MTLRenderPassStencilAttachmentDescriptor
+@end
+
 @implementation MTLDepthStencilDescriptor
 - (instancetype)init {
     if ((self = [super init])) _depthCompareFunction = MTLCompareFunctionAlways;
@@ -192,6 +214,7 @@ OM_ARRAY(MTLVertexBufferLayoutDescriptorArray, MTLVertexBufferLayoutDescriptor, 
     if ((self = [super init])) {
         _colorAttachments = [MTLRenderPassColorAttachmentDescriptorArray new];
         _depthAttachment = [MTLRenderPassDepthAttachmentDescriptor new];
+        _stencilAttachment = [MTLRenderPassStencilAttachmentDescriptor new];
     }
     return self;
 }
@@ -465,6 +488,31 @@ static void OMRequire(bool ok) {
     om_render_set_depth_state(_core, ((OMDepthState *)state)->_core);
 }
 - (void)setCullMode:(MTLCullMode)cullMode { om_render_set_cull_mode(_core, (uint32_t)cullMode); }
+- (void)setFrontFacingWinding:(MTLWinding)winding { om_render_set_winding(_core, (uint32_t)winding); }
+- (void)setViewport:(MTLViewport)v {
+    om_render_set_viewport(_core, v.originX, v.originY, v.width, v.height, v.znear, v.zfar);
+}
+- (void)setScissorRect:(MTLScissorRect)r {
+    OMRequire(om_render_set_scissor(_core, (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.width, (uint32_t)r.height));
+}
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha {
+    om_render_set_blend_color(_core, red, green, blue, alpha);
+}
+- (void)setStencilReferenceValue:(uint32_t)value { om_render_set_stencil_reference(_core, value, value); }
+- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back {
+    om_render_set_stencil_reference(_core, front, back);
+}
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset {
+    OMBuffer *a = (OMBuffer *)indirectBuffer;
+    OMRequire(om_render_draw_indirect(_core, (uint32_t)primitiveType, a->_core, indirectBufferOffset));
+    [_buffer->_used addObject:a];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset {
+    OMBuffer *i = (OMBuffer *)indexBuffer, *a = (OMBuffer *)indirectBuffer;
+    OMRequire(om_render_draw_indexed_indirect(_core, (uint32_t)primitiveType, (uint32_t)indexType, i->_core, indexBufferOffset, a->_core, indirectBufferOffset));
+    [_buffer->_used addObject:i];
+    [_buffer->_used addObject:a];
+}
 - (void)endEncoding {
     if (_core) om_render_end(_core);
     _core = NULL;
@@ -506,6 +554,11 @@ static void OMRequire(bool ok) {
     if (depth.texture) {
         float clear = (float)depth.clearDepth;
         om_pass_depth(pass, ((OMTexture *)depth.texture)->_core, depth.loadAction == MTLLoadActionClear ? &clear : NULL);
+    }
+    MTLRenderPassStencilAttachmentDescriptor *stencil = descriptor.stencilAttachment;
+    if (stencil.texture) {
+        uint8_t clear = (uint8_t)stencil.clearStencil;
+        om_pass_stencil(pass, ((OMTexture *)stencil.texture)->_core, stencil.loadAction == MTLLoadActionClear ? &clear : NULL);
     }
     void *core = om_render_new(_core, pass);
     om_pass_free(pass);
@@ -608,7 +661,8 @@ static void OMRequire(bool ok) {
     t->_height = descriptor.height;
     t->_pixelFormat = descriptor.pixelFormat;
     switch (descriptor.pixelFormat) {
-        case MTLPixelFormatR8Unorm: t->_bytesPerPixel = 1; break;
+        case MTLPixelFormatR8Unorm:
+        case MTLPixelFormatStencil8: t->_bytesPerPixel = 1; break;
         case MTLPixelFormatDepth32Float: t->_bytesPerPixel = 4; break;
         case MTLPixelFormatRGBA16Float: t->_bytesPerPixel = 8; break;
         case MTLPixelFormatRGBA32Float: t->_bytesPerPixel = 16; break;
@@ -625,7 +679,20 @@ static void OMRequire(bool ok) {
     return s;
 }
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor {
-    void *core = om_depth_state_new(_core, (uint32_t)descriptor.depthCompareFunction, descriptor.isDepthWriteEnabled);
+    uint32_t front[6], back[6];
+    MTLStencilDescriptor *f = descriptor.frontFaceStencil, *b = descriptor.backFaceStencil;
+    void (^fill)(MTLStencilDescriptor *, uint32_t *) = ^(MTLStencilDescriptor *s, uint32_t *out) {
+        out[0] = (uint32_t)s.stencilCompareFunction;
+        out[1] = (uint32_t)s.stencilFailureOperation;
+        out[2] = (uint32_t)s.depthFailureOperation;
+        out[3] = (uint32_t)s.depthStencilPassOperation;
+        out[4] = s.readMask;
+        out[5] = s.writeMask;
+    };
+    if (f) fill(f, front);
+    if (b) fill(b, back);
+    void *core = om_depth_state_new(_core, (uint32_t)descriptor.depthCompareFunction, descriptor.isDepthWriteEnabled,
+                                    f ? front : NULL, b ? back : NULL);
     if (!core) return nil;
     OMDepthState *s = [OMDepthState new];
     s->_core = core;
