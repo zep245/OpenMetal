@@ -3,6 +3,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// macOS loads Apple's Metal into programs on its own, and the Objective-C runtime cannot have two
+// classes of one name. So the classes are known to the runtime as "OMMTL...". Source code does not
+// change. Define OPENMETAL_APPLE_CLASS_NAMES, for a system without Apple's Metal, to use Apple's
+// names, which programs compiled against Apple's Metal look for.
+#ifdef OPENMETAL_APPLE_CLASS_NAMES
+#define OM_CLASS(name)
+#else
+#define OM_CLASS(name) __attribute__((objc_runtime_name("OM" #name)))
+#endif
+
 typedef struct {
     NSUInteger width, height, depth;
 } MTLSize;
@@ -55,6 +65,7 @@ typedef NS_ENUM(NSUInteger, MTLStorageMode) {
     MTLStorageModePrivate = 2,
 };
 
+OM_CLASS(MTLTextureDescriptor)
 @interface MTLTextureDescriptor : NSObject <NSCopying>
 + (MTLTextureDescriptor *)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pixelFormat
                                                        width:(NSUInteger)width
@@ -110,6 +121,7 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 
 @protocol MTLTexture, MTLFunction;
 
+OM_CLASS(MTLSamplerDescriptor)
 @interface MTLSamplerDescriptor : NSObject
 @property MTLSamplerMinMagFilter minFilter;
 @property MTLSamplerMinMagFilter magFilter;
@@ -191,26 +203,31 @@ typedef NS_ENUM(NSUInteger, MTLVertexStepFunction) {
     MTLVertexStepFunctionPerInstance = 2,
 };
 
+OM_CLASS(MTLVertexAttributeDescriptor)
 @interface MTLVertexAttributeDescriptor : NSObject
 @property MTLVertexFormat format;
 @property NSUInteger offset;
 @property NSUInteger bufferIndex;
 @end
 
+OM_CLASS(MTLVertexAttributeDescriptorArray)
 @interface MTLVertexAttributeDescriptorArray : NSObject
 - (MTLVertexAttributeDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+OM_CLASS(MTLVertexBufferLayoutDescriptor)
 @interface MTLVertexBufferLayoutDescriptor : NSObject
 @property NSUInteger stride;
 @property MTLVertexStepFunction stepFunction;
 @property NSUInteger stepRate;
 @end
 
+OM_CLASS(MTLVertexBufferLayoutDescriptorArray)
 @interface MTLVertexBufferLayoutDescriptorArray : NSObject
 - (MTLVertexBufferLayoutDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+OM_CLASS(MTLVertexDescriptor)
 @interface MTLVertexDescriptor : NSObject
 + (MTLVertexDescriptor *)vertexDescriptor;
 @property (readonly) MTLVertexAttributeDescriptorArray *attributes;
@@ -241,6 +258,7 @@ typedef struct {
     NSUInteger x, y, width, height;
 } MTLScissorRect;
 
+OM_CLASS(MTLStencilDescriptor)
 @interface MTLStencilDescriptor : NSObject
 @property MTLCompareFunction stencilCompareFunction;
 @property MTLStencilOperation stencilFailureOperation;
@@ -250,6 +268,7 @@ typedef struct {
 @property uint32_t writeMask;
 @end
 
+OM_CLASS(MTLDepthStencilDescriptor)
 @interface MTLDepthStencilDescriptor : NSObject
 @property (strong, nullable) MTLStencilDescriptor *frontFaceStencil;
 @property (strong, nullable) MTLStencilDescriptor *backFaceStencil;
@@ -257,6 +276,7 @@ typedef struct {
 @property (getter=isDepthWriteEnabled) BOOL depthWriteEnabled;
 @end
 
+OM_CLASS(MTLRenderPipelineColorAttachmentDescriptor)
 @interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
 @property MTLPixelFormat pixelFormat;
 @property (getter=isBlendingEnabled) BOOL blendingEnabled;
@@ -269,10 +289,12 @@ typedef struct {
 @property MTLColorWriteMask writeMask;
 @end
 
+OM_CLASS(MTLRenderPipelineColorAttachmentDescriptorArray)
 @interface MTLRenderPipelineColorAttachmentDescriptorArray : NSObject
 - (MTLRenderPipelineColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+OM_CLASS(MTLRenderPipelineDescriptor)
 @interface MTLRenderPipelineDescriptor : NSObject
 @property (strong, nullable) id<MTLFunction> vertexFunction;
 @property (strong, nullable) id<MTLFunction> fragmentFunction;
@@ -282,6 +304,7 @@ typedef struct {
 @property MTLPixelFormat stencilAttachmentPixelFormat;
 @end
 
+OM_CLASS(MTLRenderPassColorAttachmentDescriptor)
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
 @property (strong, nullable) id<MTLTexture> texture;
 @property MTLLoadAction loadAction;
@@ -289,10 +312,12 @@ typedef struct {
 @property MTLClearColor clearColor;
 @end
 
+OM_CLASS(MTLRenderPassColorAttachmentDescriptorArray)
 @interface MTLRenderPassColorAttachmentDescriptorArray : NSObject
 - (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+OM_CLASS(MTLRenderPassDepthAttachmentDescriptor)
 @interface MTLRenderPassDepthAttachmentDescriptor : NSObject
 @property (strong, nullable) id<MTLTexture> texture;
 @property MTLLoadAction loadAction;
@@ -300,6 +325,7 @@ typedef struct {
 @property double clearDepth;
 @end
 
+OM_CLASS(MTLRenderPassStencilAttachmentDescriptor)
 @interface MTLRenderPassStencilAttachmentDescriptor : NSObject
 @property (strong, nullable) id<MTLTexture> texture;
 @property MTLLoadAction loadAction;
@@ -307,6 +333,7 @@ typedef struct {
 @property uint32_t clearStencil;
 @end
 
+OM_CLASS(MTLRenderPassDescriptor)
 @interface MTLRenderPassDescriptor : NSObject
 + (MTLRenderPassDescriptor *)renderPassDescriptor;
 @property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;

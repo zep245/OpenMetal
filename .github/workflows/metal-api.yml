@@ -22,9 +22,9 @@ jobs:
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
             "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
             cat "out/$name.openmetal.txt" "out/$name.stderr.txt"
-            # printed by macOS if Apple's Metal got loaded into the same program
+            # printed by the Objective-C runtime if our classes clash with Apple's
             if grep -q 'implemented in both' "out/$name.stderr.txt"; then
-              echo "::error::$name also loaded Apple's Metal"
+              echo "::error::$name has classes with the same names as Apple's"
               exit 1
             fi
           done

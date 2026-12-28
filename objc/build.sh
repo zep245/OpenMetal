@@ -6,7 +6,13 @@
 # Builds folder/Metal.framework, then the example programs linked against it. Apple's own
 # framework in /System is not touched: a program uses this one only if it was built with
 # `-F folder -framework Metal` and can find it at run time.
+#
+# APPLE_CLASS_NAMES=1 builds for a system without Apple's Metal (see Metal.h).
 set -e
+names=""
+if [ "${APPLE_CLASS_NAMES:-}" = 1 ]; then
+  names=-DOPENMETAL_APPLE_CLASS_NAMES
+fi
 out=${1:-out}
 framework="$out/Metal.framework"
 
@@ -14,9 +20,14 @@ cargo build --release
 
 rm -rf "$framework"
 mkdir -p "$framework/Versions/A/Headers" "$framework/Versions/A/Resources"
-cp objc/include/Metal/Metal.h "$framework/Versions/A/Headers/"
+header="$framework/Versions/A/Headers/Metal.h"
+# programs that use the framework must see the same class names it was built with
+{
+  if [ -n "$names" ]; then echo "#define OPENMETAL_APPLE_CLASS_NAMES 1"; fi
+  cat objc/include/Metal/Metal.h
+} > "$header"
 cp objc/Info.plist "$framework/Versions/A/Resources/"
-clang -dynamiclib -fobjc-arc -Wall -Iobjc/include objc/OpenMetal.m target/release/libopenmetal.a \
+clang -dynamiclib -fobjc-arc -Wall $names -Iobjc/include objc/OpenMetal.m target/release/libopenmetal.a \
   -framework Foundation -liconv \
   -install_name @rpath/Metal.framework/Versions/A/Metal \
   -compatibility_version 1.0 -current_version 1.0 \
