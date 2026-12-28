@@ -24,6 +24,7 @@ static inline MTLSize MTLSizeMake(NSUInteger width, NSUInteger height, NSUIntege
 
 typedef NS_OPTIONS(NSUInteger, MTLResourceOptions) {
     MTLResourceStorageModeShared = 0,
+    MTLResourceStorageModePrivate = 2 << 4,
 };
 
 typedef struct {
@@ -67,7 +68,9 @@ typedef NS_ENUM(NSUInteger, MTLStorageMode) {
 
 typedef NS_ENUM(NSUInteger, MTLTextureType) {
     MTLTextureType2D = 2,
+    MTLTextureType2DArray = 3,
     MTLTextureType2DMultisample = 4,
+    MTLTextureTypeCube = 5,
 };
 
 OM_CLASS(MTLTextureDescriptor)
@@ -76,10 +79,14 @@ OM_CLASS(MTLTextureDescriptor)
                                                        width:(NSUInteger)width
                                                       height:(NSUInteger)height
                                                    mipmapped:(BOOL)mipmapped;
++ (MTLTextureDescriptor *)textureCubeDescriptorWithPixelFormat:(MTLPixelFormat)pixelFormat
+                                                          size:(NSUInteger)size
+                                                     mipmapped:(BOOL)mipmapped;
 @property MTLPixelFormat pixelFormat;
 @property MTLTextureType textureType;
 @property NSUInteger mipmapLevelCount;
 @property NSUInteger sampleCount;
+@property NSUInteger arrayLength;
 @property NSUInteger width;
 @property NSUInteger height;
 @property MTLTextureUsage usage;
@@ -397,9 +404,13 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 @property (readonly) NSUInteger height;
 @property (readonly) NSUInteger mipmapLevelCount;
 @property (readonly) NSUInteger sampleCount;
+@property (readonly) NSUInteger arrayLength;
+@property (readonly) MTLTextureType textureType;
 @property (readonly) MTLPixelFormat pixelFormat;
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow;
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level;
+- (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage;
+- (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice;
 @end
 
 @protocol MTLBlitCommandEncoder <NSObject>
@@ -430,7 +441,38 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
  destinationBytesPerImage:(NSUInteger)destinationBytesPerImage;
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)destinationTexture;
 - (void)generateMipmapsForTexture:(id<MTLTexture>)texture;
+- (void)updateFence:(id<MTLFence>)fence;
+- (void)waitForFence:(id<MTLFence>)fence;
 - (void)endEncoding;
+@end
+
+@protocol MTLFence <NSObject>
+@end
+
+@protocol MTLEvent <NSObject>
+@end
+
+@protocol MTLSharedEvent <MTLEvent>
+@property uint64_t signaledValue;
+@end
+
+typedef NS_OPTIONS(NSUInteger, MTLRenderStages) {
+    MTLRenderStageVertex = 1,
+    MTLRenderStageFragment = 2,
+};
+
+OM_CLASS(MTLHeapDescriptor)
+@interface MTLHeapDescriptor : NSObject
+@property NSUInteger size;
+@property MTLStorageMode storageMode;
+@end
+
+@protocol MTLHeap <NSObject>
+@property (readonly) NSUInteger size;
+@property (readonly) NSUInteger usedSize;
+/// only shared-storage heaps can make buffers so far
+- (nullable id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options;
+- (nullable id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
 @end
 
 @protocol MTLFunction <NSObject>
@@ -470,6 +512,8 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state;
 - (void)setCullMode:(MTLCullMode)cullMode;
+- (void)updateFence:(id<MTLFence>)fence afterStages:(MTLRenderStages)stages;
+- (void)waitForFence:(id<MTLFence>)fence beforeStages:(MTLRenderStages)stages;
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset;
 - (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode;
 - (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode;
@@ -492,6 +536,8 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
 - (void)setTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index;
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index;
+- (void)updateFence:(id<MTLFence>)fence;
+- (void)waitForFence:(id<MTLFence>)fence;
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
 - (void)dispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
 - (void)endEncoding;
@@ -508,6 +554,8 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (nullable id<MTLBlitCommandEncoder>)blitCommandEncoder;
 - (nullable id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor;
 - (void)addCompletedHandler:(MTLCommandBufferHandler)block;
+- (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value;
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value;
 - (void)commit;
 - (void)waitUntilCompleted;
 @end
@@ -528,6 +576,10 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (nullable id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error;
 - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error;
 - (nullable id<MTLCommandQueue>)newCommandQueue;
+- (nullable id<MTLFence>)newFence;
+- (nullable id<MTLEvent>)newEvent;
+- (nullable id<MTLSharedEvent>)newSharedEvent;
+- (nullable id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor;
 - (nullable id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor;
 - (nullable id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
 - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error;

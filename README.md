@@ -132,7 +132,12 @@ tools/             scripts that make docs/API-STATUS.md
 .github/workflows/ manual workflows (tests, real shader samples)
 ```
 
+## GPU drivers
+
+GPU drivers are separate projects. They implement `GpuDriver` (`src/driver.rs`); what a driver
+cannot run is run on the CPU. So far this covers compute with buffers, from Rust programs.
+
 ## License
 
-Not chosen yet. Pick one before publishing. A permissive license (MIT or
-Apache-2.0) fits an open implementation of an API best.
+MIT, see `LICENSE`. This is an independent implementation, not affiliated with Apple. Metal is a
+trademark of Apple Inc.

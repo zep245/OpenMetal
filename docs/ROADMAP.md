@@ -80,8 +80,11 @@ against Apple's Metal and compares their output.
    the example programs; only the library path inside each file is changed).
 7. What the CPU core has and `Metal.h` did not: mipmaps, texture blits, multisampling with resolve,
    occlusion queries (written; done when the workflow passes). Also added, without a test yet: fill
-   mode, depth clip and depth bias. Still missing: events, fences, heaps, cube and array textures.
-8. A GPU driver underneath, for one GPU first.
+   mode, depth clip and depth bias. Events, fences, heaps, cube and 2D array textures (written; done
+   when the workflow passes).
+8. A place for GPU drivers to plug in (`src/driver.rs`): compute with buffers (written; done when
+   the tests pass). Later: textures, drawing, and loading a driver into `Metal.framework`.
+   The drivers themselves are separate projects.
 
 ## Not in this repository
 

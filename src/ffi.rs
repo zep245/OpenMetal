@@ -58,7 +58,8 @@ free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, 
       om_pipeline_free: ComputePipelineState, om_queue_free: CommandQueue, om_command_buffer_free: CommandBuffer,
       om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture,
       om_render_pipeline_free: RenderPipelineState, om_sampler_free: SamplerState,
-      om_pipeline_desc_free: RenderPipelineDescriptor, om_pass_free: RenderPassDescriptor, om_depth_state_free: DepthStencilState);
+      om_pipeline_desc_free: RenderPipelineDescriptor, om_pass_free: RenderPassDescriptor, om_depth_state_free: DepthStencilState,
+      om_fence_free: Fence, om_event_free: Event, om_heap_free: Heap);
 
 /// The message of the last failure on this thread.
 #[no_mangle]
@@ -166,27 +167,38 @@ pub unsafe extern "C" fn om_encoder_end(enc: *mut ComputeCommandEncoder) {
     (*Box::from_raw(enc)).end_encoding();
 }
 
-/// Run the command buffer. False if it failed.
+/// 0 while it waits for an event, 1 when it has completed, 2 when it has failed.
 #[no_mangle]
-pub unsafe extern "C" fn om_command_buffer_commit(cb: *const CommandBuffer) -> bool {
+pub unsafe extern "C" fn om_command_buffer_state(cb: *const CommandBuffer) -> u32 {
     let cb = &*cb;
-    cb.commit();
-    cb.wait_until_completed();
-    if cb.status() == CommandBufferStatus::Completed {
-        return true;
+    match cb.status() {
+        CommandBufferStatus::Completed => 1,
+        CommandBufferStatus::Error => {
+            match cb.error() {
+                Some(e) => set_error(e),
+                None => set_error("the command buffer did not complete"),
+            }
+            2
+        }
+        _ => 0,
     }
-    match cb.error() {
-        Some(e) => set_error(e),
-        None => set_error("the command buffer did not complete"),
-    }
-    false
+}
+
+/// Start the command buffer. It runs before this returns, unless it has to wait for an event.
+#[no_mangle]
+pub unsafe extern "C" fn om_command_buffer_commit(cb: *const CommandBuffer) {
+    (*cb).commit();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_command_buffer_wait(cb: *const CommandBuffer) {
+    (*cb).wait_until_completed();
 }
 
 // ------------------------------------------------------------------ textures
 
-/// `format` is Apple's `MTLPixelFormat` number. `samples` above 1 makes a multisample texture.
-#[no_mangle]
-pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, width: u32, height: u32, levels: u32, samples: u32) -> *mut Texture {
+/// Apple's `MTLPixelFormat` number.
+fn pixel_format(format: u32) -> Option<PixelFormat> {
     let format = match format {
         10 => PixelFormat::R8Unorm,
         55 => PixelFormat::R32Float,
@@ -198,26 +210,33 @@ pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, widt
         253 => PixelFormat::Stencil8,
         other => {
             set_error(format!("pixel format {other} is not supported by this interface yet"));
-            return null_mut();
+            return None;
         }
     };
+    Some(format)
+}
+
+/// `layers` is 6 for a cube map. `samples` above 1 makes a multisample texture.
+#[no_mangle]
+pub unsafe extern "C" fn om_texture_new(device: *const Device, format: u32, width: u32, height: u32, layers: u32, levels: u32, samples: u32) -> *mut Texture {
+    let Some(format) = pixel_format(format) else { return null_mut() };
     if samples > 1 {
         or_null((*device).new_texture_2d_multisample(format, width, height, samples))
     } else {
-        or_null((*device).new_texture_2d_array(format, width, height, 1, levels))
+        or_null((*device).new_texture_2d_array(format, width, height, layers, levels))
     }
 }
 
 /// Replace all pixels of one mip level; `length` must be its exact size, rows packed.
 #[no_mangle]
-pub unsafe extern "C" fn om_texture_write(texture: *const Texture, level: u32, bytes: *const u8, length: usize) -> bool {
-    check((*texture).replace_image(level, 0, std::slice::from_raw_parts(bytes, length)))
+pub unsafe extern "C" fn om_texture_write(texture: *const Texture, level: u32, slice: u32, bytes: *const u8, length: usize) -> bool {
+    check((*texture).replace_image(level, slice, std::slice::from_raw_parts(bytes, length)))
 }
 
 /// Copy all pixels of one mip level to `out`, which must be exactly their size.
 #[no_mangle]
-pub unsafe extern "C" fn om_texture_read(texture: *const Texture, level: u32, out: *mut u8, length: usize) -> bool {
-    match (*texture).get_image(level, 0) {
+pub unsafe extern "C" fn om_texture_read(texture: *const Texture, level: u32, slice: u32, out: *mut u8, length: usize) -> bool {
+    match (*texture).get_image(level, slice) {
         Ok(bytes) if bytes.len() == length => {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, length);
             true
@@ -589,18 +608,18 @@ pub unsafe extern "C" fn om_render_draw_indexed_indirect(enc: *mut RenderCommand
     check((*enc).draw_indexed_primitives_indirect(primitive, index_type, &*indices, index_offset, &*arguments, offset))
 }
 
-/// `region` is five values: x, y, width, height, mip level.
+/// `region` is six values: x, y, width, height, mip level, slice.
 #[no_mangle]
 pub unsafe extern "C" fn om_blit_buffer_to_texture(enc: *mut BlitCommandEncoder, src: *const Buffer, offset: usize, bytes_per_row: usize, dst: *const Texture, region: *const u32) -> bool {
-    let r = std::slice::from_raw_parts(region, 5);
-    check((*enc).copy_from_buffer_to_texture(&*src, offset, bytes_per_row, (r[2], r[3]), &*dst, 0, r[4], (r[0], r[1])))
+    let r = std::slice::from_raw_parts(region, 6);
+    check((*enc).copy_from_buffer_to_texture(&*src, offset, bytes_per_row, (r[2], r[3]), &*dst, r[5], r[4], (r[0], r[1])))
 }
 
 /// `region` as in `om_blit_buffer_to_texture`.
 #[no_mangle]
 pub unsafe extern "C" fn om_blit_texture_to_buffer(enc: *mut BlitCommandEncoder, src: *const Texture, region: *const u32, dst: *const Buffer, offset: usize, bytes_per_row: usize) -> bool {
-    let r = std::slice::from_raw_parts(region, 5);
-    check((*enc).copy_from_texture_to_buffer(&*src, 0, r[4], (r[0], r[1]), (r[2], r[3]), &*dst, offset, bytes_per_row))
+    let r = std::slice::from_raw_parts(region, 6);
+    check((*enc).copy_from_texture_to_buffer(&*src, r[5], r[4], (r[0], r[1]), (r[2], r[3]), &*dst, offset, bytes_per_row))
 }
 
 #[no_mangle]
@@ -651,4 +670,105 @@ pub unsafe extern "C" fn om_render_set_depth_clip(enc: *mut RenderCommandEncoder
 #[no_mangle]
 pub unsafe extern "C" fn om_render_set_depth_bias(enc: *mut RenderCommandEncoder, bias: f32, slope: f32, clamp: f32) {
     (*enc).set_depth_bias(bias, slope, clamp);
+}
+
+// ---------------------------------------------------- fences, events and heaps
+
+#[no_mangle]
+pub unsafe extern "C" fn om_fence_new(device: *const Device) -> *mut Fence {
+    boxed((*device).new_fence())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_compute_fence(enc: *mut ComputeCommandEncoder, fence: *const Fence, wait: bool) {
+    if wait {
+        (*enc).wait_for_fence(&*fence);
+    } else {
+        (*enc).update_fence(&*fence);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_blit_fence(enc: *mut BlitCommandEncoder, fence: *const Fence, wait: bool) {
+    if wait {
+        (*enc).wait_for_fence(&*fence);
+    } else {
+        (*enc).update_fence(&*fence);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_render_fence(enc: *mut RenderCommandEncoder, fence: *const Fence, wait: bool) {
+    if wait {
+        (*enc).wait_for_fence(&*fence);
+    } else {
+        (*enc).update_fence(&*fence);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_event_new(device: *const Device) -> *mut Event {
+    boxed((*device).new_shared_event())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_event_value(event: *const Event) -> u64 {
+    (*event).signaled_value()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_event_set_value(event: *const Event, value: u64) {
+    (*event).set_signaled_value(value);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_command_buffer_event(cb: *const CommandBuffer, event: *const Event, value: u64, wait: bool) -> bool {
+    if wait {
+        check((*cb).encode_wait_for_event(&*event, value))
+    } else {
+        check((*cb).encode_signal_event(&*event, value))
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_heap_new(device: *const Device, size: usize, shared: bool) -> *mut Heap {
+    or_null((*device).new_heap(size, if shared { StorageMode::Shared } else { StorageMode::Private }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn om_heap_used(heap: *const Heap) -> usize {
+    (*heap).used_size()
+}
+
+/// Null when the heap has no room.
+#[no_mangle]
+pub unsafe extern "C" fn om_heap_buffer_new(heap: *const Heap, length: usize) -> *mut Buffer {
+    match (*heap).new_buffer(length, StorageMode::Shared) {
+        Ok(Some(buffer)) => boxed(buffer),
+        Ok(None) => {
+            set_error("the heap is full");
+            null_mut()
+        }
+        Err(e) => {
+            set_error(e);
+            null_mut()
+        }
+    }
+}
+
+/// Null when the heap has no room.
+#[no_mangle]
+pub unsafe extern "C" fn om_heap_texture_new(heap: *const Heap, format: u32, width: u32, height: u32, layers: u32, levels: u32) -> *mut Texture {
+    let Some(format) = pixel_format(format) else { return null_mut() };
+    match (*heap).new_texture_2d_array(format, width, height, layers, levels) {
+        Ok(Some(texture)) => boxed(texture),
+        Ok(None) => {
+            set_error("the heap is full");
+            null_mut()
+        }
+        Err(e) => {
+            set_error(e);
+            null_mut()
+        }
+    }
 }

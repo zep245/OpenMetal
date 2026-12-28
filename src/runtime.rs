@@ -161,12 +161,18 @@ pub struct Device {
 
 struct DeviceInner {
     name: String,
+    driver: Option<Arc<dyn crate::driver::GpuDriver>>,
 }
 
 impl Device {
     /// `MTLCreateSystemDefaultDevice()`
     pub fn system_default() -> Device {
-        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
+        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string(), driver: None }) }
+    }
+
+    /// A device whose kernels run on `driver` where it can, and on the CPU otherwise.
+    pub fn with_driver(driver: Arc<dyn crate::driver::GpuDriver>) -> Device {
+        Device { inner: Arc::new(DeviceInner { name: driver.name(), driver: Some(driver) }) }
     }
 
     /// `newSamplerStateWithDescriptor:`
@@ -361,7 +367,8 @@ impl Device {
             .find(|e| e.stage == Stage::Kernel && e.name == info.name)
             .ok_or_else(|| Error::Pipeline(format!("'{}' has no kernel entry point in its metadata", info.name)))?;
         let static_tg = cpu::static_threadgroup_bytes(&module);
-        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone(), static_tg }) })
+        let kernel = self.inner.driver.as_ref().and_then(|d| d.compile(&info.bitcode, &info.name));
+        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone(), static_tg, kernel }) })
     }
 }
 
@@ -797,6 +804,8 @@ struct PipelineInner {
     entry: EntryPoint,
     name: String,
     static_tg: usize,
+    /// set when a GPU driver took this kernel
+    kernel: Option<Box<dyn crate::driver::GpuKernel>>,
 }
 
 /// `MTLComputePipelineState`
@@ -1698,8 +1707,22 @@ impl ComputeCall {
             dispatch.threadgroups = command_words(buffer, *offset)?;
         }
         let inner = &self.pipeline.inner;
-        cpu::dispatch_compute(&inner.module, &inner.entry, space, &res.offsets, &dispatch)
-            .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
+        // a driver only gets work that is all buffers
+        match &inner.kernel {
+            Some(kernel) if space.textures.is_empty() && space.samplers.is_empty() => kernel
+                .dispatch(crate::driver::ComputeWork {
+                    buffers: &mut space.data,
+                    slots: &space.slots,
+                    offsets: &res.offsets,
+                    threadgroup_memory: &self.tg_memory,
+                    dispatch,
+                })
+                .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?,
+            _ => {
+                cpu::dispatch_compute(&inner.module, &inner.entry, space, &res.offsets, &dispatch)
+                    .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
+            }
+        }
         res.store();
         Ok(())
     }
