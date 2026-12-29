@@ -34,6 +34,7 @@ fn event_values_and_waiting_with_a_timeout() {
     assert!(e.wait_until_signaled_value(0, 0));
     assert!(!e.wait_until_signaled_value(3, 20));
     e.set_signaled_value(5);
+    e.device().wait_until_idle();
     assert_eq!(e.signaled_value(), 5);
     assert!(e.wait_until_signaled_value(3, 0));
     e.set_label("done");
@@ -44,6 +45,7 @@ fn event_values_and_waiting_with_a_timeout() {
     let t = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(30));
         e2.set_signaled_value(9);
+        e2.device().wait_until_idle();
     });
     assert!(e.wait_until_signaled_value(9, 5000));
     t.join().unwrap();
@@ -58,10 +60,12 @@ fn a_command_buffer_waits_for_a_later_signal() {
     // `second` waits for the value 1, which only `first` signals, and is committed first
     let second = fill(&queue, &buf, 7, Some((&event, 1)), None);
     second.commit();
+    second.device().wait_until_idle();
     assert_eq!(second.status(), CommandBufferStatus::Scheduled);
     assert_eq!(buf.read_bytes(0, 8).unwrap(), vec![0; 8], "nothing ran yet");
     let first = fill(&queue, &other, 3, None, Some((&event, 1)));
     first.commit();
+    first.device().wait_until_idle();
     assert_eq!(first.status(), CommandBufferStatus::Completed);
     assert_eq!(second.status(), CommandBufferStatus::Completed);
     assert_eq!(buf.read_bytes(0, 8).unwrap(), vec![7; 8]);
@@ -74,9 +78,11 @@ fn a_wait_that_is_already_satisfied_does_not_stop() {
     let (device, queue) = setup();
     let event = device.new_event();
     event.set_signaled_value(4);
+    event.device().wait_until_idle();
     let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
     let cb = fill(&queue, &buf, 1, Some((&event, 3)), None);
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed);
     assert_eq!(buf.read_bytes(0, 4).unwrap(), vec![1; 4]);
 }
@@ -88,6 +94,7 @@ fn wait_until_completed_blocks_until_the_event_is_signalled() {
     let buf = device.new_buffer(4, StorageMode::Shared).unwrap();
     let cb = fill(&queue, &buf, 9, Some((&event, 2)), None);
     cb.commit();
+    cb.device().wait_until_idle();
     let done = Arc::new(AtomicBool::new(false));
     let (cb2, done2) = (cb.clone(), done.clone());
     let t = std::thread::spawn(move || {
@@ -97,6 +104,7 @@ fn wait_until_completed_blocks_until_the_event_is_signalled() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(!done.load(Ordering::SeqCst), "it must still be waiting");
     event.set_signaled_value(2);
+    event.device().wait_until_idle();
     t.join().unwrap();
     assert!(done.load(Ordering::SeqCst));
     assert_eq!(cb.status(), CommandBufferStatus::Completed);
@@ -114,6 +122,7 @@ fn handlers_run_in_order_and_times_are_set() {
     cb.add_scheduled_handler(move |c| l1.lock().unwrap().push(format!("scheduled {:?}", c.status())));
     cb.wait_until_scheduled(); // not committed: returns at once
     cb.commit();
+    cb.device().wait_until_idle();
     cb.wait_until_scheduled();
     cb.wait_until_completed();
     assert_eq!(*log.lock().unwrap(), vec!["scheduled Scheduled".to_string(), "completed Completed".to_string()]);
@@ -137,9 +146,12 @@ fn listeners_run_once_when_the_value_is_reached() {
         c1.fetch_add(1, Ordering::SeqCst);
     });
     e.set_signaled_value(1);
+    e.device().wait_until_idle();
     assert_eq!(count.load(Ordering::SeqCst), 0);
     e.set_signaled_value(2);
+    e.device().wait_until_idle();
     e.set_signaled_value(3);
+    e.device().wait_until_idle();
     assert_eq!(count.load(Ordering::SeqCst), 1);
     // a value that was already reached runs at once
     let c2 = count.clone();
@@ -167,17 +179,20 @@ fn event_and_debug_group_calls_are_checked() {
     cb.push_debug_group("inner");
     cb.pop_debug_group().unwrap();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(cb.error().unwrap().to_string().contains("debug group"));
     // events cannot be encoded after commit
     let done = fill(&queue, &buf, 1, None, None);
     done.commit();
+    done.device().wait_until_idle();
     assert!(done.encode_signal_event(&event, 1).is_err());
     // balanced groups are fine
     let ok = queue.new_command_buffer();
     ok.push_debug_group("a");
     ok.pop_debug_group().unwrap();
     ok.commit();
+    ok.device().wait_until_idle();
     assert_eq!(ok.status(), CommandBufferStatus::Completed);
 }
 
@@ -293,7 +308,9 @@ fn a_fence_orders_a_blit_pass_before_a_compute_pass() {
     blit.end_encoding();
     let compute = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
     cb.commit();
+    cb.device().wait_until_idle();
     compute.commit(); // a second command buffer on the same queue can wait for the same fence
+    compute.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(compute.status(), CommandBufferStatus::Completed, "{:?}", compute.error());
     assert_eq!(out.read::<f32>().unwrap(), vec![11.0, 22.0, 33.0, 44.0]);
@@ -306,6 +323,7 @@ fn waiting_for_a_fence_nobody_updated_is_an_error() {
     let (a, b, out) = (device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap());
     let cb = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(cb.error().unwrap().to_string().contains("fence"));
     // the wait came before the dispatch, so the dispatch did not run
@@ -315,6 +333,7 @@ fn waiting_for_a_fence_nobody_updated_is_an_error() {
     blit.wait_for_fence(&fence);
     blit.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
 }
 
@@ -335,7 +354,9 @@ fn fences_work_with_a_render_pass() {
     let (a, b, out) = (device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap(), device.new_buffer(16, StorageMode::Shared).unwrap());
     let compute = run_add(&queue, &device, &a, &b, &out, Some(&fence), None);
     cb.commit();
+    cb.device().wait_until_idle();
     compute.commit();
+    compute.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(compute.status(), CommandBufferStatus::Completed, "{:?}", compute.error());
     // a render pass that waits for a fence nobody updated fails the command buffer
@@ -345,6 +366,7 @@ fn fences_work_with_a_render_pass() {
     enc.wait_for_fence(&other);
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
 }
 
@@ -368,5 +390,6 @@ fn fence_updates_in_the_middle_of_a_compute_pass_keep_their_place() {
     enc.dispatch_threads(Size::d1(4), Size::d1(4)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
 }

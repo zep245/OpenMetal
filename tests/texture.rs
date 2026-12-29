@@ -21,6 +21,7 @@ fn run(format: PixelFormat, pixels: &[u8]) -> Vec<u8> {
     enc.dispatch_threads(Size::d1(3), Size::d1(3)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     dst.get_bytes()
 }

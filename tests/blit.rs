@@ -32,6 +32,7 @@ fn fills_a_range() {
     enc.fill_buffer(&buf, 2, 4, 0xAB).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(buf.read_bytes(0, 8).unwrap(), vec![9, 9, 0xAB, 0xAB, 0xAB, 0xAB, 9, 9]);
 }
 
@@ -47,6 +48,7 @@ fn commands_run_in_encoding_order() {
     enc.fill_buffer(&a, 0, 4, 1).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(b.read_bytes(0, 4).unwrap(), vec![7; 4]);
     assert_eq!(a.read_bytes(0, 4).unwrap(), vec![1; 4]);
 }
@@ -104,6 +106,7 @@ fn blit_then_compute_in_one_command_buffer() {
     enc.dispatch_threads(Size::d1(4), Size::d1(4)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(out.read::<f32>().unwrap(), vec![11.0, 22.0, 33.0, 44.0]);
 }
 
@@ -328,5 +331,6 @@ fn mipmap_generation_checks_the_format() {
     assert!(e.generate_mipmaps(&flat).is_ok());
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed);
 }

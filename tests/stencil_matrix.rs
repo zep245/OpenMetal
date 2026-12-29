@@ -59,6 +59,7 @@ impl Rig {
         e.draw_triangles(0, 3).unwrap();
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
         drop(depth_texture);
         let b = stencil.get_bytes();
@@ -220,6 +221,7 @@ fn the_stencil_test_decides_whether_colour_is_written() {
         e.draw_triangles(0, 3).unwrap();
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
         target.get_bytes()[(3 * 8 + 3) * 4..][..4].to_vec()
     };

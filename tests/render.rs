@@ -15,6 +15,7 @@ fn draws_the_sample_triangle() {
     enc.draw_triangles(0, 3).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
 
     // corners at window (4, 2), (2, 6) and (6, 6): which pixel centres are inside
@@ -63,6 +64,7 @@ fn draw(s: &Setup, target: &Texture, set: impl FnOnce(&mut RenderCommandEncoder)
     enc.draw_triangles(0, 3).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     cb
 }
@@ -149,6 +151,7 @@ fn the_depth_test_compares_and_writes() {
     run(Compare::Never, true, 0.0); // never passes
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let d = depth_values(&depth);
     let inside = |x: usize, y: usize| TRIANGLE[y].as_bytes()[x] == b'#';
@@ -175,6 +178,7 @@ fn without_a_depth_state_there_is_no_depth_test() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(picture(&target), TRIANGLE, "no state: the fragments pass");
     assert!(depth_values(&depth).iter().all(|&d| d == 0.0), "and write nothing");
 }
@@ -191,12 +195,14 @@ fn load_and_clear_actions() {
     let mut e = cb.new_render_command_encoder_with_descriptor(&desc).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(picture(&target), TRIANGLE, "loaded, not cleared");
     // clear: gone
     let cb = s.queue.new_command_buffer();
     let e = cb.new_render_command_encoder(&target, [0.0, 1.0, 0.0, 1.0]).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert!(target.get_bytes().chunks(4).all(|p| p == [0, 255, 0, 255]));
 }
 
@@ -225,6 +231,7 @@ fn several_colour_attachments_and_a_depth_output() {
         e.draw_triangles(0, 3).unwrap();
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     };
     // the triangle is a back face with clockwise front faces: `front ? colour : colour.bgra`
@@ -277,6 +284,7 @@ fn instanced_draws_run_the_vertex_function_per_instance() {
         e.draw_triangles_instanced(0, 3, instances).unwrap();
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
         let p = target.get_bytes();
         move |x: usize, y: usize| p[(y * 16 + x) * 4..][..4].to_vec()
@@ -361,6 +369,7 @@ fn blended(s: &Setup, state: RenderPipelineColorAttachmentDescriptor, clear: [f3
     }
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(float_pixel(&target, 0, 0), clear, "outside the triangle nothing changes");
     float_pixel(&target, 3, 3)
@@ -456,6 +465,7 @@ fn colour_and_alpha_have_their_own_equations() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let p = target.get_bytes();
     // r = 1 * 0.5 + 0 * 0.5 = 0.5 -> 128 (127.5 rounds to even); g = 0; b = 0 * 0.75 + 1 * 0.25 -> 64;
@@ -476,6 +486,7 @@ fn a_fixed_point_target_stores_values_above_one_as_one() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(target.get_bytes()[(3 * 8 + 3) * 4..][..4], [255, 128, 128, 255]);
 }
 
@@ -492,6 +503,7 @@ fn the_write_mask_keeps_the_other_channels() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     let p = target.get_bytes();
     assert_eq!(p[(3 * 8 + 3) * 4..][..4], [255, 102, 0, 204], "red and blue are the source's, green and alpha stay");
     assert_eq!(p[..4], [51, 102, 153, 204]);
@@ -503,6 +515,7 @@ fn the_write_mask_keeps_the_other_channels() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert!(target.get_bytes().chunks(4).all(|c| c == [51, 102, 153, 204]));
 }
 
@@ -539,6 +552,7 @@ fn each_attachment_has_its_own_blend_state() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     close(float_pixel(&c0, 3, 3), [1.0, 0.0, 0.0, 1.0]); // replaced
     close(float_pixel(&c1, 3, 3), [0.5, 0.5, 0.5, 1.5]); // (0, 0, 0, 1) + (0.5, 0.5, 0.5, 0.5)
@@ -580,6 +594,7 @@ fn draw_indexed(s: &Setup, target: &Texture, cull: CullMode, bytes: &[u8], offse
     e.draw_indexed_triangles(count, ty, &indices, offset).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     cb
 }
 
@@ -628,6 +643,7 @@ fn the_primitive_id_counts_triangles_of_the_index_list() {
         e.draw_indexed_triangles(count, IndexType::UInt16, &indices, 0).unwrap();
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
         float_pixel(&c1, 3, 3)
     };
@@ -658,6 +674,7 @@ fn an_indexed_instanced_quad_has_no_gap_on_its_diagonal() {
     e.draw_indexed_triangles_instanced(6, IndexType::UInt32, &indices, 0, 2).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let p = target.get_bytes();
     let px = |x: usize, y: usize| p[(y * 16 + x) * 4..][..4].to_vec();
@@ -742,6 +759,7 @@ impl Geo {
         f(&mut e, &pos);
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
         let b = target.get_bytes();
         let g = |x: usize, y: usize| f32::from_le_bytes(b[((y * 16 + x) * 4 + 1) * 4..][..4].try_into().unwrap());
@@ -834,6 +852,7 @@ fn a_line_is_interpolated_along_its_length() {
     e.draw_primitives(PrimitiveType::Line, 0, 2).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let d = depth_values(&depth);
     for x in 0..16 {
@@ -932,6 +951,7 @@ fn the_primitive_id_counts_the_triangles_of_a_strip() {
     e.draw_primitives(PrimitiveType::TriangleStrip, 0, 5).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let b = c1.get_bytes();
     let r = |x: usize, y: usize| f32::from_le_bytes(b[(y * 16 + x) * 16..][..4].try_into().unwrap());

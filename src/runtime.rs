@@ -17,8 +17,8 @@
 //! or an `NSError`, these methods return a [`Result`].
 //!
 //! The work is done by a backend. The only backend today is the CPU reference
-//! backend in [`crate::cpu`], which runs the shader's AIR directly. Commands
-//! run when the command buffer is committed.
+//! backend in [`crate::cpu`], which runs the shader's AIR directly. Committed
+//! command buffers run on a separate "GPU" thread: wait before reading results.
 //!
 //! # Example
 //!
@@ -64,6 +64,7 @@ use crate::metallib::{FunctionType as RawType, Library as RawLibrary};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Largest buffer index a shader can use (Metal allows 31 argument buffer slots).
@@ -161,12 +162,19 @@ pub struct Device {
 
 struct DeviceInner {
     name: String,
+    gpu: gpu_thread::GpuThread,
 }
 
 impl Device {
     /// `MTLCreateSystemDefaultDevice()`
     pub fn system_default() -> Device {
-        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
+        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string(), gpu: Default::default() }) }
+    }
+
+    /// Not in Metal: block until the GPU thread has run everything that can run. Command buffers
+    /// that wait for an event nobody has signalled stay waiting.
+    pub fn wait_until_idle(&self) {
+        self.inner.gpu.wait_until_idle();
     }
 
     /// `newSamplerStateWithDescriptor:`
@@ -857,6 +865,7 @@ impl CommandQueue {
                 handlers: Vec::new(),
                 scheduled_handlers: Vec::new(),
                 encoder_open: false,
+                handlers_running: None,
                 label: None,
                 groups: Vec::new(),
                 error_options: CommandBufferErrorOption::None,
@@ -891,6 +900,8 @@ struct CbInner {
     handlers: Vec<Handler>,
     scheduled_handlers: Vec<Handler>,
     encoder_open: bool,
+    /// the thread that is running the completion handlers
+    handlers_running: Option<ThreadId>,
     label: Option<String>,
     /// open debug groups
     groups: Vec<String>,
@@ -1107,10 +1118,11 @@ impl CommandBuffer {
         })
     }
 
-    /// `commit`: runs the recorded commands. Problems are reported through
-    /// [`status`](Self::status) and [`error`](Self::error), as in Metal. The commands run on the
-    /// calling thread; if one waits for an event that has not reached its value, the command buffer
-    /// stops there and carries on, on the thread that signals the event.
+    /// `commit`: hands the recorded commands to the device's GPU thread and returns at once.
+    /// Use [`wait_until_completed`](Self::wait_until_completed) or a completion handler before
+    /// reading results. Problems are reported through
+    /// [`status`](Self::status) and [`error`](Self::error), as in Metal. If a command waits for an event that has not reached its value, the command buffer
+    /// stops there and carries on when the value is signalled.
     pub fn commit(&self) {
         let calls = {
             let mut c = self.inner.lock().unwrap();
@@ -1135,7 +1147,12 @@ impl CommandBuffer {
             c.status = CommandBufferStatus::Committed;
             Arc::new(std::mem::take(&mut c.commands))
         };
-        self.run(calls, 0);
+        self.schedule(calls, 0);
+    }
+
+    fn schedule(&self, calls: Arc<Vec<Command>>, from: usize) {
+        let cb = self.clone();
+        self.queue.device.inner.gpu.submit(move || cb.run(calls, from));
     }
 
     /// Run `calls[from..]`; stops early at a wait that is not yet satisfied.
@@ -1153,9 +1170,10 @@ impl CommandBuffer {
             }
         }
         let mut failure = None;
+        let mut parked = false;
         for i in from..calls.len() {
             let views: Vec<(&Texture, Option<Vec<u8>>)> = calls[i].buffer_textures().into_iter().map(|t| (t, t.pull())).collect();
-            let result = match &calls[i] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &calls[i] {
                 Command::Compute(c) => c.run(),
                 Command::ExecuteCompute(e) => e.run(),
                 Command::Render(r) => r.run(),
@@ -1175,12 +1193,16 @@ impl CommandBuffer {
                 }
                 Command::Wait { event, value } => {
                     let (cb, rest) = (self.clone(), calls.clone());
-                    if event.register(*value, Box::new(move || cb.run(rest, i + 1))).is_none() {
-                        return; // resumed by `Event::set`
+                    if event.register(*value, Box::new(move || cb.schedule(rest, i + 1))).is_none() {
+                        parked = true; // resumed by `Event::set`
                     }
                     Ok(())
                 }
-            };
+            }));
+            if parked {
+                return;
+            }
+            let result = result.unwrap_or_else(|_| Err(Error::Execution("the command stopped unexpectedly".into())));
             if let Err(e) = result {
                 failure = Some(e);
                 self.inner.lock().unwrap().failed_at = Some(i);
@@ -1200,12 +1222,16 @@ impl CommandBuffer {
                 None => c.status = CommandBufferStatus::Completed,
             }
             c.finished = Some(now_seconds().max(c.started.unwrap_or(0.0)));
+            c.handlers_running = Some(thread::current().id());
             std::mem::take(&mut c.handlers)
         };
         self.changed.notify_all();
         for h in handlers {
-            h(self);
+            // a panicking handler must not leave waiters blocked
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(self)));
         }
+        self.inner.lock().unwrap().handlers_running = None;
+        self.changed.notify_all();
     }
 
     /// `waitUntilScheduled`: returns at once for a command buffer that was not committed.
@@ -1220,7 +1246,8 @@ impl CommandBuffer {
     /// for a command buffer that was not committed.
     pub fn wait_until_completed(&self) {
         let mut c = self.inner.lock().unwrap();
-        while matches!(c.status, CommandBufferStatus::Committed | CommandBufferStatus::Scheduled) {
+        let me = thread::current().id();
+        while matches!(c.status, CommandBufferStatus::Committed | CommandBufferStatus::Scheduled) || c.handlers_running.is_some_and(|t| t != me) {
             c = self.changed.wait(c).unwrap();
         }
     }
@@ -1732,6 +1759,7 @@ impl ComputeCall {
     }
 }
 
+mod gpu_thread;
 mod indirect;
 mod metal4;
 pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet};

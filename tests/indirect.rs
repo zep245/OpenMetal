@@ -81,6 +81,7 @@ fn the_execution_range_can_come_from_a_buffer() {
     range.write(&[2u32, 2]).unwrap();
     let cb = execute(&device, |e| e.execute_commands_in_buffer_indirect(&icb, &range, 0).unwrap());
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
 }
 

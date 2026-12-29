@@ -68,6 +68,7 @@ fn the_same_buffer_can_be_bound_twice() {
     enc.dispatch_threadgroups(Size::d1(1), Size::d1(3)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(buf.read::<f32>().unwrap(), vec![2.0, 4.0, 6.0]);
 }
 
@@ -88,6 +89,7 @@ fn small_constant_data_with_set_bytes_and_offsets() {
     enc.dispatch_threadgroups(Size::d1(1), Size::d1(2)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(out.read::<f32>().unwrap(), vec![0.0, 0.0, 21.0, 32.0]);
 }
@@ -134,6 +136,7 @@ fn mistakes_are_reported() {
     assert!(cb.new_compute_command_encoder().is_err());
     // commit with the encoder still open: reported through the status
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(cb.error().is_some());
     drop(enc);
@@ -153,6 +156,7 @@ fn shader_failures_end_up_in_the_command_buffer() {
     enc.dispatch_threadgroups(Size::d1(1), Size::d1(16)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(matches!(cb.error(), Some(Error::Execution(_))), "{:?}", cb.error());
 }
@@ -185,6 +189,7 @@ fn compute_builtins_through_the_api() {
     enc.dispatch_threads(Size::d1(10), Size::d1(4)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     let got: Vec<u32> = out.read().unwrap();
     let want: Vec<u32> = (0..10u32).map(|g| g + g / 4 + g % 4 + 1 + 3).collect();
@@ -217,6 +222,7 @@ fn threadgroup_memory_through_the_api() {
     enc.dispatch_threadgroups(Size::d1(2), Size::d1(8)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(out.read::<f32>().unwrap(), vec![36.0, 100.0]);
 
@@ -229,6 +235,7 @@ fn threadgroup_memory_through_the_api() {
     enc.dispatch_threadgroups(Size::d1(1), Size::d1(8)).unwrap();
     enc.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(format!("{:?}", cb.error()).contains("no length was set"));
 }

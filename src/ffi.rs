@@ -184,10 +184,12 @@ pub unsafe extern "C" fn om_command_buffer_state(cb: *const CommandBuffer) -> u3
     }
 }
 
-/// Start the command buffer. It runs before this returns, unless it has to wait for an event.
+/// Start the command buffer. It runs before this returns, unless it has to wait for an event:
+/// the Objective-C layer copies buffer contents back right after, so it waits for the GPU thread.
 #[no_mangle]
 pub unsafe extern "C" fn om_command_buffer_commit(cb: *const CommandBuffer) {
     (*cb).commit();
+    (*cb).device().wait_until_idle();
 }
 
 #[no_mangle]
@@ -750,6 +752,7 @@ pub unsafe extern "C" fn om_event_value(event: *const Event) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn om_event_set_value(event: *const Event, value: u64) {
     (*event).set_signaled_value(value);
+    (*event).device().wait_until_idle();
 }
 
 #[no_mangle]

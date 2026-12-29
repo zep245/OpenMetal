@@ -84,9 +84,9 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `status()` | `status` | `NotEnqueued, Enqueued, Committed, Scheduled, Completed, Error` |
 | `error()` | `error` | set when `status()` is `Error` |
 | `enqueue()` | `enqueue` | |
-| `commit()` | `commit` | runs the commands now. Mistakes (a still-open encoder, a second commit) and shader failures end up in `status()` and `error()` |
-| `wait_until_completed()` | `waitUntilCompleted` | returns at once: `commit` already ran everything |
-| `add_completed_handler(f)` | `addCompletedHandler:` | `f` runs at the end of `commit` |
+| `commit()` | `commit` | hands the commands to the GPU thread and returns. Mistakes (a still-open encoder, a second commit) and shader failures end up in `status()` and `error()` |
+| `wait_until_completed()` | `waitUntilCompleted` | blocks until the commands and completion handlers have run |
+| `add_completed_handler(f)` | `addCompletedHandler:` | `f` runs on the GPU thread when the commands have run |
 | `new_compute_command_encoder()` | `computeCommandEncoder` | one open encoder at a time |
 
 ## `ComputeCommandEncoder` (`MTLComputeCommandEncoder`)
@@ -106,9 +106,13 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 ## Differences from Metal
 
 - No Objective-C: there is no `id<MTLDevice>`, no autorelease pools, no protocols to adopt.
-- Commands run synchronously inside `commit`.
+- The GPU is a thread, one per device. All queues of a device share it, so their work does not
+  run in parallel with each other.
+- A dispatch or pass works on copies and writes them back when it ends. A CPU write to a buffer or
+  texture while the GPU is using it can be overwritten; on real hardware it is a data race too.
+- `Device::wait_until_idle()` is extra: it waits until nothing more can run.
+- A completion handler must not wait for a later command buffer: the GPU thread would wait for itself.
 - `Buffer::contents` is replaced by copying methods.
-- Only the compute path exists. There are no textures, samplers, render pipelines or blit encoders.
 - Atomics and SIMD-group functions are partly implemented (see `CPU-BACKEND.md`).
 - Storage modes `Managed` and `Shared` behave the same.
 

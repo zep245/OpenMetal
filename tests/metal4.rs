@@ -47,6 +47,7 @@ fn a_dispatch_reads_the_argument_table_as_it_was() {
     let other = s.device.new_buffer(16, StorageMode::Shared).unwrap();
     s.table.set_address(other.gpu_address(), 2).unwrap();
     s.queue.commit(&mut [&mut cb]).unwrap();
+    s.device.wait_until_idle();
     assert_eq!(s.out.read::<f32>().unwrap(), [2.0, 4.0, 6.0, 8.0]);
     assert_eq!(other.read::<f32>().unwrap(), [0.0; 4]);
 }
@@ -59,6 +60,7 @@ fn an_address_can_point_inside_a_buffer() {
     let mut cb = s.device.new_mtl4_command_buffer();
     encode(&s, &s.device.new_command_allocator(), &mut cb, 2);
     s.queue.commit(&mut [&mut cb]).unwrap();
+    s.device.wait_until_idle();
     assert_eq!(s.out.read::<f32>().unwrap(), [6.0, 8.0, 0.0, 0.0]);
     assert!(s.table.set_address(s.a.gpu_address() + 17, 0).is_err());
     assert!(s.table.set_address(0, 0).is_err());
@@ -79,10 +81,13 @@ fn the_queue_keeps_its_order_behind_a_wait() {
     s.queue.wait_for_event(&event, 1);
     encode(&s, &allocator, &mut cb, 4);
     s.queue.commit(&mut [&mut cb]).unwrap();
+    s.device.wait_until_idle();
     s.queue.signal_event(&done, 7);
+    s.device.wait_until_idle();
     assert_eq!(done.signaled_value(), 0);
     assert_eq!(s.out.read::<f32>().unwrap(), [0.0; 4]);
     event.set_signaled_value(1);
+    event.device().wait_until_idle();
     assert_eq!(done.signaled_value(), 7);
     assert_eq!(s.out.read::<f32>().unwrap(), [2.0, 4.0, 6.0, 8.0]);
 }
@@ -104,6 +109,7 @@ fn copies_fills_and_feedback() {
     allocator.reset().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     s.queue.commit_with_feedback(&mut [&mut cb], move |f| tx.send(f.error.is_none()).unwrap()).unwrap();
+    s.device.wait_until_idle();
     assert!(rx.recv().unwrap());
     let bytes = s.out.read::<u32>().unwrap();
     assert_eq!(bytes[0], 0xABAB_ABAB);
@@ -120,8 +126,10 @@ fn many_commits_behind_a_wait_do_not_overflow_the_stack() {
     s.queue.wait_for_event(&event, 1);
     for i in 1..=20_000 {
         s.queue.signal_event(&done, i);
+        s.device.wait_until_idle();
     }
     event.set_signaled_value(1);
+    event.device().wait_until_idle();
     assert_eq!(done.signaled_value(), 20_000);
 }
 
@@ -169,6 +177,7 @@ fn draw(d: &Draw, encode: impl FnOnce(&mut Mtl4RenderCommandEncoder<'_>)) -> Vec
     e.end_encoding();
     cb.end().unwrap();
     d.queue.commit(&mut [&mut cb]).unwrap();
+    d.device.wait_until_idle();
     d.target.get_bytes()
 }
 
@@ -180,6 +189,7 @@ fn classic_triangle(d: &Draw) -> Vec<u8> {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     target.get_bytes()
 }
 

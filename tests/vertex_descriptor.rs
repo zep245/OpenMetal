@@ -64,6 +64,7 @@ fn draw(s: &Setup, p: &RenderPipelineState, buffers: &[(u32, usize, Vec<u8>)], p
     e.draw_primitives_instanced(primitive, 0, count, instances).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     target
 }
@@ -245,6 +246,7 @@ fn reading_past_the_end_of_a_vertex_buffer_fails_the_command_buffer() {
     e.draw_triangles(0, 3).unwrap();
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     assert!(cb.error().unwrap().to_string().contains("outside"), "{:?}", cb.error());
 }

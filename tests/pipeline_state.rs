@@ -49,6 +49,7 @@ impl Gpu {
         encode(&mut e);
         e.end_encoding();
         cb.commit();
+        cb.device().wait_until_idle();
         assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     }
 
@@ -195,6 +196,7 @@ fn a_dispatch_can_read_its_size_from_a_buffer() {
     assert!(e.dispatch_threadgroups_indirect(&args, 4, Size::d1(1)).is_err());
     e.end_encoding();
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
     assert_eq!(out.read::<f32>().unwrap(), [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 0.0, 0.0]);
 }

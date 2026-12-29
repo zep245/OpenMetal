@@ -24,8 +24,12 @@ Understand what runs on the CPU and what runs on the GPU.
 | kernel function | GPU | general computation | run by `cpu.rs` |
 | vertex function | GPU | vertex processing | run by `cpu.rs` |
 | fragment function | GPU | fragment processing | run by `cpu.rs`, from `raster.rs` |
-| GPU execution units | GPU | execute shader instructions | simulated on CPU threads |
-| command buffer completion | CPU notification | tells the CPU the GPU has finished | completed handler, commit feedback |
+| GPU execution units | GPU | execute shader instructions | simulated: a separate thread runs the shaders |
+| command buffer completion | CPU notification | tells the CPU the GPU has finished | `wait_until_completed`, completed handler; Metal 4: commit feedback, shared event |
+| `MTL4CommandAllocator` | CPU-side API | holds the memory commands are encoded into | `CommandAllocator` |
+| `MTL4ArgumentTable` | set by CPU, read by GPU | tells shaders which buffers and textures to use | `ArgumentTable` |
+| `MTLResidencySet` | CPU-side API | lists the resources the GPU must be able to reach | `ResidencySet` (recorded, not enforced) |
+| `MTL4Compiler` | CPU | builds pipelines | not yet (see the roadmap) |
 
 ## How it fits together
 
@@ -34,7 +38,7 @@ Understand what runs on the CPU and what runs on the GPU.
       |
       v
  runtime.rs        Metal-style API: Device, Buffer, CommandQueue, encoders
-      |  records commands; runs them at commit
+      |  records commands; a GPU thread runs them after commit
       v
  backend           today: cpu.rs, an interpreter for AIR
       |
@@ -67,7 +71,8 @@ Understand what runs on the CPU and what runs on the GPU.
    and finds its kernel entry point in the metadata. A function that is not a kernel is refused.
 3. The encoder records `ComputeCall`s: the pipeline, a snapshot of the buffer
    bindings, and the dispatch size.
-4. `CommandBuffer::commit` runs the calls in order. For each call it
+4. `CommandBuffer::commit` sends the calls to the device's GPU thread (`runtime/gpu_thread.rs`)
+   and returns. That thread runs them in order. For each call it
    - makes a working copy of every bound buffer (one copy per buffer, even if bound at several indices),
    - calls `cpu::dispatch_compute`, which loops over threadgroups and threads,
      builds each thread's arguments from the entry point's metadata
@@ -106,9 +111,10 @@ memory layout, address spaces) instead of squeezing them through another API.
 Rust API returns `Error::InvalidArgument`. Where Metal reports a failure
 through the command buffer, so do we (`status()` and `error()`).
 
-**Commands run synchronously inside `commit`.** This is simple and
-deterministic. `wait_until_completed` therefore returns immediately. An
-asynchronous backend can change that without changing the API.
+**A separate "GPU" thread.** `commit` returns at once, as on real hardware, so the CPU has to
+wait or be notified before it reads results. A command buffer waiting for an event is set aside and
+does not block the thread. The Objective-C layer waits for the thread to go idle after each commit,
+so programs built on `objc/` still see the work done when `commit` returns.
 
 ## Threading
 
@@ -116,4 +122,4 @@ asynchronous backend can change that without changing the API.
 `CommandQueue` are cheap to clone (they hold an `Arc`) and are `Send + Sync`.
 A buffer's memory sits behind a `Mutex`. A dispatch works on a private copy and
 writes it back at the end, so two command buffers never see each other's
-half-finished work. The interpreter itself is single-threaded.
+half-finished work. Large dispatches are also split over several CPU threads.

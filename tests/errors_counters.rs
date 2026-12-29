@@ -18,6 +18,7 @@ fn failing(options: CommandBufferErrorOption) -> CommandBuffer {
         enc.end_encoding();
     }
     cb.commit();
+    cb.device().wait_until_idle();
     assert_eq!(cb.status(), CommandBufferStatus::Error);
     cb
 }

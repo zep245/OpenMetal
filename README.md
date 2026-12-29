@@ -3,7 +3,7 @@
 An open-source, clean-room implementation of Apple's **Metal** API, written in Rust.
 
 The goal is to understand how the CPU and the GPU work together, by building the Metal 4 API
-ourselves. Everything runs on the CPU: the "GPU side" is simulated by an interpreter that runs
+ourselves. Everything runs on the CPU: the "GPU" is a separate thread with an interpreter that runs
 Apple-compiled shaders, so no GPU is needed.
 
 No Apple code is used. See `docs/CLEAN-ROOM.md`.
@@ -72,6 +72,7 @@ The same code is tested in `src/runtime.rs`.
 Runnable examples are in `examples/`:
 
 ```
+cargo run --release --example cpu_gpu_together
 cargo run --release --example metal4_cpu_gpu
 cargo run --release --example add_arrays
 cargo run --release --example triangle_vertices
