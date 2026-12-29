@@ -364,6 +364,16 @@ pub enum TexelFormat {
     R32Sint,
     Rgba32Uint,
     Rgba32Sint,
+    R8Uint,
+    R8Sint,
+    Rg8Uint,
+    Rg8Sint,
+    R16Uint,
+    R16Sint,
+    Rg16Uint,
+    Rg16Sint,
+    Rg32Uint,
+    Rg32Sint,
     /// one 32-bit float depth value per pixel
     Depth32Float,
     /// one 8-bit stencil value per pixel (read and written as 0..255)
@@ -374,10 +384,10 @@ impl TexelFormat {
     pub fn bytes_per_pixel(self) -> usize {
         use TexelFormat::*;
         match self {
-            R8Unorm | R8Snorm | Stencil8 => 1,
-            Rg8Unorm | Rg8Snorm | R16Float | R16Unorm => 2,
-            Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float | Rgba8Snorm | Rg16Unorm | Rgb10A2Unorm => 4,
-            Rgba16Float | Rg32Float | Rgba16Unorm => 8,
+            R8Unorm | R8Snorm | R8Uint | R8Sint | Stencil8 => 1,
+            Rg8Unorm | Rg8Snorm | R16Float | R16Unorm | Rg8Uint | Rg8Sint | R16Uint | R16Sint => 2,
+            Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rg16Float | R32Float | Depth32Float | Rgba8Snorm | Rg16Unorm | Rgb10A2Unorm | Rg16Uint | Rg16Sint => 4,
+            Rgba16Float | Rg32Float | Rgba16Unorm | Rg32Uint | Rg32Sint => 8,
             Rgba32Float | Rgba32Uint | Rgba32Sint => 16,
             Rgba8Uint | Rgba8Sint | R32Uint | R32Sint => 4,
             Rgba16Uint | Rgba16Sint => 8,
@@ -393,12 +403,12 @@ impl TexelFormat {
     pub(crate) fn integer(self) -> Option<(usize, bool)> {
         use TexelFormat::*;
         match self {
-            Rgba8Uint => Some((1, false)),
-            Rgba8Sint => Some((1, true)),
-            Rgba16Uint => Some((2, false)),
-            Rgba16Sint => Some((2, true)),
-            R32Uint | Rgba32Uint => Some((4, false)),
-            R32Sint | Rgba32Sint => Some((4, true)),
+            R8Uint | Rg8Uint | Rgba8Uint => Some((1, false)),
+            R8Sint | Rg8Sint | Rgba8Sint => Some((1, true)),
+            R16Uint | Rg16Uint | Rgba16Uint => Some((2, false)),
+            R16Sint | Rg16Sint | Rgba16Sint => Some((2, true)),
+            R32Uint | Rg32Uint | Rgba32Uint => Some((4, false)),
+            R32Sint | Rg32Sint | Rgba32Sint => Some((4, true)),
             _ => None,
         }
     }
@@ -417,8 +427,8 @@ impl TexelFormat {
     fn channels(self) -> usize {
         use TexelFormat::*;
         match self {
-            R8Unorm | R8Snorm | R16Unorm | R16Float | R32Float | R32Uint | R32Sint | Depth32Float | Stencil8 => 1,
-            Rg8Unorm | Rg8Snorm | Rg16Unorm | Rg16Float | Rg32Float => 2,
+            R8Unorm | R8Snorm | R16Unorm | R16Float | R32Float | R32Uint | R32Sint | R8Uint | R8Sint | R16Uint | R16Sint | Depth32Float | Stencil8 => 1,
+            Rg8Unorm | Rg8Snorm | Rg16Unorm | Rg16Float | Rg32Float | Rg8Uint | Rg8Sint | Rg16Uint | Rg16Sint | Rg32Uint | Rg32Sint => 2,
             _ => 4,
         }
     }
@@ -452,7 +462,7 @@ impl TexelFormat {
                 R32Float | Rg32Float | Rgba32Float | Depth32Float => f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]),
                 Stencil8 => f32::from(b[i]),
                 // shaders do not read these as floats: see `read_int`
-                Rgba8Uint | Rgba8Sint | Rgba16Uint | Rgba16Sint | R32Uint | R32Sint | Rgba32Uint | Rgba32Sint => 0.0,
+                _ => 0.0,
             };
         }
         if matches!(self, Bgra8Unorm | Bgra8UnormSrgb) {
@@ -492,7 +502,7 @@ impl TexelFormat {
                 R16Float | Rg16Float | Rgba16Float => b[2 * i..2 * i + 2].copy_from_slice(&f32_to_f16_bits(c).to_le_bytes()),
                 R32Float | Rg32Float | Rgba32Float | Depth32Float => b[4 * i..4 * i + 4].copy_from_slice(&c.to_le_bytes()),
                 Stencil8 => b[i] = c.clamp(0.0, 255.0) as u8,
-                Rgba8Uint | Rgba8Sint | Rgba16Uint | Rgba16Sint | R32Uint | R32Sint | Rgba32Uint | Rgba32Sint => {}
+                _ => {}
             }
         }
     }

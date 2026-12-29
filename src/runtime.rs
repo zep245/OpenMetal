@@ -1033,8 +1033,16 @@ impl CommandBuffer {
                 return invalid("the depth resolve texture must have the size of the attachment and a depth format");
             }
         }
+        if let Some(target) = &descriptor.stencil_resolve {
+            if stencil.is_none() || sample_count == 1 || target.sample_count != 1 {
+                return invalid("a stencil resolve goes from a multisample stencil attachment to a single-sample texture");
+            }
+            if (target.width(), target.height(), target.pixel_format()) != (width, height, PixelFormat::Stencil8) {
+                return invalid("the stencil resolve texture must have the size of the attachment and a stencil format");
+            }
+        }
         let mut seen: Vec<&Texture> = Vec::new();
-        for t in descriptor.depth_resolve.iter().chain(colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)).chain(stencil.iter().map(|s| &s.0)).chain(resolves.iter().map(|r| &r.1))) {
+        for t in descriptor.stencil_resolve.iter().chain(descriptor.depth_resolve.iter()).chain(colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)).chain(stencil.iter().map(|s| &s.0)).chain(resolves.iter().map(|r| &r.1))) {
             if seen.iter().any(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
                 return invalid("a texture is used by two attachments");
             }
@@ -1055,7 +1063,7 @@ impl CommandBuffer {
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
-            pass: Some(RenderPass { colors, depth, stencil, resolves, depth_resolve: descriptor.depth_resolve.clone(), sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
+            pass: Some(RenderPass { colors, depth, stencil, resolves, depth_resolve: descriptor.depth_resolve.clone(), stencil_resolve: descriptor.stencil_resolve.clone(), sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
             fixed: raster::Fixed::default(),
             depth_state: None,
             visibility: None,
@@ -1152,6 +1160,7 @@ impl CommandBuffer {
             let views: Vec<(&Texture, Option<Vec<u8>>)> = calls[i].buffer_textures().into_iter().map(|t| (t, t.pull())).collect();
             let result = match &calls[i] {
                 Command::Compute(c) => c.run(),
+                Command::ExecuteCompute(e) => e.run(),
                 Command::Render(r) => r.run(),
                 Command::Blit(b) => b.run(),
                 Command::UpdateFence(f) => {
@@ -1653,6 +1662,8 @@ impl Resources {
 
 enum Command {
     Compute(ComputeCall),
+    /// `executeCommandsInBuffer:` in a compute encoder
+    ExecuteCompute(indirect::ExecuteCompute),
     Render(RenderPass),
     Blit(BlitOp),
     /// `encodeSignalEvent:value:`
@@ -1672,17 +1683,19 @@ impl Command {
         let mut all: Vec<&Texture> = Vec::new();
         match self {
             Command::Compute(c) => all.extend(c.textures.values()),
+            Command::ExecuteCompute(e) => all.extend(e.inherited.textures.values()),
             Command::Render(r) => {
                 all.extend(r.colors.iter().map(|c| &c.1));
-                for d in &r.draws {
-                    all.extend(d.vertex.textures.values());
-                    all.extend(d.fragment.textures.values());
+                for item in &r.draws {
+                    let (vertex, fragment) = item.stages();
+                    all.extend(vertex.textures.values());
+                    all.extend(fragment.textures.values());
                 }
             }
             Command::Blit(b) => match b {
                 BlitOp::TexToTex { src, dst, .. } | BlitOp::Images { src, dst, .. } => all.extend([src, dst]),
                 BlitOp::BufToTex { tex, .. } | BlitOp::TexToBuf { tex, .. } | BlitOp::Mipmaps(tex) => all.push(tex),
-                BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::Sample { .. } | BlitOp::Resolve { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
+                BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::ResetCommands { .. } | BlitOp::CopyCommands { .. } | BlitOp::Sample { .. } | BlitOp::Resolve { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
             },
             Command::Signal { .. } | Command::Wait { .. } | Command::Sample { .. } | Command::UpdateFence(_) | Command::WaitFence(_) => {}
         }
@@ -1736,6 +1749,27 @@ impl ComputeCall {
     }
 }
 
+mod indirect;
+pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandTypes, IndirectComputeCommand, IndirectRenderCommand};
+
+fn check_threadgroup(p: &ComputePipelineState, tpt: Size, tg_memory: &HashMap<u32, usize>) -> Result<()> {
+    if tpt.width == 0 || tpt.height == 0 || tpt.depth == 0 {
+        return invalid("threads per threadgroup must not be zero");
+    }
+    if tpt.volume() > p.max_total_threads_per_threadgroup() {
+        return invalid(format!(
+            "{} threads per threadgroup is more than maxTotalThreadsPerThreadgroup ({})",
+            tpt.volume(),
+            p.max_total_threads_per_threadgroup()
+        ));
+    }
+    let total = p.inner.static_tg + tg_memory.values().sum::<usize>();
+    if total > MAX_THREADGROUP_MEMORY {
+        return invalid(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
+    }
+    Ok(())
+}
+
 /// `MTLComputeCommandEncoder`
 pub struct ComputeCommandEncoder {
     cb: CommandBuffer,
@@ -1745,7 +1779,7 @@ pub struct ComputeCommandEncoder {
     textures: HashMap<u32, Texture>,
     tg_memory: HashMap<u32, usize>,
     samplers: HashMap<u32, SamplerDescriptor>,
-    calls: Vec<ComputeCall>,
+    calls: Vec<Command>,
     /// fence commands, with the number of dispatches before each
     fences: Vec<(usize, Command)>,
     ended: bool,
@@ -1865,20 +1899,7 @@ impl ComputeCommandEncoder {
 
     fn check_threads(&self, tpt: Size) -> Result<ComputePipelineState> {
         let p = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no compute pipeline state is set".into()))?;
-        if tpt.width == 0 || tpt.height == 0 || tpt.depth == 0 {
-            return invalid("threads per threadgroup must not be zero");
-        }
-        if tpt.volume() > p.max_total_threads_per_threadgroup() {
-            return invalid(format!(
-                "{} threads per threadgroup is more than maxTotalThreadsPerThreadgroup ({})",
-                tpt.volume(),
-                p.max_total_threads_per_threadgroup()
-            ));
-        }
-        let total = p.inner.static_tg + self.tg_memory.values().sum::<usize>();
-        if total > MAX_THREADGROUP_MEMORY {
-            return invalid(format!("threadgroup memory of {total} bytes is more than the {MAX_THREADGROUP_MEMORY} bytes allowed"));
-        }
+        check_threadgroup(&p, tpt, &self.tg_memory)?;
         Ok(p)
     }
 
@@ -1890,7 +1911,7 @@ impl ComputeCommandEncoder {
             threads_per_threadgroup: threads_per_threadgroup.to_u32()?,
             grid_threads: None,
         };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), samplers: self.samplers.clone(), dispatch: d, indirect: None });
+        self.calls.push(Command::Compute(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), samplers: self.samplers.clone(), dispatch: d, indirect: None }));
         Ok(())
     }
 
@@ -1901,7 +1922,7 @@ impl ComputeCommandEncoder {
         let tpt = threads_per_threadgroup.to_u32()?;
         let groups = [grid[0].div_ceil(tpt[0]), grid[1].div_ceil(tpt[1]), grid[2].div_ceil(tpt[2])];
         let d = Dispatch { threadgroups: groups, threads_per_threadgroup: tpt, grid_threads: Some(grid) };
-        self.calls.push(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), samplers: self.samplers.clone(), dispatch: d, indirect: None });
+        self.calls.push(Command::Compute(ComputeCall { pipeline: p, bindings: self.bindings.clone(), textures: self.textures.clone(), tg_memory: self.tg_memory.clone(), samplers: self.samplers.clone(), dispatch: d, indirect: None }));
         Ok(())
     }
 
@@ -1912,7 +1933,7 @@ impl ComputeCommandEncoder {
             return invalid("the indirect arguments must be 4-byte aligned and inside the buffer");
         }
         self.dispatch_threadgroups(Size::new(0, 0, 0), threads_per_threadgroup)?;
-        if let Some(call) = self.calls.last_mut() {
+        if let Some(Command::Compute(call)) = self.calls.last_mut() {
             call.indirect = Some((arguments.clone(), offset));
         }
         Ok(())
@@ -1935,7 +1956,7 @@ impl ComputeCommandEncoder {
             while let Some((_, cmd)) = fences.next_if(|(at, _)| *at <= i) {
                 c.commands.push(cmd);
             }
-            c.commands.push(Command::Compute(call));
+            c.commands.push(call);
         }
         c.commands.extend(fences.map(|(_, cmd)| cmd));
         self.info.record(&mut c, start);
@@ -1955,6 +1976,8 @@ enum BlitOp {
     Images { src: Texture, dst: Texture, src_slice: u32, src_level: u32, dst_slice: u32, dst_level: u32, slices: u32, levels: u32 },
     Mipmaps(Texture),
     Sample { buffer: CounterSampleBuffer, index: usize },
+    ResetCommands { commands: IndirectCommandBuffer, range: std::ops::Range<usize> },
+    CopyCommands { src: IndirectCommandBuffer, range: std::ops::Range<usize>, dst: IndirectCommandBuffer, index: usize },
     Resolve { samples: CounterSampleBuffer, range: std::ops::Range<usize>, dst: Buffer, dst_offset: usize },
     UpdateFence(Fence),
     WaitFence(Fence),
@@ -2058,6 +2081,8 @@ impl BlitOp {
                 }
             }
             BlitOp::Sample { buffer, index } => buffer.sample(*index),
+            BlitOp::ResetCommands { commands, range } => commands.reset(range.clone())?,
+            BlitOp::CopyCommands { src, range, dst, index } => src.copy_to(range.clone(), dst, *index)?,
             BlitOp::Resolve { samples, range, dst, dst_offset } => {
                 let bytes: Vec<u8> = samples.values(range.clone()).iter().flat_map(|v| v.to_le_bytes()).collect();
                 dst.inner.data.lock().unwrap()[*dst_offset..*dst_offset + bytes.len()].copy_from_slice(&bytes);
@@ -2510,6 +2535,9 @@ pub struct RenderPassDescriptor {
     /// `depthAttachment.resolveTexture`: gets sample 0 of the multisample depth attachment
     /// (`MTLMultisampleDepthResolveFilterSample0`, the default)
     pub depth_resolve: Option<Texture>,
+    /// `stencilAttachment.resolveTexture`: gets sample 0 of the multisample stencil attachment
+    /// (`MTLMultisampleStencilResolveFilterSample0`, the default)
+    pub stencil_resolve: Option<Texture>,
     /// `visibilityResultBuffer`
     pub visibility_result_buffer: Option<Buffer>,
 }
@@ -2591,6 +2619,7 @@ pub enum VisibilityResultMode {
 }
 
 /// Which vertices a draw call shades.
+#[derive(Clone)]
 enum Vertices {
     /// `drawPrimitives:vertexStart:vertexCount:`
     Range { start: u32, count: u32 },
@@ -2620,6 +2649,7 @@ fn command_words<const N: usize>(buffer: &Buffer, offset: usize) -> Result<[u32;
     Ok(std::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())))
 }
 
+#[derive(Clone)]
 struct DrawCall {
     pipeline: RenderPipelineState,
     vertex: StageBindings,
@@ -2694,11 +2724,12 @@ struct RenderPass {
     stencil: Option<(Texture, Option<u8>)>,
     resolves: Vec<(u32, Texture)>,
     depth_resolve: Option<Texture>,
+    stencil_resolve: Option<Texture>,
     sample_count: u32,
     visibility: Option<Buffer>,
     width: u32,
     height: u32,
-    draws: Vec<DrawCall>,
+    draws: Vec<indirect::PassItem>,
 }
 
 impl RenderPass {
@@ -2731,7 +2762,8 @@ impl RenderPass {
         }
         // occlusion query results, by offset into the visibility result buffer
         let mut visibility: HashMap<usize, u64> = HashMap::new();
-        for draw in &self.draws {
+        for draw in indirect::expand(&self.draws, self.sample_count)? {
+            let draw: &DrawCall = &draw;
             let mut vertex = Resources::load(&draw.vertex.buffers, &draw.vertex.textures);
             vertex.space.samplers = draw.vertex.samplers.clone();
             let mut fragment = Resources::load(&draw.fragment.buffers, &draw.fragment.textures);
@@ -2787,6 +2819,15 @@ impl RenderPass {
         for ((_, data), (_, texture, _)) in colors.into_iter().zip(&self.colors) {
             *texture.inner.lock().unwrap() = data;
         }
+        if let (Some(data), Some(target)) = (stencil.as_ref(), &self.stencil_resolve) {
+            let mut out = target.inner.lock().unwrap();
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    let px = data.read_sample(0, i64::from(x), i64::from(y)).map_err(exec)?;
+                    out.write(i64::from(x), i64::from(y), px).map_err(exec)?;
+                }
+            }
+        }
         if let (Some(data), Some((texture, _))) = (stencil, &self.stencil) {
             *texture.inner.lock().unwrap() = data;
         }
@@ -2811,6 +2852,7 @@ impl RenderPass {
             || self.stencil.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
             || self.resolves.iter().any(|(_, t)| Arc::ptr_eq(&t.inner, &texture.inner))
             || self.depth_resolve.as_ref().is_some_and(|t| Arc::ptr_eq(&t.inner, &texture.inner))
+            || self.stencil_resolve.as_ref().is_some_and(|t| Arc::ptr_eq(&t.inner, &texture.inner))
     }
 }
 
@@ -2939,7 +2981,7 @@ impl RenderCommandEncoder {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_indexed_primitives_base(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32, base_vertex: i32, base_instance: u32) -> Result<()> {
         self.draw_indexed_primitives_instanced(primitive, index_count, index_type, index_buffer, index_buffer_offset, instance_count)?;
-        if let Some(DrawCall { vertices: Vertices::Indexed { base_vertex: b, .. }, .. }) = self.pass.as_mut().and_then(|p| p.draws.last_mut()) {
+        if let Some(DrawCall { vertices: Vertices::Indexed { base_vertex: b, .. }, .. }) = self.last_draw() {
             *b = base_vertex;
         }
         self.set_last_base_instance(base_instance);
@@ -2947,8 +2989,15 @@ impl RenderCommandEncoder {
     }
 
     fn set_last_base_instance(&mut self, base_instance: u32) {
-        if let Some(draw) = self.pass.as_mut().and_then(|p| p.draws.last_mut()) {
+        if let Some(draw) = self.last_draw() {
             draw.base_instance = base_instance;
+        }
+    }
+
+    fn last_draw(&mut self) -> Option<&mut DrawCall> {
+        match self.pass.as_mut()?.draws.last_mut()? {
+            indirect::PassItem::Draw(d) => Some(d),
+            indirect::PassItem::Execute(_) => None,
         }
     }
 
@@ -3058,7 +3107,7 @@ impl RenderCommandEncoder {
         self.draw_primitives_instanced(primitive, vertex_start, vertex_count, 1)
     }
 
-    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`. Points are not implemented.
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`.
     pub fn draw_primitives_instanced(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
         let vertices = Vertices::Range { start: vertex_start, count: vertex_count };
         self.push_draw(primitive, vertices, instance_count)
@@ -3083,7 +3132,7 @@ impl RenderCommandEncoder {
     /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:`. Each
     /// index is the `[[vertex_id]]` of a vertex. The offset must be a multiple of the index size and
     /// the indices must lie inside the buffer. The indices are read when the command buffer runs, not
-    /// now. (Points are not implemented.)
+    /// now.
     pub fn draw_indexed_primitives_instanced(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: &Buffer, index_buffer_offset: usize, instance_count: u32) -> Result<()> {
         if self.pipeline.is_none() {
             return invalid("no render pipeline state is set");
@@ -3118,7 +3167,7 @@ impl RenderCommandEncoder {
         }
         let draw = DrawCall { pipeline, vertex: self.vertex.clone(), fragment: self.fragment.clone(), fixed, primitive, vertices, instances, base_instance: 0, visibility: self.visibility };
         if let Some(pass) = &mut self.pass {
-            pass.draws.push(draw);
+            pass.draws.push(indirect::PassItem::Draw(Box::new(draw)));
         }
         Ok(())
     }

@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **195** of them (10.6%).
+OpenMetal implements **227** of them (12.4%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -210,19 +210,51 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDevice` | `supportsTextureSampleCount:` | `Device::supports_texture_sample_count` | implemented |  |
 | `MTLTexture` | `sampleCount` | `Texture::sample_count` | implemented |  |
 | `MTLRenderPassAttachmentDescriptor` | `resolveTexture` | `RenderPassDescriptor::set_color_resolve_texture` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `commandTypes` | `IndirectCommandBufferDescriptor::command_types` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `inheritPipelineState` | `IndirectCommandBufferDescriptor::inherit_pipeline_state` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `inheritBuffers` | `IndirectCommandBufferDescriptor::inherit_buffers` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `maxVertexBufferBindCount` | `IndirectCommandBufferDescriptor::max_vertex_buffer_bind_count` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `maxFragmentBufferBindCount` | `IndirectCommandBufferDescriptor::max_fragment_buffer_bind_count` | implemented |  |
+| `MTLIndirectCommandBufferDescriptor` | `maxKernelBufferBindCount` | `IndirectCommandBufferDescriptor::max_kernel_buffer_bind_count` | implemented |  |
+| `MTLDevice` | `newIndirectCommandBufferWithDescriptor:maxCommandCount:options:` | `Device::new_indirect_command_buffer` | partial | no options |
+| `MTLIndirectCommandBuffer` | `size` | `IndirectCommandBuffer::size` | implemented |  |
+| `MTLIndirectCommandBuffer` | `resetWithRange:` | `IndirectCommandBuffer::reset` | implemented |  |
+| `MTLIndirectCommandBuffer` | `indirectRenderCommandAtIndex:` | `IndirectCommandBuffer::indirect_render_command` | implemented |  |
+| `MTLIndirectCommandBuffer` | `indirectComputeCommandAtIndex:` | `IndirectCommandBuffer::indirect_compute_command` | implemented |  |
+| `MTLIndirectRenderCommand` | `setRenderPipelineState:` | `IndirectRenderCommand::set_render_pipeline_state` | implemented |  |
+| `MTLIndirectRenderCommand` | `setVertexBuffer:offset:atIndex:` | `IndirectRenderCommand::set_vertex_buffer` | implemented |  |
+| `MTLIndirectRenderCommand` | `setFragmentBuffer:offset:atIndex:` | `IndirectRenderCommand::set_fragment_buffer` | implemented |  |
+| `MTLIndirectRenderCommand` | `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:` | `IndirectRenderCommand::draw_primitives` | implemented |  |
+| `MTLIndirectRenderCommand` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:` | `IndirectRenderCommand::draw_indexed_primitives` | implemented |  |
+| `MTLIndirectRenderCommand` | `reset` | `IndirectRenderCommand::reset` | implemented |  |
+| `MTLIndirectComputeCommand` | `setComputePipelineState:` | `IndirectComputeCommand::set_compute_pipeline_state` | implemented |  |
+| `MTLIndirectComputeCommand` | `setKernelBuffer:offset:atIndex:` | `IndirectComputeCommand::set_kernel_buffer` | implemented |  |
+| `MTLIndirectComputeCommand` | `concurrentDispatchThreadgroups:threadsPerThreadgroup:` | `IndirectComputeCommand::concurrent_dispatch_threadgroups` | implemented |  |
+| `MTLIndirectComputeCommand` | `concurrentDispatchThreads:threadsPerThreadgroup:` | `IndirectComputeCommand::concurrent_dispatch_threads` | implemented |  |
+| `MTLIndirectComputeCommand` | `setBarrier` | `IndirectComputeCommand::set_barrier` | implemented |  |
+| `MTLIndirectComputeCommand` | `clearBarrier` | `IndirectComputeCommand::clear_barrier` | implemented |  |
+| `MTLIndirectComputeCommand` | `reset` | `IndirectComputeCommand::reset` | implemented |  |
+| `MTLIndirectComputeCommand` | `setThreadgroupMemoryLength:atIndex:` | `IndirectComputeCommand::set_threadgroup_memory_length` | implemented |  |
+| `MTLRenderCommandEncoder` | `executeCommandsInBuffer:withRange:` | `RenderCommandEncoder::execute_commands_in_buffer` | implemented |  |
+| `MTLRenderCommandEncoder` | `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:` | `RenderCommandEncoder::execute_commands_in_buffer_indirect` | implemented |  |
+| `MTLComputeCommandEncoder` | `executeCommandsInBuffer:withRange:` | `ComputeCommandEncoder::execute_commands_in_buffer` | implemented |  |
+| `MTLComputeCommandEncoder` | `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:` | `ComputeCommandEncoder::execute_commands_in_buffer_indirect` | implemented |  |
+| `MTLBlitCommandEncoder` | `resetCommandsInBuffer:withRange:` | `BlitCommandEncoder::reset_commands_in_buffer` | implemented |  |
+| `MTLBlitCommandEncoder` | `copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:` | `BlitCommandEncoder::copy_indirect_command_buffer` | implemented |  |
+| `MTLBlitCommandEncoder` | `optimizeIndirectCommandBuffer:withRange:` | `BlitCommandEncoder::optimize_indirect_command_buffer` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
 | Metal 4 (MTL4*) | 57 | 412 | 0 |
-| Render pipelines and render encoding | 22 | 354 | 44 |
-| Device and other | 18 | 212 | 22 |
-| Command queues, buffers and encoders | 23 | 204 | 47 |
+| Render pipelines and render encoding | 22 | 354 | 52 |
+| Device and other | 18 | 212 | 23 |
+| Command queues, buffers and encoders | 23 | 204 | 60 |
 | Textures, samplers and pixel formats | 30 | 166 | 37 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 26 |
-| Compute pipelines and compute encoding | 9 | 99 | 15 |
+| Compute pipelines and compute encoding | 9 | 99 | 25 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
 
@@ -322,7 +354,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArgumentEncoder` | protocol | 27 | 0 | MTLArgumentEncoder.h |
 | `MTLBinaryArchiveDescriptor` | interface | 1 | 0 | MTLBinaryArchive.h |
 | `MTLBinaryArchive` | protocol | 9 | 0 | MTLBinaryArchive.h |
-| `MTLBlitCommandEncoder` | protocol | 24 | 14 | MTLBlitCommandEncoder.h |
+| `MTLBlitCommandEncoder` | protocol | 24 | 17 | MTLBlitCommandEncoder.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
@@ -336,7 +368,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCommandEncoder` | protocol | 7 | 3 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 3 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
-| `MTLComputeCommandEncoder` | protocol | 39 | 12 | MTLComputeCommandEncoder.h |
+| `MTLComputeCommandEncoder` | protocol | 39 | 14 | MTLComputeCommandEncoder.h |
 | `MTLComputePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLComputePass.h |
 | `MTLComputePassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLComputePass.h |
 | `MTLComputePassDescriptor` | interface | 3 | 0 | MTLComputePass.h |
@@ -352,7 +384,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 22 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 23 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -383,10 +415,10 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLIOScratchBufferAllocator` | protocol | 1 | 0 | MTLIOCommandQueue.h |
 | `MTLIOCommandQueueDescriptor` | interface | 5 | 0 | MTLIOCommandQueue.h |
 | `MTLIOFileHandle` | protocol | 1 | 0 | MTLIOCommandQueue.h |
-| `MTLIndirectCommandBufferDescriptor` | interface | 19 | 0 | MTLIndirectCommandBuffer.h |
-| `MTLIndirectCommandBuffer` | protocol | 5 | 0 | MTLIndirectCommandBuffer.h |
-| `MTLIndirectRenderCommand` | protocol | 22 | 0 | MTLIndirectCommandEncoder.h |
-| `MTLIndirectComputeCommand` | protocol | 11 | 0 | MTLIndirectCommandEncoder.h |
+| `MTLIndirectCommandBufferDescriptor` | interface | 19 | 6 | MTLIndirectCommandBuffer.h |
+| `MTLIndirectCommandBuffer` | protocol | 5 | 4 | MTLIndirectCommandBuffer.h |
+| `MTLIndirectRenderCommand` | protocol | 22 | 6 | MTLIndirectCommandEncoder.h |
+| `MTLIndirectComputeCommand` | protocol | 11 | 8 | MTLIndirectCommandEncoder.h |
 | `MTLIntersectionFunctionTableDescriptor` | interface | 2 | 0 | MTLIntersectionFunctionTable.h |
 | `MTLIntersectionFunctionTable` | protocol | 11 | 0 | MTLIntersectionFunctionTable.h |
 | `MTLVertexAttribute` | interface | 6 | 0 | MTLLibrary.h |
@@ -407,7 +439,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLRasterizationRateLayerArray` | interface | 2 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMapDescriptor` | interface | 9 | 0 | MTLRasterizationRate.h |
 | `MTLRasterizationRateMap` | protocol | 10 | 0 | MTLRasterizationRate.h |
-| `MTLRenderCommandEncoder` | protocol | 131 | 29 | MTLRenderCommandEncoder.h |
+| `MTLRenderCommandEncoder` | protocol | 131 | 31 | MTLRenderCommandEncoder.h |
 | `MTLRenderPassAttachmentDescriptor` | interface | 11 | 1 | MTLRenderPass.h |
 | `MTLRenderPassColorAttachmentDescriptor` | interface | 1 | 0 | MTLRenderPass.h |
 | `MTLRenderPassDepthAttachmentDescriptor` | interface | 2 | 0 | MTLRenderPass.h |

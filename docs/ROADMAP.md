@@ -8,7 +8,7 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Decode types, constants, instructions and shader metadata.
 - Metal memory layout, checked against Apple's own numbers.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
-- Metal-style API (148 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
+- Metal-style API (227 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
   compute and render pipelines, queues, command buffers and the compute, blit and render encoders.
 - Textures and samplers on the CPU backend: 2D, 2D array, cube and depth textures in three pixel formats
   (RGBA8 unorm, RGBA32 float, depth32 float), `sample` (levels, bias, gradients, offsets, compare), `read`, `write`.
@@ -33,6 +33,8 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 - Encoder execution status after a failed command buffer, and timestamp counter sample buffers.
 - Events and shared events, fences, mipmap generation, heaps of buffers, `didModifyRange:`, scheduled handlers, command buffer timing and
   debug groups.
+- Indirect command buffers encoded on the CPU (compute and draws; execute, copy and reset), stencil resolve,
+  and all 8, 16 and 32-bit integer formats with one, two and four channels.
 
 ## Next: finish the compute path (nearly there)
 
@@ -44,13 +46,15 @@ Ordered by what unlocks the most. Nothing here is promised for a date.
 
 ## Then: graphics
 
-5. **Textures and samplers, rest**: more integer pixel formats and integer colour targets, 1D and 3D textures, cube arrays,
+5. **Textures and samplers, rest**: integer colour targets, 1D and 3D textures, cube arrays,
    reading multisampled textures in shaders, `gather` on arrays and cubes, anisotropic filtering.
+   Waiting for compiled samples: `31` to `34`.
 6. **Render pipelines and a software rasterizer, rest**: the combined depth-stencil formats,
-   depth and stencil resolve, per-sample shading. Two rules are assumptions until a real GPU or
+   per-sample shading (waiting for `35`). Two rules are assumptions until a real GPU or
    sample says otherwise: which pixels a line lights (see `raster.rs`), and which vertex gives the flat inputs
    of a triangle-strip triangle (the lowest numbered one).
-7. **Render command encoder, rest**: indirect command buffers and the rest of the render API.
+7. **Render command encoder, rest**: the rest of the render API. Indirect command buffers: not yet
+   commands encoded by shaders, and not yet in `Metal.h`.
 
 ## Then: independence from Apple's compiler
 

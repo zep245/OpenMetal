@@ -369,9 +369,32 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
     t->_pixelFormat = d.pixelFormat;
     switch (d.pixelFormat) {
         case MTLPixelFormatR8Unorm:
-        case MTLPixelFormatStencil8: t->_bytesPerPixel = 1; break;
-        case MTLPixelFormatRGBA16Float: t->_bytesPerPixel = 8; break;
-        case MTLPixelFormatRGBA32Float: t->_bytesPerPixel = 16; break;
+        case MTLPixelFormatR8Snorm:
+        case MTLPixelFormatR8Uint:
+        case MTLPixelFormatR8Sint:
+        case MTLPixelFormatStencil8:
+            t->_bytesPerPixel = 1; break;
+        case MTLPixelFormatR16Unorm:
+        case MTLPixelFormatR16Uint:
+        case MTLPixelFormatR16Sint:
+        case MTLPixelFormatR16Float:
+        case MTLPixelFormatRG8Unorm:
+        case MTLPixelFormatRG8Snorm:
+        case MTLPixelFormatRG8Uint:
+        case MTLPixelFormatRG8Sint:
+            t->_bytesPerPixel = 2; break;
+        case MTLPixelFormatRG32Uint:
+        case MTLPixelFormatRG32Sint:
+        case MTLPixelFormatRG32Float:
+        case MTLPixelFormatRGBA16Unorm:
+        case MTLPixelFormatRGBA16Uint:
+        case MTLPixelFormatRGBA16Sint:
+        case MTLPixelFormatRGBA16Float:
+            t->_bytesPerPixel = 8; break;
+        case MTLPixelFormatRGBA32Uint:
+        case MTLPixelFormatRGBA32Sint:
+        case MTLPixelFormatRGBA32Float:
+            t->_bytesPerPixel = 16; break;
         default: t->_bytesPerPixel = 4; break;
     }
     return t;
