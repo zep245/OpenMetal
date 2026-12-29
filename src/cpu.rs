@@ -1,4 +1,4 @@
-//! CPU reference backend: runs Apple AIR directly, with no GPU and no driver.
+//! CPU reference backend: runs Apple AIR directly, with no GPU.
 //!
 //! This is an interpreter over the instructions decoded by `ir.rs`. It is the
 //! part that gives OpenMetal real Metal behaviour without any hardware:

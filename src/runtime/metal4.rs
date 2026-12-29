@@ -1,8 +1,8 @@
-//! Metal 4: the compute path. Command allocators, command buffers that are begun and ended, a
+//! Metal 4: compute and drawing. Command allocators, command buffers that are begun and ended, a
 //! queue that commits several of them, argument tables of GPU addresses and residency sets. The
-//! work is the same as the classic API's, so GPU drivers get it through the same interface.
+//! work itself is done by the same code as the classic API.
 //!
-//! Assumed, not yet compared with Apple's Metal: the argument table is read at each dispatch;
+//! Assumed, not yet compared with Apple's Metal: the argument table is read at each dispatch and draw;
 //! commands run in order (so barriers have nothing to do); residency is recorded, not enforced.
 
 use super::*;
@@ -165,6 +165,7 @@ enum State {
 
 /// `MTL4CommandBuffer`
 pub struct Mtl4CommandBuffer {
+    device: Device,
     state: State,
     commands: Vec<Command>,
 }
@@ -187,6 +188,17 @@ impl Mtl4CommandBuffer {
             return invalid("begin the command buffer first");
         }
         Ok(Mtl4ComputeCommandEncoder { buffer: self, pipeline: None, table: None, tg_memory: HashMap::new() })
+    }
+
+    /// `renderCommandEncoderWithDescriptor:`
+    pub fn render_command_encoder(&mut self, descriptor: &RenderPassDescriptor) -> Result<Mtl4RenderCommandEncoder<'_>> {
+        if !matches!(self.state, State::Encoding(_)) {
+            return invalid("begin the command buffer first");
+        }
+        // the pass is recorded by a classic encoder and moved over when it ends
+        let scratch = self.device.new_command_queue().new_command_buffer();
+        let encoder = scratch.new_render_command_encoder_with_descriptor(descriptor)?;
+        Ok(Mtl4RenderCommandEncoder { buffer: self, scratch, encoder: Some(encoder), vertex: None, fragment: None })
     }
 
     /// `endCommandBuffer`
@@ -292,6 +304,135 @@ impl Mtl4ComputeCommandEncoder<'_> {
 
     /// `endEncoding`
     pub fn end_encoding(self) {}
+}
+
+// ------------------------------------------------------------------ render encoder
+
+/// `MTLRenderStages`: which stages an argument table is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderStages {
+    Vertex,
+    Fragment,
+    VertexAndFragment,
+}
+
+/// `MTL4RenderCommandEncoder`. It borrows the command buffer, so it must go before `end`.
+pub struct Mtl4RenderCommandEncoder<'a> {
+    buffer: &'a mut Mtl4CommandBuffer,
+    /// holds the pass until the encoder ends
+    scratch: CommandBuffer,
+    encoder: Option<RenderCommandEncoder>,
+    vertex: Option<ArgumentTable>,
+    fragment: Option<ArgumentTable>,
+}
+
+/// What an argument table names right now.
+fn read_table(table: Option<&ArgumentTable>) -> Result<StageBindings> {
+    let mut stage = StageBindings::default();
+    if let Some(table) = table {
+        let bound = table.bound.lock().unwrap();
+        for (&index, &address) in &bound.buffers {
+            let (buffer, offset) = buffer_at(address)?;
+            stage.buffers.insert(index, Binding::Buffer { buffer, offset });
+        }
+        stage.textures = bound.textures.clone();
+        stage.samplers = bound.samplers.clone();
+    }
+    Ok(stage)
+}
+
+impl Mtl4RenderCommandEncoder<'_> {
+    fn inner(&mut self) -> &mut RenderCommandEncoder {
+        self.encoder.as_mut().expect("the encoder exists until it is ended")
+    }
+
+    /// `setRenderPipelineState:`
+    pub fn set_render_pipeline_state(&mut self, pipeline: &RenderPipelineState) {
+        self.inner().set_render_pipeline_state(pipeline);
+    }
+
+    /// `setArgumentTable:atStages:`
+    pub fn set_argument_table(&mut self, table: &ArgumentTable, stages: RenderStages) {
+        if stages != RenderStages::Fragment {
+            self.vertex = Some(table.clone());
+        }
+        if stages != RenderStages::Vertex {
+            self.fragment = Some(table.clone());
+        }
+    }
+
+    /// `setViewport:`
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.inner().set_viewport(viewport);
+    }
+
+    /// `setScissorRect:`
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
+        self.inner().set_scissor_rect(x, y, width, height)
+    }
+
+    /// `setCullMode:`
+    pub fn set_cull_mode(&mut self, mode: CullMode) {
+        self.inner().set_cull_mode(mode);
+    }
+
+    /// `setFrontFacingWinding:`
+    pub fn set_front_facing_winding(&mut self, winding: Winding) {
+        self.inner().set_front_facing_winding(winding);
+    }
+
+    /// `setDepthStencilState:`
+    pub fn set_depth_stencil_state(&mut self, state: &DepthStencilState) {
+        self.inner().set_depth_stencil_state(state);
+    }
+
+    /// Read both argument tables into the bindings of the next draw.
+    fn bind(&mut self) -> Result<()> {
+        let vertex = read_table(self.vertex.as_ref())?;
+        let fragment = read_table(self.fragment.as_ref())?;
+        let encoder = self.inner();
+        let pass = encoder.pass.as_ref();
+        if vertex.textures.values().chain(fragment.textures.values()).any(|t| pass.is_some_and(|p| p.uses(t))) {
+            return invalid("an attachment of the render pass cannot also be read by it");
+        }
+        encoder.vertex = vertex;
+        encoder.fragment = fragment;
+        Ok(())
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:`
+    pub fn draw_primitives(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32) -> Result<()> {
+        self.draw_primitives_instanced(primitive, vertex_start, vertex_count, 1)
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`
+    pub fn draw_primitives_instanced(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
+        self.bind()?;
+        self.inner().draw_primitives_instanced(primitive, vertex_start, vertex_count, instance_count)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:`. The index buffer
+    /// is named by a GPU address, and `index_buffer_length` is how many bytes may be read from it.
+    pub fn draw_indexed_primitives(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: u64, index_buffer_length: usize) -> Result<()> {
+        if index_count.checked_mul(index_type.size()).map_or(true, |n| n > index_buffer_length) {
+            return invalid("the indices are outside the index buffer length");
+        }
+        let (buffer, offset) = buffer_at(index_buffer)?;
+        self.bind()?;
+        self.inner().draw_indexed_primitives(primitive, index_count, index_type, &buffer, offset)
+    }
+
+    /// `endEncoding`
+    pub fn end_encoding(self) {}
+}
+
+impl Drop for Mtl4RenderCommandEncoder<'_> {
+    fn drop(&mut self) {
+        if let Some(encoder) = self.encoder.take() {
+            encoder.end_encoding();
+            self.buffer.commands.append(&mut self.scratch.inner.lock().unwrap().commands);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ queue
@@ -412,7 +553,7 @@ impl Device {
 
     /// `newCommandBuffer` (Metal 4: made by the device, not by a queue)
     pub fn new_mtl4_command_buffer(&self) -> Mtl4CommandBuffer {
-        Mtl4CommandBuffer { state: State::Initial, commands: Vec::new() }
+        Mtl4CommandBuffer { device: self.clone(), state: State::Initial, commands: Vec::new() }
     }
 
     /// `newArgumentTableWithDescriptor:error:`

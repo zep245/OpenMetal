@@ -1,4 +1,4 @@
-//! Metal 4, compute path.
+//! Metal 4: compute and drawing.
 
 use openmetal::runtime::*;
 
@@ -137,4 +137,92 @@ fn a_residency_set_holds_each_buffer_once() {
     set.remove_allocation(&s.a);
     assert!(!set.contains_allocation(&s.a));
     s.queue.remove_residency_set(&set);
+}
+
+// ------------------------------------------------- render encoder
+
+struct Draw {
+    device: Device,
+    queue: Mtl4CommandQueue,
+    pipeline: RenderPipelineState,
+    target: Texture,
+}
+
+fn draw_setup() -> Draw {
+    let device = Device::system_default();
+    let library = device.new_library_with_data(include_bytes!("data/samples/01_triangle.metallib")).unwrap();
+    let pipeline = device.new_render_pipeline_state(&library.new_function("vs").unwrap(), &library.new_function("fs").unwrap()).unwrap();
+    let target = device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let queue = device.new_mtl4_command_queue();
+    Draw { device, queue, pipeline, target }
+}
+
+/// Encode one pass with Metal 4, commit it and give back the pixels.
+fn draw(d: &Draw, encode: impl FnOnce(&mut Mtl4RenderCommandEncoder<'_>)) -> Vec<u8> {
+    let mut pass = RenderPassDescriptor::default();
+    pass.set_color_attachment(0, &d.target, Some([0.0, 0.0, 1.0, 1.0]));
+    let mut cb = d.device.new_mtl4_command_buffer();
+    cb.begin(&d.device.new_command_allocator()).unwrap();
+    let mut e = cb.render_command_encoder(&pass).unwrap();
+    e.set_render_pipeline_state(&d.pipeline);
+    encode(&mut e);
+    e.end_encoding();
+    cb.end().unwrap();
+    d.queue.commit(&mut [&mut cb]).unwrap();
+    d.target.get_bytes()
+}
+
+fn classic_triangle(d: &Draw) -> Vec<u8> {
+    let target = d.device.new_texture_2d(PixelFormat::Rgba8Unorm, 8, 8).unwrap();
+    let cb = d.device.new_command_queue().new_command_buffer();
+    let mut e = cb.new_render_command_encoder(&target, [0.0, 0.0, 1.0, 1.0]).unwrap();
+    e.set_render_pipeline_state(&d.pipeline);
+    e.draw_triangles(0, 3).unwrap();
+    e.end_encoding();
+    cb.commit();
+    target.get_bytes()
+}
+
+#[test]
+fn a_metal4_draw_gives_the_same_picture_as_the_classic_api() {
+    let d = draw_setup();
+    let pixels = draw(&d, |e| e.draw_primitives(PrimitiveType::Triangle, 0, 3).unwrap());
+    assert_eq!(pixels, classic_triangle(&d));
+    assert!(pixels.chunks(4).any(|p| p == [255, 0, 0, 255]));
+}
+
+#[test]
+fn a_metal4_indexed_draw_names_its_indices_by_address() {
+    let d = draw_setup();
+    let indices = d.device.new_buffer(8, StorageMode::Shared).unwrap();
+    indices.write(&[0u16, 0, 1, 2]).unwrap();
+    let pixels = draw(&d, |e| {
+        let at = indices.gpu_address() + 2;
+        assert!(e.draw_indexed_primitives(PrimitiveType::Triangle, 3, IndexType::UInt16, at, 4).is_err());
+        assert!(e.draw_indexed_primitives(PrimitiveType::Triangle, 3, IndexType::UInt16, 0, 6).is_err());
+        e.draw_indexed_primitives(PrimitiveType::Triangle, 3, IndexType::UInt16, at, 6).unwrap();
+    });
+    assert_eq!(pixels, classic_triangle(&d));
+}
+
+#[test]
+fn a_metal4_fragment_argument_table_feeds_the_shader() {
+    let d = draw_setup();
+    let library = d.device.new_library_with_data(include_bytes!("data/samples/24_textured_quad.metallib")).unwrap();
+    let pipeline = d.device.new_render_pipeline_state(&library.new_function("vs_quad").unwrap(), &library.new_function("fs_quad").unwrap()).unwrap();
+    let green = d.device.new_texture_2d(PixelFormat::Rgba8Unorm, 1, 1).unwrap();
+    green.replace(&[0, 255, 0, 255]).unwrap();
+    let sampler = d.device.new_sampler_state(&SamplerDescriptor::default());
+    let table = d.device.new_argument_table(&ArgumentTableDescriptor { max_texture_bind_count: 1, max_sampler_state_bind_count: 1, ..Default::default() }).unwrap();
+    table.set_texture(&green, 0).unwrap();
+    table.set_sampler_state(&sampler, 0).unwrap();
+    let pixels = draw(&d, |e| {
+        e.set_render_pipeline_state(&pipeline);
+        e.set_argument_table(&table, RenderStages::Fragment);
+        e.draw_primitives(PrimitiveType::TriangleStrip, 0, 4).unwrap();
+        // the target cannot be sampled while it is drawn into
+        table.set_texture(&d.target, 0).unwrap();
+        assert!(e.draw_primitives(PrimitiveType::TriangleStrip, 0, 4).is_err());
+    });
+    assert!(pixels.chunks(4).all(|p| p == [0, 255, 0, 255]));
 }

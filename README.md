@@ -2,12 +2,9 @@
 
 An open-source, clean-room implementation of Apple's **Metal** API, written in Rust.
 
-OpenMetal is not a wrapper around Vulkan and not a GPU driver. It is the Metal
-programming model itself, written from scratch: devices, buffers, libraries,
-pipelines, command queues and encoders, and the shader format that Metal uses.
-Work is done by a *backend*. The backend that exists today runs Apple-compiled
-shaders directly on the CPU, so the whole stack works and can be tested without
-a GPU. GPU backends are a separate, later layer (see `docs/ROADMAP.md`).
+The goal is to understand how the CPU and the GPU work together, by building the Metal 4 API
+ourselves. Everything runs on the CPU: the "GPU side" is simulated by an interpreter that runs
+Apple-compiled shaders, so no GPU is needed.
 
 No Apple code is used. See `docs/CLEAN-ROOM.md`.
 
@@ -31,12 +28,10 @@ This is early work. It is honest to say what is and is not there:
 | Blit command encoder: buffer copy and fill, texture copies (texture to texture, buffer to texture, texture to buffer, whole slices and levels), mipmap generation (CPU backend) | works for 2D textures and arrays |
 | Threadgroups of a compute dispatch run on several CPU threads | works for large dispatches (8192 threads or more). Each worker runs its share on its own copy of the buffers and the changed bytes are merged in threadgroup order, so the result is the same as with one thread. Kernels that use device atomics stay on one thread. `OPENMETAL_THREADS=1` turns it off; `BufferSpace::threads` sets it in code |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
-| Real GPU backends | not planned in this repository |
+| Metal 4: compute encoder, render encoder (basic drawing), command allocators and buffers, queue, argument tables, residency sets | works (CPU backend) |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 262 of them (14.3%). The exact list is in `docs/API-STATUS.md`.
-
-GPU drivers are separate projects. To write one, see `docs/DRIVERS.md`.
+implements 273 of them (14.9%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 
@@ -74,9 +69,10 @@ fn main() -> Result<()> {
 The names follow Metal (`newBufferWithLength:options:` is `Device::new_buffer`).
 The same code is tested in `src/runtime.rs`.
 
-Two runnable examples are in `examples/`:
+Runnable examples are in `examples/`:
 
 ```
+cargo run --release --example metal4_cpu_gpu
 cargo run --release --example add_arrays
 cargo run --release --example triangle_vertices
 ```
@@ -133,11 +129,6 @@ samples/           Metal source files used to make real test shaders
 tools/             scripts that make docs/API-STATUS.md
 .github/workflows/ manual workflows (tests, real shader samples)
 ```
-
-## GPU drivers
-
-GPU drivers are separate projects. They implement `GpuDriver` (`src/driver.rs`); what a driver
-cannot run is run on the CPU. So far this covers compute with buffers, from Rust programs.
 
 ## License
 

@@ -5,9 +5,8 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **262** of them (14.3%).
-So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
-queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
+OpenMetal implements **273** of them (14.9%).
+What comes next is in `ROADMAP.md`.
 
 Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
 
@@ -277,12 +276,23 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLResidencySet` | `containsAllocation:` | `ResidencySet::contains_allocation` | implemented |  |
 | `MTLResidencySet` | `allocationCount` | `ResidencySet::allocation_count` | implemented |  |
 | `MTLResidencySet` | `commit` | `ResidencySet::commit` | implemented |  |
+| `MTL4CommandBuffer` | `renderCommandEncoderWithDescriptor:` | `Mtl4CommandBuffer::render_command_encoder` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setRenderPipelineState:` | `Mtl4RenderCommandEncoder::set_render_pipeline_state` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setArgumentTable:atStages:` | `Mtl4RenderCommandEncoder::set_argument_table` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setViewport:` | `Mtl4RenderCommandEncoder::set_viewport` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setScissorRect:` | `Mtl4RenderCommandEncoder::set_scissor_rect` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setCullMode:` | `Mtl4RenderCommandEncoder::set_cull_mode` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setFrontFacingWinding:` | `Mtl4RenderCommandEncoder::set_front_facing_winding` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setDepthStencilState:` | `Mtl4RenderCommandEncoder::set_depth_stencil_state` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:` | `Mtl4RenderCommandEncoder::draw_primitives` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:` | `Mtl4RenderCommandEncoder::draw_primitives_instanced` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 25 |
+| Metal 4 (MTL4*) | 57 | 412 | 36 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
 | Device and other | 18 | 212 | 27 |
 | Command queues, buffers and encoders | 23 | 204 | 60 |
@@ -316,7 +326,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandAllocatorDescriptor` | interface | 1 | 0 | MTL4CommandAllocator.h |
 | `MTL4CommandAllocator` | protocol | 4 | 1 | MTL4CommandAllocator.h |
 | `MTL4CommandBufferOptions` | interface | 1 | 0 | MTL4CommandBuffer.h |
-| `MTL4CommandBuffer` | protocol | 15 | 3 | MTL4CommandBuffer.h |
+| `MTL4CommandBuffer` | protocol | 15 | 4 | MTL4CommandBuffer.h |
 | `MTL4CommandEncoder` | protocol | 11 | 1 | MTL4CommandEncoder.h |
 | `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
@@ -345,7 +355,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4PipelineDataSetSerializer` | protocol | 2 | 0 | MTL4PipelineDataSetSerializer.h |
 | `MTL4PipelineOptions` | interface | 2 | 0 | MTL4PipelineState.h |
 | `MTL4PipelineDescriptor` | interface | 2 | 0 | MTL4PipelineState.h |
-| `MTL4RenderCommandEncoder` | protocol | 41 | 0 | MTL4RenderCommandEncoder.h |
+| `MTL4RenderCommandEncoder` | protocol | 41 | 10 | MTL4RenderCommandEncoder.h |
 | `MTL4RenderPassDescriptor` | interface | 17 | 0 | MTL4RenderPass.h |
 | `MTL4RenderPipelineColorAttachmentDescriptor` | interface | 10 | 0 | MTL4RenderPipeline.h |
 | `MTL4RenderPipelineColorAttachmentDescriptorArray` | interface | 3 | 0 | MTL4RenderPipeline.h |

@@ -3,7 +3,6 @@
 //! - [`runtime`]: the Metal-style API (devices, buffers, libraries, compute
 //!   pipelines, command queues and encoders).
 //! - [`cpu`]: the CPU reference backend that runs shaders directly.
-//! - [`driver`]: where a separate GPU driver plugs in.
 //! - [`ir`], [`bitstream`], [`metallib`]: readers for `.metallib` files and the
 //!   LLVM based shader code (AIR) inside them.
 //! - [`raster`]: the software rasterizer used for draw calls.
@@ -16,7 +15,6 @@
 pub mod bitstream;
 pub mod cfg;
 pub mod cpu;
-pub mod driver;
 pub mod ffi;
 pub mod ir;
 pub mod layout;

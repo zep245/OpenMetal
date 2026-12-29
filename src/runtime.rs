@@ -161,18 +161,12 @@ pub struct Device {
 
 struct DeviceInner {
     name: String,
-    driver: Option<Arc<dyn crate::driver::GpuDriver>>,
 }
 
 impl Device {
     /// `MTLCreateSystemDefaultDevice()`
     pub fn system_default() -> Device {
-        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string(), driver: None }) }
-    }
-
-    /// A device whose kernels run on `driver` where it can, and on the CPU otherwise.
-    pub fn with_driver(driver: Arc<dyn crate::driver::GpuDriver>) -> Device {
-        Device { inner: Arc::new(DeviceInner { name: driver.name(), driver: Some(driver) }) }
+        Device { inner: Arc::new(DeviceInner { name: "OpenMetal CPU Reference Device".to_string() }) }
     }
 
     /// `newSamplerStateWithDescriptor:`
@@ -335,10 +329,9 @@ impl Device {
     /// `newRenderPipelineStateWithDescriptor:error:` for a vertex and a fragment function.
     pub fn new_render_pipeline_state(&self, vertex: &Function, fragment: &Function) -> Result<RenderPipelineState> {
         let colors = [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS];
-        let gpu = self.compile_render(vertex, fragment, &colors, 1, None);
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
-        Ok(RenderPipelineState { inner: Arc::new(RenderInner { gpu, sample_count: 1, vertex_descriptor: None, vertex, fragment, colors }) })
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { sample_count: 1, vertex_descriptor: None, vertex, fragment, colors }) })
     }
 
     /// `newRenderPipelineStateWithDescriptor:error:`
@@ -350,24 +343,10 @@ impl Device {
         }
         let mut colors = [RenderPipelineColorAttachmentDescriptor::default(); raster::MAX_COLOR_ATTACHMENTS];
         colors[..descriptor.color_attachments.len()].copy_from_slice(&descriptor.color_attachments);
-        let gpu = self.compile_render(vertex, fragment, &colors, descriptor.raster_sample_count.max(1), descriptor.vertex_descriptor.as_ref());
         let vertex = load_stage(vertex, Stage::Vertex)?;
         let fragment = load_stage(fragment, Stage::Fragment)?;
         raster::check_vertex_descriptor(&vertex.0, &vertex.1, descriptor.vertex_descriptor.as_ref()).map_err(Error::Pipeline)?;
-        Ok(RenderPipelineState { inner: Arc::new(RenderInner { gpu, sample_count: descriptor.raster_sample_count.max(1), vertex_descriptor: descriptor.vertex_descriptor.clone(), vertex, fragment, colors }) })
-    }
-
-    fn compile_render(&self, vertex: &Function, fragment: &Function, colors: &[RenderPipelineColorAttachmentDescriptor], sample_count: u32, vertex_descriptor: Option<&VertexDescriptor>) -> Option<Box<dyn crate::driver::GpuRenderPipeline>> {
-        use crate::driver::ShaderSource;
-        let driver = self.inner.driver.as_ref()?;
-        let (v, f) = (vertex.info(), fragment.info());
-        driver.compile_render(&crate::driver::RenderPipelineInfo {
-            vertex: ShaderSource { bitcode: &v.bitcode, function: &v.name },
-            fragment: ShaderSource { bitcode: &f.bitcode, function: &f.name },
-            colors,
-            sample_count,
-            vertex_descriptor,
-        })
+        Ok(RenderPipelineState { inner: Arc::new(RenderInner { sample_count: descriptor.raster_sample_count.max(1), vertex_descriptor: descriptor.vertex_descriptor.clone(), vertex, fragment, colors }) })
     }
 
     /// `newComputePipelineStateWithFunction:error:`
@@ -383,8 +362,7 @@ impl Device {
             .find(|e| e.stage == Stage::Kernel && e.name == info.name)
             .ok_or_else(|| Error::Pipeline(format!("'{}' has no kernel entry point in its metadata", info.name)))?;
         let static_tg = cpu::static_threadgroup_bytes(&module);
-        let kernel = self.inner.driver.as_ref().and_then(|d| d.compile(&info.bitcode, &info.name));
-        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone(), static_tg, kernel }) })
+        Ok(ComputePipelineState { inner: Arc::new(PipelineInner { module, entry, name: info.name.clone(), static_tg }) })
     }
 }
 
@@ -825,8 +803,6 @@ struct PipelineInner {
     entry: EntryPoint,
     name: String,
     static_tg: usize,
-    /// set when a GPU driver took this kernel
-    kernel: Option<Box<dyn crate::driver::GpuKernel>>,
 }
 
 /// `MTLComputePipelineState`
@@ -1084,7 +1060,7 @@ impl CommandBuffer {
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
-            pass: Some(RenderPass { driver: self.queue.device.inner.driver.clone(), colors, depth, stencil, resolves, depth_resolve: descriptor.depth_resolve.clone(), stencil_resolve: descriptor.stencil_resolve.clone(), sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
+            pass: Some(RenderPass { colors, depth, stencil, resolves, depth_resolve: descriptor.depth_resolve.clone(), stencil_resolve: descriptor.stencil_resolve.clone(), sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
             fixed: raster::Fixed::default(),
             depth_state: None,
             visibility: None,
@@ -1749,25 +1725,8 @@ impl ComputeCall {
             dispatch.threadgroups = command_words(buffer, *offset)?;
         }
         let inner = &self.pipeline.inner;
-        // a driver only gets work that is all buffers
-        match &inner.kernel {
-            Some(kernel) if (space.textures.is_empty() && space.samplers.is_empty()) || kernel.supports_textures() => kernel
-                .dispatch(crate::driver::ComputeWork {
-                    buffers: &mut space.data,
-                    slots: &space.slots,
-                    offsets: &res.offsets,
-                    threadgroup_memory: &self.tg_memory,
-                    textures: &mut space.textures,
-                    texture_slots: &space.texture_slots,
-                    samplers: &space.samplers,
-                    dispatch,
-                })
-                .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?,
-            _ => {
-                cpu::dispatch_compute(&inner.module, &inner.entry, space, &res.offsets, &dispatch)
-                    .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
-            }
-        }
+        cpu::dispatch_compute(&inner.module, &inner.entry, space, &res.offsets, &dispatch)
+            .map_err(|e| Error::Execution(format!("{}: {e}", inner.name)))?;
         res.store();
         Ok(())
     }
@@ -1775,7 +1734,7 @@ impl ComputeCall {
 
 mod indirect;
 mod metal4;
-pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, ResidencySet};
+pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet};
 pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandTypes, IndirectComputeCommand, IndirectRenderCommand};
 
 fn check_threadgroup(p: &ComputePipelineState, tpt: Size, tg_memory: &HashMap<u32, usize>) -> Result<()> {
@@ -2427,8 +2386,6 @@ impl Drop for BlitCommandEncoder {
 // ------------------------------------------------------------------ render
 
 struct RenderInner {
-    /// set when a GPU driver took this pipeline
-    gpu: Option<Box<dyn crate::driver::GpuRenderPipeline>>,
     sample_count: u32,
     vertex_descriptor: Option<VertexDescriptor>,
     vertex: (Module, EntryPoint),
@@ -2756,7 +2713,6 @@ impl DrawCall {
 }
 
 struct RenderPass {
-    driver: Option<Arc<dyn crate::driver::GpuDriver>>,
     /// (colour index, texture, clear colour)
     colors: Vec<(u32, Texture, Option<[f32; 4]>)>,
     depth: Option<(Texture, Option<f32>)>,
@@ -2772,61 +2728,6 @@ struct RenderPass {
 }
 
 impl RenderPass {
-    /// Give the whole pass to the driver, if it took every pipeline. `false`: draw on the CPU.
-    /// Occlusion queries are counted by the CPU backend only.
-    fn run_on_driver(&self, draws: &[std::borrow::Cow<'_, DrawCall>], colors: &mut [(u32, TextureData)], depth: Option<&mut TextureData>, stencil: Option<&mut TextureData>) -> Result<bool> {
-        use crate::driver::{DrawWork, RenderPassWork, StageWork};
-        let Some(driver) = &self.driver else { return Ok(false) };
-        if draws.is_empty() || draws.iter().any(|d| d.pipeline.inner.gpu.is_none() || d.visibility.is_some()) {
-            return Ok(false);
-        }
-        // give every binding of every draw a number, so that one resource is loaded once
-        let (mut buffers, mut textures) = (HashMap::new(), HashMap::new());
-        let mut number = 0u32;
-        let mut stages = Vec::new();
-        for draw in draws {
-            for stage in [&draw.vertex, &draw.fragment] {
-                let mut numbers = (HashMap::new(), HashMap::new());
-                for (&index, binding) in &stage.buffers {
-                    buffers.insert(number, binding.clone());
-                    numbers.0.insert(index, number);
-                    number += 1;
-                }
-                for (&index, texture) in &stage.textures {
-                    textures.insert(number, texture.clone());
-                    numbers.1.insert(index, number);
-                    number += 1;
-                }
-                stages.push(numbers);
-            }
-        }
-        let mut pool = Resources::load(&buffers, &textures);
-        let work = |stage: &StageBindings, numbers: &(HashMap<u32, u32>, HashMap<u32, u32>), pool: &Resources| StageWork {
-            buffers: numbers.0.iter().map(|(&i, n)| (i, (pool.space.slots[n], pool.offsets.get(n).copied().unwrap_or(0)))).collect(),
-            textures: numbers.1.iter().map(|(&i, n)| (i, pool.space.texture_slots[n])).collect(),
-            samplers: stage.samplers.clone(),
-        };
-        let mut list = Vec::new();
-        for (i, draw) in draws.iter().enumerate() {
-            let (ids, instances, base_instance) = draw.resolve()?;
-            let restart = draw.restart();
-            let Some(pipeline) = draw.pipeline.inner.gpu.as_deref() else { return Ok(false) };
-            list.push(DrawWork {
-                pipeline,
-                state: raster::Fixed { base_instance, sample_count: self.sample_count, ..draw.fixed },
-                primitive: draw.primitive,
-                segments: ids.split(|&v| Some(v) == restart).map(<[u32]>::to_vec).collect(),
-                instances,
-                vertex: work(&draw.vertex, &stages[2 * i], &pool),
-                fragment: work(&draw.fragment, &stages[2 * i + 1], &pool),
-            });
-        }
-        let pass = RenderPassWork { width: self.width, height: self.height, sample_count: self.sample_count, colors, depth, stencil, buffers: &mut pool.space.data, textures: &mut pool.space.textures, draws: list };
-        driver.render_pass(pass).map_err(|e| Error::Execution(format!("{}: {e}", driver.name())))?;
-        pool.store();
-        Ok(true)
-    }
-
     fn run(&self) -> Result<()> {
         let exec = |e: crate::cpu::ExecError| Error::Execution(e.to_string());
         // the attachments are worked on as copies and stored at the end
@@ -2857,8 +2758,7 @@ impl RenderPass {
         // occlusion query results, by offset into the visibility result buffer
         let mut visibility: HashMap<usize, u64> = HashMap::new();
         let draws = indirect::expand(&self.draws, self.sample_count)?;
-        let on_gpu = self.run_on_driver(&draws, &mut colors, depth.as_mut(), stencil.as_mut())?;
-        for draw in draws.iter().filter(|_| !on_gpu) {
+        for draw in draws.iter() {
             let draw: &DrawCall = draw;
             let mut vertex = Resources::load(&draw.vertex.buffers, &draw.vertex.textures);
             vertex.space.samplers = draw.vertex.samplers.clone();

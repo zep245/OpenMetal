@@ -111,3 +111,18 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 - Only the compute path exists. There are no textures, samplers, render pipelines or blit encoders.
 - Atomics and SIMD-group functions are partly implemented (see `CPU-BACKEND.md`).
 - Storage modes `Managed` and `Shared` behave the same.
+
+## Metal 4
+
+| Call | Metal | Notes |
+| --- | --- | --- |
+| `Device::new_mtl4_command_queue()` | `newMTL4CommandQueue` | |
+| `Device::new_command_allocator()` | `newCommandAllocator` | |
+| `Device::new_mtl4_command_buffer()` | `newCommandBuffer` | `begin(&allocator)` before encoding, `end()` after |
+| `Device::new_argument_table(descriptor)` | `newArgumentTableWithDescriptor:error:` | holds GPU addresses, textures and samplers |
+| `Buffer::gpu_address()` | `gpuAddress` | |
+| `Mtl4CommandBuffer::compute_command_encoder()` | `computeCommandEncoder` | dispatches, buffer copy and fill |
+| `Mtl4CommandBuffer::render_command_encoder(pass)` | `renderCommandEncoderWithDescriptor:` | takes the same `RenderPassDescriptor` as the classic API |
+| `Mtl4RenderCommandEncoder::set_argument_table(table, stages)` | `setArgumentTable:atStages:` | read at each draw |
+| `Mtl4RenderCommandEncoder::draw_indexed_primitives(..)` | `drawIndexedPrimitives:...indexBufferLength:` | the index buffer is a GPU address |
+| `Mtl4CommandQueue::commit(buffers)` | `commit:count:` | also `commit_with_feedback` |

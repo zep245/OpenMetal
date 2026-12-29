@@ -2,16 +2,32 @@
 
 ## The goal
 
-Metal is three things stacked on each other:
+Understand what runs on the CPU and what runs on the GPU.
 
-1. **The API**: `MTLDevice`, buffers, queues, encoders, pipelines.
-2. **The shader language and format**: Metal Shading Language (MSL) is compiled
-   to AIR (Apple Intermediate Representation, LLVM bitcode) inside `.metallib` files.
-3. **The GPU driver**: turns AIR into machine code for one GPU and sends commands to it.
+| Source / API | Runs where? | Responsibility | In this project |
+| --- | --- | --- | --- |
+| `MetalRenderer.swift` | CPU | controls GPU work | your Rust program (`examples/`) |
+| `MTLCreateSystemDefaultDevice()` | CPU-side API | obtains the device | `Device::system_default` |
+| `MTLDevice` | CPU-side API | creates GPU resources | `Device` |
+| `MTLBuffer` | shared or GPU memory | stores input and output data | `Buffer` |
+| `MTLTexture` | GPU-accessible memory | stores image data | `Texture` |
+| `MTLLibrary` | CPU-side API | provides compiled shader functions | `Library` |
+| `MTLFunction` | CPU-side API | a shader entry point | `Function` |
+| `MTLRenderPipelineState` | CPU-side API | configures the graphics pipeline | `RenderPipelineState` |
+| `MTLComputePipelineState` | CPU-side API | configures the compute pipeline | `ComputePipelineState` |
+| `MTLCommandQueue` | CPU-side API | queues GPU work | `CommandQueue`; Metal 4: `Mtl4CommandQueue` |
+| `MTLCommandBuffer` | CPU-side API | holds encoded GPU commands | `CommandBuffer`; Metal 4: `Mtl4CommandBuffer` |
+| `MTLComputeCommandEncoder` | CPU-side API | records compute commands | `ComputeCommandEncoder`; Metal 4: `Mtl4ComputeCommandEncoder` |
+| `MTLRenderCommandEncoder` | CPU-side API | records rendering commands | `RenderCommandEncoder`; Metal 4: `Mtl4RenderCommandEncoder` |
+| `MTLBlitCommandEncoder` | CPU-side API | records copy operations | `BlitCommandEncoder`; Metal 4 has none, copies go in the compute encoder |
+| `Shaders.metal` | compiled for the GPU | shader source | `samples/*.metal`, compiled by Apple's compiler |
+| kernel function | GPU | general computation | run by `cpu.rs` |
+| vertex function | GPU | vertex processing | run by `cpu.rs` |
+| fragment function | GPU | fragment processing | run by `cpu.rs`, from `raster.rs` |
+| GPU execution units | GPU | execute shader instructions | simulated on CPU threads |
+| command buffer completion | CPU notification | tells the CPU the GPU has finished | completed handler, commit feedback |
 
-OpenMetal writes (1) and the reading side of (2) in the open, and adds a
-**backend** layer where (3) would plug in. The only backend today is a CPU
-reference backend.
+## How it fits together
 
 ```
  your program
