@@ -125,10 +125,11 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `Device::new_mtl4_command_buffer()` | `newCommandBuffer` | `begin(&allocator)` before encoding, `end()` after |
 | `Device::new_argument_table(descriptor)` | `newArgumentTableWithDescriptor:error:` | holds GPU addresses, textures and samplers |
 | `Buffer::gpu_address()` | `gpuAddress` | |
-| `Mtl4CommandBuffer::compute_command_encoder()` | `computeCommandEncoder` | dispatches, buffer copy and fill |
+| `Mtl4CommandBuffer::compute_command_encoder()` | `computeCommandEncoder` | dispatches, indirect dispatches, buffer and texture copies, fill, mipmaps |
 | `Mtl4CommandBuffer::render_command_encoder(pass)` | `renderCommandEncoderWithDescriptor:` | takes the same `RenderPassDescriptor` as the classic API |
 | `Mtl4RenderCommandEncoder::set_argument_table(table, stages)` | `setArgumentTable:atStages:` | read at each draw |
 | `Mtl4RenderCommandEncoder::draw_indexed_primitives(..)` | `drawIndexedPrimitives:...indexBufferLength:` | the index buffer is a GPU address |
+| `Mtl4RenderCommandEncoder`: indirect, base vertex and instance draws; blend colour, stencil reference, fill mode, depth bias and clip, visibility results | the matching Metal 4 calls | indirect arguments and index buffers are GPU addresses |
 | `Mtl4CommandQueue::commit(buffers)` | `commit:count:` | also `commit_with_feedback` |
 | `barrier_after_encoder_stages(after, before)` | `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:` | checks the stages; changes nothing, commands already run in order |
 | `barrier_after_queue_stages`, `barrier_after_stages` | the two queue barriers | the same |

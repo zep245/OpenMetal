@@ -67,6 +67,7 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `tests/stencil_matrix.rs` | the stencil test operation by operation: all eight operations and their limits, read and write masks, every compare function, which operation runs for a stencil failure, a depth failure and a pass, front and back faces with their own state and reference, and the colour a failed test leaves alone |
 | `tests/blit.rs` | the blit encoder: buffer and texture copies, fills, mipmap generation, argument checks |
 | `tests/parallel.rs` | threadgroups on several threads: same results as one thread (including a non-uniform edge group, threadgroup memory and barriers), errors from a worker, device atomics staying correct |
+| `tests/metal4_encoders.rs` | Metal 4: indirect dispatches and draws, base vertex and instance, texture copies, occlusion queries |
 | `tests/translate.rs` | entry point metadata; the optional SPIR-V translator; damaged bitcode |
 | `tests/samples.rs` | every real sample: it translates and validates, or fails with the expected message |
 | `tests/cpu.rs` | the interpreter on real shaders (vertex, fragment, math, loop and branch, buffers, compute) and on hand-written ones; damaged kernels never panic |

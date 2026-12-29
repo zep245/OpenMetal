@@ -730,3 +730,158 @@ impl Device {
         ResidencySet::default()
     }
 }
+
+// ------------------------------------------------------------------ indirect dispatch and textures
+
+/// A buffer range that a command uses, for the missing-barrier check.
+fn used(buffer: &Buffer, bytes: std::ops::Range<usize>, writes: bool, name: &str) -> Use {
+    Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes, reads: !writes, writes, name: name.into() }
+}
+
+impl Mtl4ComputeCommandEncoder<'_> {
+    /// `dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:`: three `u32` threadgroup
+    /// counts at a GPU address, read when the command buffer runs.
+    pub fn dispatch_threadgroups_indirect(&mut self, arguments: u64, threads_per_threadgroup: Size) -> Result<()> {
+        let (buffer, offset) = buffer_at(arguments)?;
+        if offset % 4 != 0 || offset.checked_add(12).map_or(true, |end| end > buffer.length()) {
+            return invalid("the indirect arguments must be 4-byte aligned and inside the buffer");
+        }
+        self.dispatch_threadgroups(Size::new(0, 0, 0), threads_per_threadgroup)?;
+        if let Some(Entry::Work { uses, .. }) = self.buffer.log.last_mut() {
+            uses.push(used(&buffer, offset..offset + 12, false, "indirect arguments"));
+        }
+        if let Some(Command::Compute(call)) = self.buffer.commands.last_mut() {
+            call.indirect = Some((buffer, offset));
+        }
+        Ok(())
+    }
+
+    /// Encode one copy with the classic blit encoder, which does the checks, and move it here.
+    /// The missing-barrier check does not follow textures, so `uses` only names buffers.
+    fn blit(&mut self, label: &str, encode: impl FnOnce(&mut BlitCommandEncoder) -> Result<()>, uses: impl FnOnce() -> Vec<Use>) -> Result<()> {
+        let scratch = self.buffer.device.new_command_queue().new_command_buffer();
+        let mut encoder = scratch.new_blit_command_encoder()?;
+        encode(&mut encoder)?;
+        encoder.end_encoding();
+        self.buffer.commands.append(&mut scratch.inner.lock().unwrap().commands);
+        self.buffer.log.push(Entry::Work { stage: Stages::BLIT, label: label.into(), uses: uses() });
+        Ok(())
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture(&mut self, src: &Texture, src_slice: u32, src_level: u32, src_origin: (u32, u32), src_size: (u32, u32), dst: &Texture, dst_slice: u32, dst_level: u32, dst_origin: (u32, u32)) -> Result<()> {
+        self.blit("texture copy", |e| e.copy_from_texture(src, src_slice, src_level, src_origin, src_size, dst, dst_slice, dst_level, dst_origin), Vec::new)
+    }
+
+    /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_buffer_to_texture(&mut self, src: &Buffer, src_offset: usize, src_bytes_per_row: usize, src_size: (u32, u32), dst: &Texture, dst_slice: u32, dst_level: u32, dst_origin: (u32, u32)) -> Result<()> {
+        self.blit(
+            "buffer to texture copy",
+            |e| e.copy_from_buffer_to_texture(src, src_offset, src_bytes_per_row, src_size, dst, dst_slice, dst_level, dst_origin),
+            || vec![used(src, src_offset..src.length(), false, "copy source")],
+        )
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture_to_buffer(&mut self, src: &Texture, src_slice: u32, src_level: u32, src_origin: (u32, u32), src_size: (u32, u32), dst: &Buffer, dst_offset: usize, dst_bytes_per_row: usize) -> Result<()> {
+        self.blit(
+            "texture to buffer copy",
+            |e| e.copy_from_texture_to_buffer(src, src_slice, src_level, src_origin, src_size, dst, dst_offset, dst_bytes_per_row),
+            || vec![used(dst, dst_offset..dst.length(), true, "copy destination")],
+        )
+    }
+
+    /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_from_texture_images(&mut self, src: &Texture, src_slice: u32, src_level: u32, dst: &Texture, dst_slice: u32, dst_level: u32, slice_count: u32, level_count: u32) -> Result<()> {
+        self.blit("texture copy", |e| e.copy_from_texture_images(src, src_slice, src_level, dst, dst_slice, dst_level, slice_count, level_count), Vec::new)
+    }
+
+    /// `copyFromTexture:toTexture:`
+    pub fn copy_from_texture_to_texture(&mut self, src: &Texture, dst: &Texture) -> Result<()> {
+        self.blit("texture copy", |e| e.copy_from_texture_to_texture(src, dst), Vec::new)
+    }
+
+    /// `generateMipmapsForTexture:`
+    pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<()> {
+        self.blit("mipmap generation", |e| e.generate_mipmaps(texture), Vec::new)
+    }
+}
+
+// ------------------------------------------------------------------ more render state and draws
+
+impl Mtl4RenderCommandEncoder<'_> {
+    /// `setBlendColorRed:green:blue:alpha:`
+    pub fn set_blend_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
+        self.inner().set_blend_color(red, green, blue, alpha);
+    }
+
+    /// `setStencilReferenceValue:`
+    pub fn set_stencil_reference_value(&mut self, value: u32) {
+        self.inner().set_stencil_reference_value(value);
+    }
+
+    /// `setStencilFrontReferenceValue:backReferenceValue:`
+    pub fn set_stencil_reference_values(&mut self, front: u32, back: u32) {
+        self.inner().set_stencil_reference_values(front, back);
+    }
+
+    /// `setTriangleFillMode:`
+    pub fn set_triangle_fill_mode(&mut self, mode: TriangleFillMode) {
+        self.inner().set_triangle_fill_mode(mode);
+    }
+
+    /// `setDepthClipMode:`
+    pub fn set_depth_clip_mode(&mut self, mode: DepthClipMode) {
+        self.inner().set_depth_clip_mode(mode);
+    }
+
+    /// `setDepthBias:slopeScale:clamp:`
+    pub fn set_depth_bias(&mut self, depth_bias: f32, slope_scale: f32, clamp: f32) {
+        self.inner().set_depth_bias(depth_bias, slope_scale, clamp);
+    }
+
+    /// `setVisibilityResultMode:offset:`
+    pub fn set_visibility_result_mode(&mut self, mode: VisibilityResultMode, offset: usize) -> Result<()> {
+        self.inner().set_visibility_result_mode(mode, offset)
+    }
+
+    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:`
+    pub fn draw_primitives_base_instance(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32, base_instance: u32) -> Result<()> {
+        self.bind()?;
+        self.inner().draw_primitives_base_instance(primitive, vertex_start, vertex_count, instance_count, base_instance)
+    }
+
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:`
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_indexed_primitives_base(&mut self, primitive: PrimitiveType, index_count: usize, index_type: IndexType, index_buffer: u64, index_buffer_length: usize, instance_count: u32, base_vertex: i32, base_instance: u32) -> Result<()> {
+        if index_count.checked_mul(index_type.size()).map_or(true, |n| n > index_buffer_length) {
+            return invalid("the indices are outside the index buffer length");
+        }
+        let (buffer, offset) = buffer_at(index_buffer)?;
+        self.bind()?;
+        self.inner().draw_indexed_primitives_base(primitive, index_count, index_type, &buffer, offset, instance_count, base_vertex, base_instance)
+    }
+
+    /// `drawPrimitives:indirectBuffer:`: the arguments are read when the command buffer runs.
+    pub fn draw_primitives_indirect(&mut self, primitive: PrimitiveType, arguments: u64) -> Result<()> {
+        let (buffer, offset) = buffer_at(arguments)?;
+        self.bind()?;
+        self.inner().draw_primitives_indirect(primitive, &buffer, offset)
+    }
+
+    /// `drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:`. The length
+    /// must lie inside the index buffer; it does not further limit what the draw reads.
+    pub fn draw_indexed_primitives_indirect(&mut self, primitive: PrimitiveType, index_type: IndexType, index_buffer: u64, index_buffer_length: usize, arguments: u64) -> Result<()> {
+        let (indices, index_offset) = buffer_at(index_buffer)?;
+        if index_offset.checked_add(index_buffer_length).map_or(true, |end| end > indices.length()) {
+            return invalid("the index buffer length is outside the buffer");
+        }
+        let (buffer, offset) = buffer_at(arguments)?;
+        self.bind()?;
+        self.inner().draw_indexed_primitives_indirect(primitive, index_type, &indices, index_offset, &buffer, offset)
+    }
+}

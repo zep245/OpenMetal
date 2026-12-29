@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **278** of them (15.1%).
+OpenMetal implements **296** of them (16.1%).
 What comes next is in `ROADMAP.md`.
 
 Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
@@ -292,12 +292,30 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandEncoder` | `barrierAfterStages:beforeQueueStages:visibilityOptions:` | `Mtl4ComputeCommandEncoder::barrier_after_stages` | implemented | also on Mtl4RenderCommandEncoder |
 | `MTL4CommandEncoder` | `updateFence:afterEncoderStages:` | `Mtl4ComputeCommandEncoder::update_fence` | implemented | also on Mtl4RenderCommandEncoder |
 | `MTL4CommandEncoder` | `waitForFence:beforeEncoderStages:` | `Mtl4ComputeCommandEncoder::wait_for_fence` | implemented | also on Mtl4RenderCommandEncoder |
+| `MTL4ComputeCommandEncoder` | `dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:` | `Mtl4ComputeCommandEncoder::dispatch_threadgroups_indirect` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromTexture:toTexture:` | `Mtl4ComputeCommandEncoder::copy_from_texture_to_texture` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:` | `Mtl4ComputeCommandEncoder::copy_from_texture_images` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:` | `Mtl4ComputeCommandEncoder::copy_from_texture` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:` | `Mtl4ComputeCommandEncoder::copy_from_texture_to_buffer` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:` | `Mtl4ComputeCommandEncoder::copy_from_buffer_to_texture` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `generateMipmapsForTexture:` | `Mtl4ComputeCommandEncoder::generate_mipmaps` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setBlendColorRed:green:blue:alpha:` | `Mtl4RenderCommandEncoder::set_blend_color` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setStencilReferenceValue:` | `Mtl4RenderCommandEncoder::set_stencil_reference_value` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setStencilFrontReferenceValue:backReferenceValue:` | `Mtl4RenderCommandEncoder::set_stencil_reference_values` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setTriangleFillMode:` | `Mtl4RenderCommandEncoder::set_triangle_fill_mode` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setDepthClipMode:` | `Mtl4RenderCommandEncoder::set_depth_clip_mode` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setDepthBias:slopeScale:clamp:` | `Mtl4RenderCommandEncoder::set_depth_bias` | implemented |  |
+| `MTL4RenderCommandEncoder` | `setVisibilityResultMode:offset:` | `Mtl4RenderCommandEncoder::set_visibility_result_mode` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:` | `Mtl4RenderCommandEncoder::draw_primitives_base_instance` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives_base` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawPrimitives:indirectBuffer:` | `Mtl4RenderCommandEncoder::draw_primitives_indirect` | implemented |  |
+| `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives_indirect` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 41 |
+| Metal 4 (MTL4*) | 57 | 412 | 59 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
 | Device and other | 18 | 212 | 27 |
 | Command queues, buffers and encoders | 23 | 204 | 60 |
@@ -341,7 +359,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CompilerTaskOptions` | interface | 1 | 0 | MTL4Compiler.h |
 | `MTL4Compiler` | protocol | 23 | 0 | MTL4Compiler.h |
 | `MTL4CompilerTask` | protocol | 3 | 0 | MTL4CompilerTask.h |
-| `MTL4ComputeCommandEncoder` | protocol | 36 | 7 | MTL4ComputeCommandEncoder.h |
+| `MTL4ComputeCommandEncoder` | protocol | 36 | 14 | MTL4ComputeCommandEncoder.h |
 | `MTL4ComputePipelineDescriptor` | interface | 8 | 0 | MTL4ComputePipeline.h |
 | `MTL4CounterHeapDescriptor` | interface | 2 | 0 | MTL4Counters.h |
 | `MTL4CounterHeap` | protocol | 5 | 0 | MTL4Counters.h |
@@ -360,7 +378,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4PipelineDataSetSerializer` | protocol | 2 | 0 | MTL4PipelineDataSetSerializer.h |
 | `MTL4PipelineOptions` | interface | 2 | 0 | MTL4PipelineState.h |
 | `MTL4PipelineDescriptor` | interface | 2 | 0 | MTL4PipelineState.h |
-| `MTL4RenderCommandEncoder` | protocol | 41 | 10 | MTL4RenderCommandEncoder.h |
+| `MTL4RenderCommandEncoder` | protocol | 41 | 21 | MTL4RenderCommandEncoder.h |
 | `MTL4RenderPassDescriptor` | interface | 17 | 0 | MTL4RenderPass.h |
 | `MTL4RenderPipelineColorAttachmentDescriptor` | interface | 10 | 0 | MTL4RenderPipeline.h |
 | `MTL4RenderPipelineColorAttachmentDescriptorArray` | interface | 3 | 0 | MTL4RenderPipeline.h |

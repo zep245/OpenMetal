@@ -31,7 +31,7 @@ This is early work. It is honest to say what is and is not there:
 | Metal 4: compute encoder, render encoder (basic drawing), command allocators and buffers, queue, argument tables, residency sets, barriers, fences | works (CPU backend) |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 278 of them (15.1%). The exact list is in `docs/API-STATUS.md`.
+implements 296 of them (16.1%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 

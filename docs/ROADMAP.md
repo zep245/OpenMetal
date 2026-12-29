@@ -21,11 +21,8 @@ Steps are in order. No dates are promised.
 ## Next
 
 1. **Missing-barrier check, the rest:** textures, render passes, more than one command buffer.
-2. **Compute encoder, the rest:** texture copies, indirect dispatches.
-3. **Render encoder, the rest:** indirect draws, base vertex and instance, blend colour, stencil
-   reference, fill mode, depth bias and clip, occlusion queries.
-4. **Pipelines:** `MTL4Compiler`, pipeline descriptors, counter heaps.
-5. **Metal 4 in `Metal.h`** (Objective-C).
+2. **Pipelines:** `MTL4Compiler`, pipeline descriptors, counter heaps.
+3. **Metal 4 in `Metal.h`** (Objective-C).
 
 ## Later
 
@@ -39,6 +36,8 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
+- The Metal 4 indirect dispatch and draws, texture copies and extra render state
+  (`tests/metal4_encoders.rs`) have been written but not yet compiled or run.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.
 
