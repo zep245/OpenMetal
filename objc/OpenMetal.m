@@ -59,6 +59,7 @@ extern bool om_blit_texture(void *, const void *, const void *);
 extern bool om_blit_mipmaps(void *, const void *);
 extern void om_pipeline_desc_samples(void *, uint32_t);
 extern void om_pass_resolve(void *, uint32_t, const void *);
+extern void om_pass_depth_resolve(void *, const void *);
 extern void om_pass_visibility(void *, const void *);
 extern bool om_render_set_visibility(void *, uint32_t, size_t);
 extern void om_render_set_fill_mode(void *, uint32_t);
@@ -300,6 +301,7 @@ static void OMRequire(bool ok) {
 @interface OMTexture : NSObject <MTLTexture> {
   @public
     void *_core;
+    void *_stencilCore; // only for a combined depth and stencil format
     NSUInteger _width, _height, _bytesPerPixel, _mipmapLevelCount, _sampleCount, _arrayLength;
     MTLTextureType _textureType;
     MTLPixelFormat _pixelFormat;
@@ -316,6 +318,7 @@ static void OMRequire(bool ok) {
 - (MTLPixelFormat)pixelFormat { return _pixelFormat; }
 // The core moves whole images, so a region is copied through a full-size one.
 - (void)copyRegion:(MTLRegion)region bytes:(uint8_t *)bytes bytesPerRow:(NSUInteger)bytesPerRow level:(NSUInteger)level slice:(NSUInteger)slice write:(bool)write {
+    if (_stencilCore) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: the CPU cannot access a combined depth and stencil texture"];
     NSUInteger x = region.origin.x, y = region.origin.y, w = region.size.width, h = region.size.height;
     NSUInteger width = MAX((NSUInteger)1, _width >> level), height = MAX((NSUInteger)1, _height >> level);
     if (level >= _mipmapLevelCount || region.origin.z != 0 || region.size.depth != 1 || x > width || w > width - x || y > height || h > height - y)
@@ -343,7 +346,10 @@ static void OMRequire(bool ok) {
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level {
     [self copyRegion:region bytes:pixelBytes bytesPerRow:bytesPerRow level:level slice:0 write:false];
 }
-- (void)dealloc { om_texture_free(_core); }
+- (void)dealloc {
+    om_texture_free(_core);
+    om_texture_free(_stencilCore);
+}
 @end
 
 static NSUInteger OMLayers(MTLTextureDescriptor *d) {
@@ -744,11 +750,14 @@ static void OMSettle(void) {
     if (depth.texture) {
         float clear = (float)depth.clearDepth;
         om_pass_depth(pass, ((OMTexture *)depth.texture)->_core, depth.loadAction == MTLLoadActionClear ? &clear : NULL);
+        if (depth.storeAction == MTLStoreActionMultisampleResolve && depth.resolveTexture)
+            om_pass_depth_resolve(pass, ((OMTexture *)depth.resolveTexture)->_core);
     }
     MTLRenderPassStencilAttachmentDescriptor *stencil = descriptor.stencilAttachment;
     if (stencil.texture) {
         uint8_t clear = (uint8_t)stencil.clearStencil;
-        om_pass_stencil(pass, ((OMTexture *)stencil.texture)->_core, stencil.loadAction == MTLLoadActionClear ? &clear : NULL);
+        OMTexture *st = (OMTexture *)stencil.texture;
+        om_pass_stencil(pass, st->_stencilCore ? st->_stencilCore : st->_core, stencil.loadAction == MTLLoadActionClear ? &clear : NULL);
     }
     OMBuffer *visibility = (OMBuffer *)descriptor.visibilityResultBuffer;
     if (visibility) {
@@ -899,10 +908,17 @@ static void OMSettle(void) {
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
     bool multisample = descriptor.textureType == MTLTextureType2DMultisample;
-    void *core = om_texture_new(_core, (uint32_t)descriptor.pixelFormat, (uint32_t)descriptor.width, (uint32_t)descriptor.height,
-                                (uint32_t)OMLayers(descriptor), (uint32_t)descriptor.mipmapLevelCount,
-                                multisample ? (uint32_t)descriptor.sampleCount : 1);
-    return core ? OMMakeTexture(core, descriptor) : nil;
+    bool combined = descriptor.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    void *(^make)(MTLPixelFormat) = ^(MTLPixelFormat format) {
+        return om_texture_new(self->_core, (uint32_t)format, (uint32_t)descriptor.width, (uint32_t)descriptor.height,
+                              (uint32_t)OMLayers(descriptor), (uint32_t)descriptor.mipmapLevelCount,
+                              multisample ? (uint32_t)descriptor.sampleCount : 1);
+    };
+    void *core = make(combined ? MTLPixelFormatDepth32Float : descriptor.pixelFormat);
+    if (!core) return nil;
+    OMTexture *t = OMMakeTexture(core, descriptor);
+    if (combined && !(t->_stencilCore = make(MTLPixelFormatStencil8))) return nil;
+    return t;
 }
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
     void *core = om_sampler_new(_core, (uint32_t)descriptor.minFilter, (uint32_t)descriptor.magFilter,

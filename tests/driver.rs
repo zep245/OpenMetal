@@ -18,7 +18,7 @@ impl GpuDriver for Pretend {
 }
 
 impl GpuKernel for Add {
-    fn dispatch(&self, work: ComputeWork<'_>) -> Result<(), String> {
+    fn dispatch(&self, work: ComputeWork<'_>) -> std::result::Result<(), String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         let (a, b, out) = (work.slots[&0], work.slots[&1], work.slots[&2]);
         for i in 0..work.buffers[out].len() / 4 {

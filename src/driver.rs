@@ -1,56 +1,37 @@
-//! A pretend GPU driver: it knows one kernel, and everything else must fall back to the CPU.
+//! Where a GPU driver plugs in. Drivers are separate projects: they implement [`GpuDriver`] and
+//! make a device with [`Device::with_driver`](crate::runtime::Device::with_driver). Whatever a
+//! driver turns down runs on the CPU backend instead.
+//!
+//! This covers compute with buffers. Textures, samplers and drawing always run on the CPU for now.
 
-use openmetal::driver::*;
-use openmetal::runtime::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use crate::cpu::Dispatch;
+use std::collections::HashMap;
 
-struct Pretend(Arc<AtomicUsize>);
-struct Add(Arc<AtomicUsize>);
+/// A GPU that can run some kernels.
+pub trait GpuDriver: Send + Sync {
+    /// Shown as the device's name.
+    fn name(&self) -> String;
 
-impl GpuDriver for Pretend {
-    fn name(&self) -> String {
-        "Pretend GPU".to_string()
-    }
-    fn compile(&self, _bitcode: &[u8], function: &str) -> Option<Box<dyn GpuKernel>> {
-        (function == "k_add").then(|| Box::new(Add(self.0.clone())) as Box<dyn GpuKernel>)
-    }
+    /// Compile one kernel from its AIR bitcode. `None` if this driver cannot run it.
+    fn compile(&self, bitcode: &[u8], function: &str) -> Option<Box<dyn GpuKernel>>;
 }
 
-impl GpuKernel for Add {
-    fn dispatch(&self, work: ComputeWork<'_>) -> std::result::Result<(), String> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        let (a, b, out) = (work.slots[&0], work.slots[&1], work.slots[&2]);
-        for i in 0..work.buffers[out].len() / 4 {
-            let read = |n: usize| f32::from_le_bytes(work.buffers[n][i * 4..][..4].try_into().unwrap());
-            let sum = read(a) + read(b);
-            work.buffers[out][i * 4..][..4].copy_from_slice(&sum.to_le_bytes());
-        }
-        Ok(())
-    }
+/// A kernel compiled by a [`GpuDriver`].
+pub trait GpuKernel: Send + Sync {
+    /// Run it to completion, leaving what it wrote in `work.buffers`. An error fails the command
+    /// buffer.
+    fn dispatch(&self, work: ComputeWork<'_>) -> Result<(), String>;
 }
 
-#[test]
-fn a_driver_runs_the_kernels_it_takes() {
-    let runs = Arc::new(AtomicUsize::new(0));
-    let device = Device::with_driver(Arc::new(Pretend(runs.clone())));
-    let library = device.new_library_with_data(include_bytes!("data/samples/07_compute.metallib")).unwrap();
-    let pipeline = device.new_compute_pipeline_state(&library.new_function("k_add").unwrap()).unwrap();
-    let floats = |v: [f32; 2]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
-    let a = device.new_buffer_with_bytes(&floats([1.0, 2.0]), StorageMode::Shared).unwrap();
-    let b = device.new_buffer_with_bytes(&floats([10.0, 20.0]), StorageMode::Shared).unwrap();
-    let out = device.new_buffer(8, StorageMode::Shared).unwrap();
-    let cb = device.new_command_queue().new_command_buffer();
-    let mut enc = cb.new_compute_command_encoder().unwrap();
-    enc.set_compute_pipeline_state(&pipeline);
-    for (i, buffer) in [&a, &b, &out].into_iter().enumerate() {
-        enc.set_buffer(Some(buffer), 0, i as u32).unwrap();
-    }
-    enc.dispatch_threads(Size::d1(2), Size::d1(2)).unwrap();
-    enc.end_encoding();
-    cb.commit();
-    cb.wait_until_completed();
-    assert_eq!(cb.status(), CommandBufferStatus::Completed, "{:?}", cb.error());
-    assert_eq!(out.read::<f32>().unwrap(), [11.0, 22.0]);
-    assert_eq!(runs.load(Ordering::SeqCst), 1);
+/// Everything one dispatch needs.
+pub struct ComputeWork<'a> {
+    /// the contents of each bound buffer
+    pub buffers: &'a mut [Vec<u8>],
+    /// Metal buffer index -> position in `buffers`
+    pub slots: &'a HashMap<u32, usize>,
+    /// Metal buffer index -> the offset it was bound with, in bytes
+    pub offsets: &'a HashMap<u32, i64>,
+    /// Metal threadgroup memory index -> length in bytes
+    pub threadgroup_memory: &'a HashMap<u32, usize>,
+    pub dispatch: Dispatch,
 }

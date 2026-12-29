@@ -52,6 +52,7 @@ typedef NS_ENUM(NSUInteger, MTLPixelFormat) {
     MTLPixelFormatRGBA32Float = 125,
     MTLPixelFormatDepth32Float = 252,
     MTLPixelFormatStencil8 = 253,
+    MTLPixelFormatDepth32Float_Stencil8 = 260,
 };
 
 typedef NS_OPTIONS(NSUInteger, MTLTextureUsage) {
@@ -364,6 +365,8 @@ OM_CLASS(MTLRenderPassDepthAttachmentDescriptor)
 @property MTLLoadAction loadAction;
 @property MTLStoreAction storeAction;
 @property double clearDepth;
+/// gets sample 0 when storeAction is MTLStoreActionMultisampleResolve
+@property (strong, nullable) id<MTLTexture> resolveTexture;
 @end
 
 OM_CLASS(MTLRenderPassStencilAttachmentDescriptor)

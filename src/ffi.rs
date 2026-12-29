@@ -772,3 +772,8 @@ pub unsafe extern "C" fn om_heap_texture_new(heap: *const Heap, format: u32, wid
         }
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn om_pass_depth_resolve(p: *mut RenderPassDescriptor, target: *const Texture) {
+    (*p).depth_resolve = Some((*target).clone());
+}

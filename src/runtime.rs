@@ -1025,8 +1025,16 @@ impl CommandBuffer {
             }
             resolves.push((index, target.clone()));
         }
+        if let Some(target) = &descriptor.depth_resolve {
+            if depth.is_none() || sample_count == 1 || target.sample_count != 1 {
+                return invalid("a depth resolve goes from a multisample depth attachment to a single-sample texture");
+            }
+            if (target.width(), target.height(), target.pixel_format()) != (width, height, PixelFormat::Depth32Float) {
+                return invalid("the depth resolve texture must have the size of the attachment and a depth format");
+            }
+        }
         let mut seen: Vec<&Texture> = Vec::new();
-        for t in colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)).chain(stencil.iter().map(|s| &s.0)).chain(resolves.iter().map(|r| &r.1)) {
+        for t in descriptor.depth_resolve.iter().chain(colors.iter().map(|c| &c.1).chain(depth.iter().map(|d| &d.0)).chain(stencil.iter().map(|s| &s.0)).chain(resolves.iter().map(|r| &r.1))) {
             if seen.iter().any(|o| Arc::ptr_eq(&o.inner, &t.inner)) {
                 return invalid("a texture is used by two attachments");
             }
@@ -1047,7 +1055,7 @@ impl CommandBuffer {
             pipeline: None,
             vertex: StageBindings::default(),
             fragment: StageBindings::default(),
-            pass: Some(RenderPass { colors, depth, stencil, resolves, sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
+            pass: Some(RenderPass { colors, depth, stencil, resolves, depth_resolve: descriptor.depth_resolve.clone(), sample_count, visibility: descriptor.visibility_result_buffer.clone(), width, height, draws: Vec::new() }),
             fixed: raster::Fixed::default(),
             depth_state: None,
             visibility: None,
@@ -2499,6 +2507,9 @@ pub struct RenderPassDescriptor {
     pub stencil: Option<StencilAttachment>,
     /// `resolveTexture` of each colour attachment, by index
     pub resolves: HashMap<u32, Texture>,
+    /// `depthAttachment.resolveTexture`: gets sample 0 of the multisample depth attachment
+    /// (`MTLMultisampleDepthResolveFilterSample0`, the default)
+    pub depth_resolve: Option<Texture>,
     /// `visibilityResultBuffer`
     pub visibility_result_buffer: Option<Buffer>,
 }
@@ -2682,6 +2693,7 @@ struct RenderPass {
     depth: Option<(Texture, Option<f32>)>,
     stencil: Option<(Texture, Option<u8>)>,
     resolves: Vec<(u32, Texture)>,
+    depth_resolve: Option<Texture>,
     sample_count: u32,
     visibility: Option<Buffer>,
     width: u32,
@@ -2778,6 +2790,15 @@ impl RenderPass {
         if let (Some(data), Some((texture, _))) = (stencil, &self.stencil) {
             *texture.inner.lock().unwrap() = data;
         }
+        if let (Some(data), Some(target)) = (depth.as_ref(), &self.depth_resolve) {
+            let mut out = target.inner.lock().unwrap();
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    let px = data.read_sample(0, i64::from(x), i64::from(y)).map_err(exec)?;
+                    out.write(i64::from(x), i64::from(y), px).map_err(exec)?;
+                }
+            }
+        }
         if let (Some(data), Some((texture, _))) = (depth, &self.depth) {
             *texture.inner.lock().unwrap() = data;
         }
@@ -2789,6 +2810,7 @@ impl RenderPass {
         self.colors.iter().any(|(_, t, _)| Arc::ptr_eq(&t.inner, &texture.inner)) || self.depth.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
             || self.stencil.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(&t.inner, &texture.inner))
             || self.resolves.iter().any(|(_, t)| Arc::ptr_eq(&t.inner, &texture.inner))
+            || self.depth_resolve.as_ref().is_some_and(|t| Arc::ptr_eq(&t.inner, &texture.inner))
     }
 }
 

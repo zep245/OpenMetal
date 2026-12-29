@@ -81,7 +81,8 @@ against Apple's Metal and compares their output.
 7. What the CPU core has and `Metal.h` did not: mipmaps, texture blits, multisampling with resolve,
    occlusion queries (written; done when the workflow passes). Also added, without a test yet: fill
    mode, depth clip and depth bias. Events, fences, heaps, cube and 2D array textures (written; done
-   when the workflow passes).
+   when the workflow passes). Combined depth-stencil textures and depth resolve (written, same
+   condition). 1D and 3D textures wait for `samples/31_texture_1d_3d.metal` to be compiled.
 8. A place for GPU drivers to plug in (`src/driver.rs`): compute with buffers (written; done when
    the tests pass). Later: textures, drawing, and loading a driver into `Metal.framework`.
    The drivers themselves are separate projects.
