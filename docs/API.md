@@ -130,3 +130,6 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `Mtl4RenderCommandEncoder::set_argument_table(table, stages)` | `setArgumentTable:atStages:` | read at each draw |
 | `Mtl4RenderCommandEncoder::draw_indexed_primitives(..)` | `drawIndexedPrimitives:...indexBufferLength:` | the index buffer is a GPU address |
 | `Mtl4CommandQueue::commit(buffers)` | `commit:count:` | also `commit_with_feedback` |
+| `barrier_after_encoder_stages(after, before)` | `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:` | checks the stages; changes nothing, commands already run in order |
+| `barrier_after_queue_stages`, `barrier_after_stages` | the two queue barriers | the same |
+| `update_fence(fence, stages)`, `wait_for_fence(fence, stages)` | `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` | a render pass is treated as a whole; waiting for a fence never updated is an error |

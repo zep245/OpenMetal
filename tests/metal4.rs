@@ -236,3 +236,63 @@ fn a_metal4_fragment_argument_table_feeds_the_shader() {
     });
     assert!(pixels.chunks(4).all(|p| p == [0, 255, 0, 255]));
 }
+
+// ------------------------------------------------- barriers and fences
+
+#[test]
+fn a_fence_links_two_metal4_encoders() {
+    let s = setup();
+    let fence = s.device.new_fence();
+    let allocator = s.device.new_command_allocator();
+    let mut cb = s.device.new_mtl4_command_buffer();
+    cb.begin(&allocator).unwrap();
+    let mut first = cb.compute_command_encoder().unwrap();
+    first.set_compute_pipeline_state(&s.pipeline);
+    first.set_argument_table(&s.table);
+    first.dispatch_threads(Size::d1(4), Size::d1(1)).unwrap();
+    first.barrier_after_encoder_stages(Stages::DISPATCH, Stages::BLIT).unwrap();
+    first.update_fence(&fence, Stages::DISPATCH).unwrap();
+    first.end_encoding();
+    let copy = s.device.new_buffer(16, StorageMode::Shared).unwrap();
+    let mut second = cb.compute_command_encoder().unwrap();
+    second.wait_for_fence(&fence, Stages::BLIT).unwrap();
+    second.barrier_after_queue_stages(Stages::DISPATCH, Stages::BLIT).unwrap();
+    second.copy_buffer(&s.out, 0, &copy, 0, 16).unwrap();
+    second.barrier_after_stages(Stages::BLIT, Stages::VERTEX).unwrap();
+    second.end_encoding();
+    cb.end().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.queue.commit_with_feedback(&mut [&mut cb], move |f| tx.send(f.error).unwrap()).unwrap();
+    assert_eq!(rx.recv().unwrap(), None);
+    assert_eq!(copy.read::<f32>().unwrap(), [2.0, 4.0, 6.0, 8.0]);
+}
+
+#[test]
+fn waiting_for_a_fence_nobody_updated_is_an_error() {
+    let s = setup();
+    let fence = s.device.new_fence();
+    let mut cb = s.device.new_mtl4_command_buffer();
+    cb.begin(&s.device.new_command_allocator()).unwrap();
+    let mut e = cb.compute_command_encoder().unwrap();
+    e.wait_for_fence(&fence, Stages::DISPATCH).unwrap();
+    e.end_encoding();
+    cb.end().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.queue.commit_with_feedback(&mut [&mut cb], move |f| tx.send(f.error).unwrap()).unwrap();
+    assert!(rx.recv().unwrap().is_some());
+}
+
+#[test]
+fn a_render_encoder_takes_fences_and_checks_stages() {
+    let d = draw_setup();
+    let fence = d.device.new_fence();
+    let pixels = draw(&d, |e| {
+        assert!(e.barrier_after_encoder_stages(Stages::DISPATCH, Stages::FRAGMENT).is_err());
+        assert!(e.update_fence(&fence, Stages::BLIT).is_err());
+        e.barrier_after_queue_stages(Stages::DISPATCH | Stages::BLIT, Stages::VERTEX).unwrap();
+        e.barrier_after_encoder_stages(Stages::VERTEX, Stages::FRAGMENT).unwrap();
+        e.update_fence(&fence, Stages::FRAGMENT).unwrap();
+        e.draw_primitives(PrimitiveType::Triangle, 0, 3).unwrap();
+    });
+    assert_eq!(pixels, classic_triangle(&d));
+}

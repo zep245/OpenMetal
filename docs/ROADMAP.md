@@ -12,12 +12,15 @@ Steps are in order. No dates are promised.
   residency sets, dispatches, buffer copy and fill.
 - Metal 4 render encoder, basic drawing: plain, instanced and indexed draws, viewport, scissor,
   culling, depth and stencil state.
+- Metal 4 barriers and fences. Barriers change nothing here, because the GPU thread runs commands
+  in order.
 - A separate "GPU" thread: `commit` returns at once, and the CPU waits with
   `wait_until_completed`, completion handlers or shared events.
 
 ## Next
 
-1. **Staying in order:** Metal 4 barriers, and fences in Metal 4 encoders. Events already work.
+1. **Seeing why order matters:** report a missing barrier, as the simulated GPU never gets the
+   order wrong by itself.
 2. **Compute encoder, the rest:** texture copies, indirect dispatches.
 3. **Render encoder, the rest:** indirect draws, base vertex and instance, blend colour, stencil
    reference, fill mode, depth bias and clip, occlusion queries.

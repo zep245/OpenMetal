@@ -3,7 +3,7 @@
 //! work itself is done by the same code as the classic API.
 //!
 //! Assumed, not yet compared with Apple's Metal: the argument table is read at each dispatch and draw;
-//! commands run in order (so barriers have nothing to do); residency is recorded, not enforced.
+//! commands run in order (so barriers change nothing); residency is recorded, not enforced.
 
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -304,6 +304,115 @@ impl Mtl4ComputeCommandEncoder<'_> {
 
     /// `endEncoding`
     pub fn end_encoding(self) {}
+}
+
+// ------------------------------------------------------------------ barriers and fences
+
+/// `MTLStages`: the kinds of work a barrier or a fence is about. Join them with `|`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stages(u8);
+
+impl Stages {
+    pub const VERTEX: Stages = Stages(1);
+    pub const FRAGMENT: Stages = Stages(2);
+    pub const DISPATCH: Stages = Stages(4);
+    pub const BLIT: Stages = Stages(8);
+    /// what a compute encoder can do, and what a render encoder can do
+    const COMPUTE_ENCODER: Stages = Stages(4 | 8);
+    const RENDER_ENCODER: Stages = Stages(1 | 2);
+
+    /// `own` is the stages of the encoder, when `self` must be among them.
+    fn check(self, own: Option<Stages>) -> Result<()> {
+        if self.0 == 0 {
+            return invalid("no stages were named");
+        }
+        if own.is_some_and(|own| self.0 & !own.0 != 0) {
+            return invalid("a stage that this encoder does not have");
+        }
+        Ok(())
+    }
+}
+
+impl std::ops::BitOr for Stages {
+    type Output = Stages;
+    fn bitor(self, other: Stages) -> Stages {
+        Stages(self.0 | other.0)
+    }
+}
+
+// The GPU thread runs commands one after another in the order they were encoded, so every barrier
+// already holds. The barrier calls check their stages, as a program must still name the right ones
+// for real hardware, and record nothing.
+
+impl Mtl4ComputeCommandEncoder<'_> {
+    /// `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`: between commands of
+    /// this encoder.
+    pub fn barrier_after_encoder_stages(&mut self, after: Stages, before: Stages) -> Result<()> {
+        after.check(Some(Stages::COMPUTE_ENCODER))?;
+        before.check(Some(Stages::COMPUTE_ENCODER))
+    }
+
+    /// `barrierAfterQueueStages:beforeStages:visibilityOptions:`: this encoder waits for earlier
+    /// work on the queue.
+    pub fn barrier_after_queue_stages(&mut self, after_queue: Stages, before: Stages) -> Result<()> {
+        after_queue.check(None)?;
+        before.check(Some(Stages::COMPUTE_ENCODER))
+    }
+
+    /// `barrierAfterStages:beforeQueueStages:visibilityOptions:`: later work on the queue waits for
+    /// this encoder.
+    pub fn barrier_after_stages(&mut self, after: Stages, before_queue: Stages) -> Result<()> {
+        after.check(Some(Stages::COMPUTE_ENCODER))?;
+        before_queue.check(None)
+    }
+
+    /// `updateFence:afterEncoderStages:`
+    pub fn update_fence(&mut self, fence: &Fence, after: Stages) -> Result<()> {
+        after.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.commands.push(Command::UpdateFence(fence.clone()));
+        Ok(())
+    }
+
+    /// `waitForFence:beforeEncoderStages:`. The fence must have been updated by earlier work.
+    pub fn wait_for_fence(&mut self, fence: &Fence, before: Stages) -> Result<()> {
+        before.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.commands.push(Command::WaitFence(fence.clone()));
+        Ok(())
+    }
+}
+
+impl Mtl4RenderCommandEncoder<'_> {
+    /// `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`
+    pub fn barrier_after_encoder_stages(&mut self, after: Stages, before: Stages) -> Result<()> {
+        after.check(Some(Stages::RENDER_ENCODER))?;
+        before.check(Some(Stages::RENDER_ENCODER))
+    }
+
+    /// `barrierAfterQueueStages:beforeStages:visibilityOptions:`
+    pub fn barrier_after_queue_stages(&mut self, after_queue: Stages, before: Stages) -> Result<()> {
+        after_queue.check(None)?;
+        before.check(Some(Stages::RENDER_ENCODER))
+    }
+
+    /// `barrierAfterStages:beforeQueueStages:visibilityOptions:`
+    pub fn barrier_after_stages(&mut self, after: Stages, before_queue: Stages) -> Result<()> {
+        after.check(Some(Stages::RENDER_ENCODER))?;
+        before_queue.check(None)
+    }
+
+    /// `updateFence:afterEncoderStages:`: updated after the whole pass.
+    pub fn update_fence(&mut self, fence: &Fence, after: Stages) -> Result<()> {
+        after.check(Some(Stages::RENDER_ENCODER))?;
+        self.inner().update_fence(fence);
+        Ok(())
+    }
+
+    /// `waitForFence:beforeEncoderStages:`: waited for before the whole pass.
+    pub fn wait_for_fence(&mut self, fence: &Fence, before: Stages) -> Result<()> {
+        before.check(Some(Stages::RENDER_ENCODER))?;
+        self.inner().wait_for_fence(fence);
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------------------ render encoder

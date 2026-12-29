@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **273** of them (14.9%).
+OpenMetal implements **278** of them (15.1%).
 What comes next is in `ROADMAP.md`.
 
 Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
@@ -287,12 +287,17 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4RenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:` | `Mtl4RenderCommandEncoder::draw_primitives` | implemented |  |
 | `MTL4RenderCommandEncoder` | `drawPrimitives:vertexStart:vertexCount:instanceCount:` | `Mtl4RenderCommandEncoder::draw_primitives_instanced` | implemented |  |
 | `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives` | implemented |  |
+| `MTL4CommandEncoder` | `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:` | `Mtl4ComputeCommandEncoder::barrier_after_encoder_stages` | implemented | also on Mtl4RenderCommandEncoder |
+| `MTL4CommandEncoder` | `barrierAfterQueueStages:beforeStages:visibilityOptions:` | `Mtl4ComputeCommandEncoder::barrier_after_queue_stages` | implemented | also on Mtl4RenderCommandEncoder |
+| `MTL4CommandEncoder` | `barrierAfterStages:beforeQueueStages:visibilityOptions:` | `Mtl4ComputeCommandEncoder::barrier_after_stages` | implemented | also on Mtl4RenderCommandEncoder |
+| `MTL4CommandEncoder` | `updateFence:afterEncoderStages:` | `Mtl4ComputeCommandEncoder::update_fence` | implemented | also on Mtl4RenderCommandEncoder |
+| `MTL4CommandEncoder` | `waitForFence:beforeEncoderStages:` | `Mtl4ComputeCommandEncoder::wait_for_fence` | implemented | also on Mtl4RenderCommandEncoder |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 36 |
+| Metal 4 (MTL4*) | 57 | 412 | 41 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
 | Device and other | 18 | 212 | 27 |
 | Command queues, buffers and encoders | 23 | 204 | 60 |
@@ -327,7 +332,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandAllocator` | protocol | 4 | 1 | MTL4CommandAllocator.h |
 | `MTL4CommandBufferOptions` | interface | 1 | 0 | MTL4CommandBuffer.h |
 | `MTL4CommandBuffer` | protocol | 15 | 4 | MTL4CommandBuffer.h |
-| `MTL4CommandEncoder` | protocol | 11 | 1 | MTL4CommandEncoder.h |
+| `MTL4CommandEncoder` | protocol | 11 | 6 | MTL4CommandEncoder.h |
 | `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueue` | protocol | 16 | 6 | MTL4CommandQueue.h |

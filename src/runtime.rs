@@ -1762,7 +1762,7 @@ impl ComputeCall {
 mod gpu_thread;
 mod indirect;
 mod metal4;
-pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet};
+pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet, Stages};
 pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandTypes, IndirectComputeCommand, IndirectRenderCommand};
 
 fn check_threadgroup(p: &ComputePipelineState, tpt: Size, tg_memory: &HashMap<u32, usize>) -> Result<()> {

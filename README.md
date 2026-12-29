@@ -28,10 +28,10 @@ This is early work. It is honest to say what is and is not there:
 | Blit command encoder: buffer copy and fill, texture copies (texture to texture, buffer to texture, texture to buffer, whole slices and levels), mipmap generation (CPU backend) | works for 2D textures and arrays |
 | Threadgroups of a compute dispatch run on several CPU threads | works for large dispatches (8192 threads or more). Each worker runs its share on its own copy of the buffers and the changed bytes are merged in threadgroup order, so the result is the same as with one thread. Kernels that use device atomics stay on one thread. `OPENMETAL_THREADS=1` turns it off; `BufferSpace::threads` sets it in code |
 | Compiling Metal Shading Language source | not yet (shaders are compiled by Apple's compiler first) |
-| Metal 4: compute encoder, render encoder (basic drawing), command allocators and buffers, queue, argument tables, residency sets | works (CPU backend) |
+| Metal 4: compute encoder, render encoder (basic drawing), command allocators and buffers, queue, argument tables, residency sets, barriers, fences | works (CPU backend) |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 273 of them (14.9%). The exact list is in `docs/API-STATUS.md`.
+implements 278 of them (15.1%). The exact list is in `docs/API-STATUS.md`.
 
 ## A first program
 
