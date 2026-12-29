@@ -74,6 +74,7 @@ Runnable examples are in `examples/`:
 ```
 cargo run --release --example cpu_gpu_together
 cargo run --release --example metal4_cpu_gpu
+cargo run --release --example missing_barrier
 cargo run --release --example add_arrays
 cargo run --release --example triangle_vertices
 ```

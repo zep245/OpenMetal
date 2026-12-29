@@ -5,6 +5,7 @@
 //! Assumed, not yet compared with Apple's Metal: the argument table is read at each dispatch and draw;
 //! commands run in order (so barriers change nothing); residency is recorded, not enforced.
 
+use super::hazards::{self, Entry, Use};
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,6 +169,8 @@ pub struct Mtl4CommandBuffer {
     device: Device,
     state: State,
     commands: Vec<Command>,
+    /// what was encoded, for [`hazards`](Self::hazards)
+    log: Vec<Entry>,
 }
 
 impl Mtl4CommandBuffer {
@@ -178,6 +181,7 @@ impl Mtl4CommandBuffer {
         }
         allocator.open.fetch_add(1, Ordering::SeqCst);
         self.commands.clear();
+        self.log.clear();
         self.state = State::Encoding(allocator.clone());
         Ok(())
     }
@@ -187,6 +191,7 @@ impl Mtl4CommandBuffer {
         if !matches!(self.state, State::Encoding(_)) {
             return invalid("begin the command buffer first");
         }
+        self.log.push(Entry::Encoder);
         Ok(Mtl4ComputeCommandEncoder { buffer: self, pipeline: None, table: None, tg_memory: HashMap::new() })
     }
 
@@ -199,6 +204,12 @@ impl Mtl4CommandBuffer {
         let scratch = self.device.new_command_queue().new_command_buffer();
         let encoder = scratch.new_render_command_encoder_with_descriptor(descriptor)?;
         Ok(Mtl4RenderCommandEncoder { buffer: self, scratch, encoder: Some(encoder), vertex: None, fragment: None })
+    }
+
+    /// Not in Metal: commands of the last recording that no barrier or fence puts in order.
+    /// Setting `OPENMETAL_VALIDATE=1` prints them at commit.
+    pub fn hazards(&self) -> Vec<Hazard> {
+        hazards::find(&self.log)
     }
 
     /// `endCommandBuffer`
@@ -259,6 +270,23 @@ impl Mtl4ComputeCommandEncoder<'_> {
             textures = bound.textures.clone();
             samplers = bound.samplers.clone();
         }
+        let mut uses = Vec::new();
+        for item in &pipeline.inner.entry.inputs {
+            if item.kind() != Some("air.buffer") {
+                continue;
+            }
+            let Some(index) = item.int_after("air.location_index") else { continue };
+            let Some(Binding::Buffer { buffer, offset }) = bindings.get(&(index as u32)) else { continue };
+            let both = item.has("air.read_write");
+            uses.push(Use {
+                buffer: Arc::as_ptr(&buffer.inner) as usize,
+                bytes: *offset..buffer.length(),
+                reads: both || item.has("air.read"),
+                writes: both || item.has("air.write"),
+                name: item.after("air.arg_name").unwrap_or("buffer").to_string(),
+            });
+        }
+        self.buffer.log.push(Entry::Work { stage: Stages::DISPATCH, label: pipeline.function_name().to_string(), uses });
         let call = ComputeCall { pipeline, bindings, textures, tg_memory: self.tg_memory.clone(), samplers, dispatch, indirect: None };
         self.buffer.commands.push(Command::Compute(call));
         Ok(())
@@ -289,6 +317,9 @@ impl Mtl4ComputeCommandEncoder<'_> {
         if Arc::ptr_eq(&src.inner, &dst.inner) && src_offset < dst_offset + size && dst_offset < src_offset + size {
             return invalid("the source and destination of a copy overlap");
         }
+        let used = |b: &Buffer, at: usize, writes: bool, name: &str| Use { buffer: Arc::as_ptr(&b.inner) as usize, bytes: at..at + size, reads: !writes, writes, name: name.into() };
+        let uses = vec![used(src, src_offset, false, "copy source"), used(dst, dst_offset, true, "copy destination")];
+        self.buffer.log.push(Entry::Work { stage: Stages::BLIT, label: "copy".into(), uses });
         self.buffer.commands.push(Command::Blit(BlitOp::Copy { src: src.clone(), src_offset, dst: dst.clone(), dst_offset, size }));
         Ok(())
     }
@@ -298,6 +329,8 @@ impl Mtl4ComputeCommandEncoder<'_> {
         if range.start > range.end || range.end > buffer.length() {
             return invalid("the fill is outside the buffer");
         }
+        let uses = vec![Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes: range.clone(), reads: false, writes: true, name: "fill target".into() }];
+        self.buffer.log.push(Entry::Work { stage: Stages::BLIT, label: "fill".into(), uses });
         self.buffer.commands.push(Command::Blit(BlitOp::Fill { buffer: buffer.clone(), start: range.start, end: range.end, value }));
         Ok(())
     }
@@ -321,6 +354,10 @@ impl Stages {
     const COMPUTE_ENCODER: Stages = Stages(4 | 8);
     const RENDER_ENCODER: Stages = Stages(1 | 2);
 
+    pub(super) fn has(self, other: Stages) -> bool {
+        self.0 & other.0 != 0
+    }
+
     /// `own` is the stages of the encoder, when `self` must be among them.
     fn check(self, own: Option<Stages>) -> Result<()> {
         if self.0 == 0 {
@@ -341,34 +378,42 @@ impl std::ops::BitOr for Stages {
 }
 
 // The GPU thread runs commands one after another in the order they were encoded, so every barrier
-// already holds. The barrier calls check their stages, as a program must still name the right ones
-// for real hardware, and record nothing.
+// already holds. The barrier calls check their stages, and the compute encoder notes them for
+// `hazards`; nothing about how the commands run changes.
 
 impl Mtl4ComputeCommandEncoder<'_> {
     /// `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`: between commands of
     /// this encoder.
     pub fn barrier_after_encoder_stages(&mut self, after: Stages, before: Stages) -> Result<()> {
         after.check(Some(Stages::COMPUTE_ENCODER))?;
-        before.check(Some(Stages::COMPUTE_ENCODER))
+        before.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.log.push(Entry::EncoderBarrier { after, before });
+        Ok(())
     }
 
     /// `barrierAfterQueueStages:beforeStages:visibilityOptions:`: this encoder waits for earlier
     /// work on the queue.
     pub fn barrier_after_queue_stages(&mut self, after_queue: Stages, before: Stages) -> Result<()> {
         after_queue.check(None)?;
-        before.check(Some(Stages::COMPUTE_ENCODER))
+        before.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.log.push(Entry::QueueBarrier { after_queue, before });
+        Ok(())
     }
 
     /// `barrierAfterStages:beforeQueueStages:visibilityOptions:`: later work on the queue waits for
     /// this encoder.
     pub fn barrier_after_stages(&mut self, after: Stages, before_queue: Stages) -> Result<()> {
         after.check(Some(Stages::COMPUTE_ENCODER))?;
-        before_queue.check(None)
+        before_queue.check(None)?;
+        self.buffer.log.push(Entry::StageBarrier { after });
+        self.buffer.log.push(Entry::StageBarrierTarget { before_queue });
+        Ok(())
     }
 
     /// `updateFence:afterEncoderStages:`
     pub fn update_fence(&mut self, fence: &Fence, after: Stages) -> Result<()> {
         after.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.log.push(Entry::UpdateFence { fence: Arc::as_ptr(&fence.inner) as usize, after });
         self.buffer.commands.push(Command::UpdateFence(fence.clone()));
         Ok(())
     }
@@ -376,6 +421,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
     /// `waitForFence:beforeEncoderStages:`. The fence must have been updated by earlier work.
     pub fn wait_for_fence(&mut self, fence: &Fence, before: Stages) -> Result<()> {
         before.check(Some(Stages::COMPUTE_ENCODER))?;
+        self.buffer.log.push(Entry::WaitFence { fence: Arc::as_ptr(&fence.inner) as usize, before });
         self.buffer.commands.push(Command::WaitFence(fence.clone()));
         Ok(())
     }
@@ -588,7 +634,13 @@ impl Mtl4CommandQueue {
             return invalid("only ended command buffers can be committed");
         }
         let mut commands = Vec::new();
+        let validate = std::env::var_os("OPENMETAL_VALIDATE").is_some_and(|v| v == "1");
         for buffer in buffers {
+            if validate {
+                for hazard in buffer.hazards() {
+                    eprintln!("openmetal: {hazard}");
+                }
+            }
             commands.append(&mut buffer.commands);
             buffer.state = State::Initial;
         }
@@ -662,7 +714,7 @@ impl Device {
 
     /// `newCommandBuffer` (Metal 4: made by the device, not by a queue)
     pub fn new_mtl4_command_buffer(&self) -> Mtl4CommandBuffer {
-        Mtl4CommandBuffer { device: self.clone(), state: State::Initial, commands: Vec::new() }
+        Mtl4CommandBuffer { device: self.clone(), state: State::Initial, commands: Vec::new(), log: Vec::new() }
     }
 
     /// `newArgumentTableWithDescriptor:error:`

@@ -133,3 +133,12 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `barrier_after_encoder_stages(after, before)` | `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:` | checks the stages; changes nothing, commands already run in order |
 | `barrier_after_queue_stages`, `barrier_after_stages` | the two queue barriers | the same |
 | `update_fence(fence, stages)`, `wait_for_fence(fence, stages)` | `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` | a render pass is treated as a whole; waiting for a fence never updated is an error |
+
+### Finding missing barriers (not in Metal)
+
+`Mtl4CommandBuffer::hazards()` lists commands that use the same buffer bytes, at least one writing,
+with no barrier or fence between them. `OPENMETAL_VALIDATE=1` prints them at commit. It covers
+buffers in the compute encoder within one command buffer. It does not cover textures, render passes
+or other command buffers, and it takes a shader's buffer to reach from the bound offset to the end.
+A shader's pointer that is not `const` counts as read and write, even if the kernel only writes it.
+The barrier rules are our reading of Metal 4 and are not yet compared with Apple's validation layer.

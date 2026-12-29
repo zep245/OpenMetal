@@ -296,3 +296,84 @@ fn a_render_encoder_takes_fences_and_checks_stages() {
     });
     assert_eq!(pixels, classic_triangle(&d));
 }
+
+// ------------------------------------------------- missing barriers
+
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    Nothing,
+    EncoderBarrier,
+    WrongStages,
+    QueueBarrier,
+    ProducerBarrier,
+    Fence,
+}
+
+/// out = a + a, then out is copied: what is reported with each way of ordering the two.
+fn hazards_with(order: Order) -> Vec<Hazard> {
+    let s = setup();
+    let copy = s.device.new_buffer(16, StorageMode::Shared).unwrap();
+    let fence = s.device.new_fence();
+    let two_encoders = matches!(order, Order::QueueBarrier | Order::ProducerBarrier | Order::Fence);
+    let mut cb = s.device.new_mtl4_command_buffer();
+    cb.begin(&s.device.new_command_allocator()).unwrap();
+    let mut e = cb.compute_command_encoder().unwrap();
+    e.set_compute_pipeline_state(&s.pipeline);
+    e.set_argument_table(&s.table);
+    e.dispatch_threads(Size::d1(4), Size::d1(1)).unwrap();
+    if order == Order::ProducerBarrier {
+        e.barrier_after_stages(Stages::DISPATCH, Stages::BLIT).unwrap();
+    }
+    if order == Order::Fence {
+        e.update_fence(&fence, Stages::DISPATCH).unwrap();
+    }
+    if two_encoders {
+        e.end_encoding();
+        e = cb.compute_command_encoder().unwrap();
+    }
+    match order {
+        Order::EncoderBarrier => e.barrier_after_encoder_stages(Stages::DISPATCH, Stages::BLIT).unwrap(),
+        Order::WrongStages => e.barrier_after_encoder_stages(Stages::BLIT, Stages::BLIT).unwrap(),
+        Order::QueueBarrier => e.barrier_after_queue_stages(Stages::DISPATCH, Stages::BLIT).unwrap(),
+        Order::Fence => e.wait_for_fence(&fence, Stages::BLIT).unwrap(),
+        _ => {}
+    }
+    e.copy_buffer(&s.out, 0, &copy, 0, 16).unwrap();
+    e.end_encoding();
+    cb.end().unwrap();
+    cb.hazards()
+}
+
+#[test]
+fn a_missing_barrier_is_reported() {
+    for order in [Order::Nothing, Order::WrongStages] {
+        let found = hazards_with(order);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].first, found[0].second), (1, 2));
+        assert_eq!(found[0].to_string(), "command 2 (copy) reads \"copy source\", which command 1 (k_add) can read and write as \"out\". No barrier or fence orders them.");
+    }
+}
+
+#[test]
+fn barriers_and_fences_silence_the_report() {
+    for order in [Order::EncoderBarrier, Order::QueueBarrier, Order::ProducerBarrier, Order::Fence] {
+        assert_eq!(hazards_with(order), []);
+    }
+}
+
+#[test]
+fn commands_that_only_read_the_same_buffer_are_not_reported() {
+    let s = setup();
+    let (x, y) = (s.device.new_buffer(16, StorageMode::Shared).unwrap(), s.device.new_buffer(16, StorageMode::Shared).unwrap());
+    let mut cb = s.device.new_mtl4_command_buffer();
+    cb.begin(&s.device.new_command_allocator()).unwrap();
+    let mut e = cb.compute_command_encoder().unwrap();
+    e.copy_buffer(&s.a, 0, &x, 0, 16).unwrap();
+    e.copy_buffer(&s.a, 0, &y, 0, 16).unwrap();
+    // separate halves of one buffer
+    e.fill_buffer(&s.out, 0..8, 1).unwrap();
+    e.fill_buffer(&s.out, 8..16, 2).unwrap();
+    e.end_encoding();
+    cb.end().unwrap();
+    assert_eq!(cb.hazards(), []);
+}

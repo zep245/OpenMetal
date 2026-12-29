@@ -14,13 +14,13 @@ Steps are in order. No dates are promised.
   culling, depth and stencil state.
 - Metal 4 barriers and fences. Barriers change nothing here, because the GPU thread runs commands
   in order.
+- A missing-barrier check for buffers in the Metal 4 compute encoder (`hazards()`, not in Metal).
 - A separate "GPU" thread: `commit` returns at once, and the CPU waits with
   `wait_until_completed`, completion handlers or shared events.
 
 ## Next
 
-1. **Seeing why order matters:** report a missing barrier, as the simulated GPU never gets the
-   order wrong by itself.
+1. **Missing-barrier check, the rest:** textures, render passes, more than one command buffer.
 2. **Compute encoder, the rest:** texture copies, indirect dispatches.
 3. **Render encoder, the rest:** indirect draws, base vertex and instance, blend colour, stencil
    reference, fill mode, depth bias and clip, occlusion queries.

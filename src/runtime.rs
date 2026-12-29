@@ -1760,6 +1760,8 @@ impl ComputeCall {
 }
 
 mod gpu_thread;
+mod hazards;
+pub use hazards::Hazard;
 mod indirect;
 mod metal4;
 pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet, Stages};
