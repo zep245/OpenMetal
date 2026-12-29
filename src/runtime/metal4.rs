@@ -1,0 +1,430 @@
+//! Metal 4: the compute path. Command allocators, command buffers that are begun and ended, a
+//! queue that commits several of them, argument tables of GPU addresses and residency sets. The
+//! work is the same as the classic API's, so GPU drivers get it through the same interface.
+//!
+//! Assumed, not yet compared with Apple's Metal: the argument table is read at each dispatch;
+//! commands run in order (so barriers have nothing to do); residency is recorded, not enforced.
+
+use super::*;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{OnceLock, Weak};
+
+// ------------------------------------------------------------------ GPU addresses
+
+fn addresses() -> &'static Mutex<BTreeMap<u64, Weak<BufferInner>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<u64, Weak<BufferInner>>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+impl Buffer {
+    /// `gpuAddress`: a number that names a byte of this buffer in an argument table. Add an offset
+    /// to name a later byte. No two buffers share one, and it is never used again.
+    pub fn gpu_address(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 32);
+        *self.inner.address.get_or_init(|| {
+            // a gap after each buffer, so that one past the end is not the next buffer
+            let size = (self.inner.length as u64 / 256 + 2) * 256;
+            let address = NEXT.fetch_add(size, Ordering::Relaxed);
+            addresses().lock().unwrap().insert(address, Arc::downgrade(&self.inner));
+            address
+        })
+    }
+}
+
+pub(super) fn forget_address(address: u64) {
+    addresses().lock().unwrap().remove(&address);
+}
+
+fn buffer_at(address: u64) -> Result<(Buffer, usize)> {
+    let map = addresses().lock().unwrap();
+    let found = map.range(..=address).next_back().and_then(|(&start, weak)| Some((weak.upgrade()?, (address - start) as usize)));
+    drop(map);
+    match found {
+        Some((inner, offset)) if offset <= inner.length => Ok((Buffer { inner }, offset)),
+        _ => invalid("the address is not inside a live buffer"),
+    }
+}
+
+// ------------------------------------------------------------------ argument table
+
+/// `MTL4ArgumentTableDescriptor`
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ArgumentTableDescriptor {
+    pub max_buffer_bind_count: u32,
+    pub max_texture_bind_count: u32,
+    pub max_sampler_state_bind_count: u32,
+}
+
+#[derive(Default)]
+struct Bound {
+    buffers: HashMap<u32, u64>,
+    textures: HashMap<u32, Texture>,
+    samplers: HashMap<u32, SamplerDescriptor>,
+}
+
+/// `MTL4ArgumentTable`
+#[derive(Clone)]
+pub struct ArgumentTable {
+    limits: ArgumentTableDescriptor,
+    bound: Arc<Mutex<Bound>>,
+}
+
+impl ArgumentTable {
+    fn check(index: u32, limit: u32) -> Result<()> {
+        if index >= limit {
+            return invalid(format!("index {index} is not below the argument table's bind count {limit}"));
+        }
+        Ok(())
+    }
+
+    /// `setAddress:atIndex:`
+    pub fn set_address(&self, address: u64, index: u32) -> Result<()> {
+        Self::check(index, self.limits.max_buffer_bind_count)?;
+        buffer_at(address)?;
+        self.bound.lock().unwrap().buffers.insert(index, address);
+        Ok(())
+    }
+
+    /// `setTexture:atIndex:`
+    pub fn set_texture(&self, texture: &Texture, index: u32) -> Result<()> {
+        Self::check(index, self.limits.max_texture_bind_count)?;
+        texture.single_sample()?;
+        self.bound.lock().unwrap().textures.insert(index, texture.clone());
+        Ok(())
+    }
+
+    /// `setSamplerState:atIndex:`
+    pub fn set_sampler_state(&self, sampler: &SamplerState, index: u32) -> Result<()> {
+        Self::check(index, self.limits.max_sampler_state_bind_count)?;
+        self.bound.lock().unwrap().samplers.insert(index, sampler.descriptor);
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ residency
+
+/// `MTLResidencySet`: the buffers a queue or command buffer may use.
+#[derive(Clone, Default)]
+pub struct ResidencySet {
+    members: Arc<Mutex<Vec<Buffer>>>,
+}
+
+impl ResidencySet {
+    /// `addAllocation:` (buffers)
+    pub fn add_allocation(&self, buffer: &Buffer) {
+        if !self.contains_allocation(buffer) {
+            self.members.lock().unwrap().push(buffer.clone());
+        }
+    }
+
+    /// `removeAllocation:`
+    pub fn remove_allocation(&self, buffer: &Buffer) {
+        self.members.lock().unwrap().retain(|b| !Arc::ptr_eq(&b.inner, &buffer.inner));
+    }
+
+    /// `containsAllocation:`
+    pub fn contains_allocation(&self, buffer: &Buffer) -> bool {
+        self.members.lock().unwrap().iter().any(|b| Arc::ptr_eq(&b.inner, &buffer.inner))
+    }
+
+    /// `allocationCount`
+    pub fn allocation_count(&self) -> usize {
+        self.members.lock().unwrap().len()
+    }
+
+    /// `commit`: there is nothing to make resident on the CPU.
+    pub fn commit(&self) {}
+}
+
+// ------------------------------------------------------------------ command buffer
+
+/// `MTL4CommandAllocator`: the memory command buffers are encoded into. It can be reset when the
+/// command buffers that used it have been committed.
+#[derive(Clone, Default)]
+pub struct CommandAllocator {
+    /// command buffers begun with it and not yet ended
+    open: Arc<AtomicU64>,
+}
+
+impl CommandAllocator {
+    /// `reset`
+    pub fn reset(&self) -> Result<()> {
+        if self.open.load(Ordering::SeqCst) != 0 {
+            return invalid("a command buffer is still being encoded with this allocator");
+        }
+        Ok(())
+    }
+}
+
+enum State {
+    Initial,
+    Encoding(CommandAllocator),
+    Ended,
+}
+
+/// `MTL4CommandBuffer`
+pub struct Mtl4CommandBuffer {
+    state: State,
+    commands: Vec<Command>,
+}
+
+impl Mtl4CommandBuffer {
+    /// `beginCommandBufferWithAllocator:`
+    pub fn begin(&mut self, allocator: &CommandAllocator) -> Result<()> {
+        if matches!(self.state, State::Encoding(_)) {
+            return invalid("the command buffer was already begun");
+        }
+        allocator.open.fetch_add(1, Ordering::SeqCst);
+        self.commands.clear();
+        self.state = State::Encoding(allocator.clone());
+        Ok(())
+    }
+
+    /// `computeCommandEncoder`: dispatches, copies and fills.
+    pub fn compute_command_encoder(&mut self) -> Result<Mtl4ComputeCommandEncoder<'_>> {
+        if !matches!(self.state, State::Encoding(_)) {
+            return invalid("begin the command buffer first");
+        }
+        Ok(Mtl4ComputeCommandEncoder { buffer: self, pipeline: None, table: None, tg_memory: HashMap::new() })
+    }
+
+    /// `endCommandBuffer`
+    pub fn end(&mut self) -> Result<()> {
+        let State::Encoding(allocator) = &self.state else { return invalid("the command buffer was not begun") };
+        allocator.open.fetch_sub(1, Ordering::SeqCst);
+        self.state = State::Ended;
+        Ok(())
+    }
+}
+
+impl Drop for Mtl4CommandBuffer {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
+/// `MTL4ComputeCommandEncoder`. It borrows the command buffer, so it must go before `end`.
+pub struct Mtl4ComputeCommandEncoder<'a> {
+    buffer: &'a mut Mtl4CommandBuffer,
+    pipeline: Option<ComputePipelineState>,
+    table: Option<ArgumentTable>,
+    tg_memory: HashMap<u32, usize>,
+}
+
+impl Mtl4ComputeCommandEncoder<'_> {
+    /// `setComputePipelineState:`
+    pub fn set_compute_pipeline_state(&mut self, pipeline: &ComputePipelineState) {
+        self.pipeline = Some(pipeline.clone());
+    }
+
+    /// `setArgumentTable:`
+    pub fn set_argument_table(&mut self, table: &ArgumentTable) {
+        self.table = Some(table.clone());
+    }
+
+    /// `setThreadgroupMemoryLength:atIndex:`
+    pub fn set_threadgroup_memory_length(&mut self, length: usize, index: u32) -> Result<()> {
+        if index >= MAX_BUFFER_BINDINGS || length > MAX_THREADGROUP_MEMORY {
+            return invalid("threadgroup memory index or length is out of range");
+        }
+        self.tg_memory.insert(index, length);
+        Ok(())
+    }
+
+    fn dispatch(&mut self, dispatch: Dispatch) -> Result<()> {
+        let pipeline = self.pipeline.clone().ok_or_else(|| Error::InvalidArgument("no compute pipeline state is set".into()))?;
+        let [w, h, d] = dispatch.threads_per_threadgroup.map(u64::from);
+        check_threadgroup(&pipeline, Size::new(w, h, d), &self.tg_memory)?;
+        let (mut bindings, mut textures, mut samplers) = Default::default();
+        if let Some(table) = &self.table {
+            let bound = table.bound.lock().unwrap();
+            let map: &mut HashMap<u32, Binding> = &mut bindings;
+            for (&index, &address) in &bound.buffers {
+                let (buffer, offset) = buffer_at(address)?;
+                map.insert(index, Binding::Buffer { buffer, offset });
+            }
+            textures = bound.textures.clone();
+            samplers = bound.samplers.clone();
+        }
+        let call = ComputeCall { pipeline, bindings, textures, tg_memory: self.tg_memory.clone(), samplers, dispatch, indirect: None };
+        self.buffer.commands.push(Command::Compute(call));
+        Ok(())
+    }
+
+    /// `dispatchThreadgroups:threadsPerThreadgroup:`
+    pub fn dispatch_threadgroups(&mut self, threadgroups: Size, threads_per_threadgroup: Size) -> Result<()> {
+        self.dispatch(Dispatch { threadgroups: threadgroups.to_u32()?, threads_per_threadgroup: threads_per_threadgroup.to_u32()?, grid_threads: None })
+    }
+
+    /// `dispatchThreads:threadsPerThreadgroup:`
+    pub fn dispatch_threads(&mut self, threads: Size, threads_per_threadgroup: Size) -> Result<()> {
+        let grid = threads.to_u32()?;
+        let tpt = threads_per_threadgroup.to_u32()?;
+        if tpt.contains(&0) {
+            return invalid("threads per threadgroup must not be zero");
+        }
+        let threadgroups = [grid[0].div_ceil(tpt[0]), grid[1].div_ceil(tpt[1]), grid[2].div_ceil(tpt[2])];
+        self.dispatch(Dispatch { threadgroups, threads_per_threadgroup: tpt, grid_threads: Some(grid) })
+    }
+
+    /// `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`
+    pub fn copy_buffer(&mut self, src: &Buffer, src_offset: usize, dst: &Buffer, dst_offset: usize, size: usize) -> Result<()> {
+        let fits = |offset: usize, buffer: &Buffer| offset.checked_add(size).is_some_and(|end| end <= buffer.length());
+        if !fits(src_offset, src) || !fits(dst_offset, dst) {
+            return invalid("the copy is outside a buffer");
+        }
+        if Arc::ptr_eq(&src.inner, &dst.inner) && src_offset < dst_offset + size && dst_offset < src_offset + size {
+            return invalid("the source and destination of a copy overlap");
+        }
+        self.buffer.commands.push(Command::Blit(BlitOp::Copy { src: src.clone(), src_offset, dst: dst.clone(), dst_offset, size }));
+        Ok(())
+    }
+
+    /// `fillBuffer:range:value:`
+    pub fn fill_buffer(&mut self, buffer: &Buffer, range: std::ops::Range<usize>, value: u8) -> Result<()> {
+        if range.start > range.end || range.end > buffer.length() {
+            return invalid("the fill is outside the buffer");
+        }
+        self.buffer.commands.push(Command::Blit(BlitOp::Fill { buffer: buffer.clone(), start: range.start, end: range.end, value }));
+        Ok(())
+    }
+
+    /// `endEncoding`
+    pub fn end_encoding(self) {}
+}
+
+// ------------------------------------------------------------------ queue
+
+/// `MTL4CommitFeedback`
+#[derive(Debug, Clone)]
+pub struct CommitFeedback {
+    pub error: Option<Error>,
+}
+
+#[derive(Default)]
+struct Pending {
+    backlog: VecDeque<CommandBuffer>,
+    running: bool,
+}
+
+/// `MTL4CommandQueue`: what is given to it runs in the order it was given, also behind a wait.
+#[derive(Clone)]
+pub struct Mtl4CommandQueue {
+    queue: CommandQueue,
+    pending: Arc<Mutex<Pending>>,
+    residency: Arc<Mutex<Vec<ResidencySet>>>,
+}
+
+impl Mtl4CommandQueue {
+    /// `addResidencySet:`
+    pub fn add_residency_set(&self, set: &ResidencySet) {
+        self.residency.lock().unwrap().push(set.clone());
+    }
+
+    /// `removeResidencySet:`
+    pub fn remove_residency_set(&self, set: &ResidencySet) {
+        self.residency.lock().unwrap().retain(|s| !Arc::ptr_eq(&s.members, &set.members));
+    }
+
+    /// `commit:count:`: every command buffer must have been ended. Each commit needs a new `begin`.
+    pub fn commit(&self, buffers: &mut [&mut Mtl4CommandBuffer]) -> Result<()> {
+        self.commit_with_feedback(buffers, |_| {})
+    }
+
+    /// `commit:count:options:` with a feedback handler, called when the commands have run.
+    pub fn commit_with_feedback(&self, buffers: &mut [&mut Mtl4CommandBuffer], handler: impl FnOnce(CommitFeedback) + Send + 'static) -> Result<()> {
+        if buffers.iter().any(|b| !matches!(b.state, State::Ended)) {
+            return invalid("only ended command buffers can be committed");
+        }
+        let mut commands = Vec::new();
+        for buffer in buffers {
+            commands.append(&mut buffer.commands);
+            buffer.state = State::Initial;
+        }
+        self.submit(commands, Some(Box::new(move |cb: &CommandBuffer| handler(CommitFeedback { error: cb.error() }))));
+        Ok(())
+    }
+
+    /// `signalEvent:value:`, after what was committed before.
+    pub fn signal_event(&self, event: &Event, value: u64) {
+        self.submit(vec![Command::Signal { event: event.clone(), value }], None);
+    }
+
+    /// `waitForEvent:value:`: what is committed afterwards waits for the value.
+    pub fn wait_for_event(&self, event: &Event, value: u64) {
+        self.submit(vec![Command::Wait { event: event.clone(), value }], None);
+    }
+
+    fn submit(&self, commands: Vec<Command>, handler: Option<Box<dyn FnOnce(&CommandBuffer) + Send>>) {
+        let cb = self.queue.new_command_buffer();
+        cb.inner.lock().unwrap().commands = commands;
+        if let Some(handler) = handler {
+            cb.add_completed_handler(handler);
+        }
+        let mut pending = self.pending.lock().unwrap();
+        pending.backlog.push_back(cb);
+        if !std::mem::replace(&mut pending.running, true) {
+            drop(pending);
+            self.drain();
+        }
+    }
+
+    /// Run the backlog, one after another. A loop, not recursion: whichever of this function and
+    /// the completion handler comes second carries on.
+    fn drain(&self) {
+        loop {
+            let cb = {
+                let mut pending = self.pending.lock().unwrap();
+                match pending.backlog.pop_front() {
+                    Some(cb) => cb,
+                    None => {
+                        pending.running = false;
+                        return;
+                    }
+                }
+            };
+            let second = Arc::new(AtomicBool::new(false));
+            let (flag, queue) = (second.clone(), self.clone());
+            cb.add_completed_handler(move |_| {
+                if flag.swap(true, Ordering::SeqCst) {
+                    queue.drain();
+                }
+            });
+            cb.commit();
+            if !second.swap(true, Ordering::SeqCst) {
+                return; // still waiting for an event
+            }
+        }
+    }
+}
+
+impl Device {
+    /// `newMTL4CommandQueue`
+    pub fn new_mtl4_command_queue(&self) -> Mtl4CommandQueue {
+        Mtl4CommandQueue { queue: self.new_command_queue(), pending: Default::default(), residency: Default::default() }
+    }
+
+    /// `newCommandAllocator`
+    pub fn new_command_allocator(&self) -> CommandAllocator {
+        CommandAllocator::default()
+    }
+
+    /// `newCommandBuffer` (Metal 4: made by the device, not by a queue)
+    pub fn new_mtl4_command_buffer(&self) -> Mtl4CommandBuffer {
+        Mtl4CommandBuffer { state: State::Initial, commands: Vec::new() }
+    }
+
+    /// `newArgumentTableWithDescriptor:error:`
+    pub fn new_argument_table(&self, descriptor: &ArgumentTableDescriptor) -> Result<ArgumentTable> {
+        if descriptor.max_buffer_bind_count > MAX_BUFFER_BINDINGS || descriptor.max_texture_bind_count > MAX_TEXTURE_BINDINGS || descriptor.max_sampler_state_bind_count > MAX_SAMPLER_BINDINGS {
+            return invalid("an argument table bind count is too large");
+        }
+        Ok(ArgumentTable { limits: *descriptor, bound: Default::default() })
+    }
+
+    /// `newResidencySetWithDescriptor:error:`
+    pub fn new_residency_set(&self) -> ResidencySet {
+        ResidencySet::default()
+    }
+}

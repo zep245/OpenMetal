@@ -34,7 +34,9 @@ This is early work. It is honest to say what is and is not there:
 | Real GPU backends | not planned in this repository |
 
 Metal has 228 protocols and classes with 1,835 methods and properties. OpenMetal
-implements 227 of them (12.4%). The exact list is in `docs/API-STATUS.md`.
+implements 262 of them (14.3%). The exact list is in `docs/API-STATUS.md`.
+
+GPU drivers are separate projects. To write one, see `docs/DRIVERS.md`.
 
 ## A first program
 

@@ -612,11 +612,11 @@ impl TextureData {
     }
 
     /// One sample of a multisample texture, whose samples are stored as layers.
-    pub(crate) fn read_sample(&self, sample: u32, x: i64, y: i64) -> Res<[f32; 4]> {
+    pub fn read_sample(&self, sample: u32, x: i64, y: i64) -> Res<[f32; 4]> {
         Ok(self.decode_at(self.image_range(0, sample).start + self.offset(x, y)?))
     }
 
-    pub(crate) fn write_sample(&mut self, sample: u32, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
+    pub fn write_sample(&mut self, sample: u32, x: i64, y: i64, px: [f32; 4]) -> Res<()> {
         let o = self.image_range(0, sample).start + self.offset(x, y)?;
         let n = self.format.bytes_per_pixel();
         self.format.encode(px, &mut self.data[o..o + n]);

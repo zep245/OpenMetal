@@ -2,13 +2,30 @@
 
 Ordered by what unlocks the most. Nothing here is promised for a date.
 
+## Main goal: Metal 4, and a driver interface anyone can build on
+
+OpenMetal provides the API. GPU drivers are written by others, in their own projects, against
+`src/driver.rs`, which asks only for what any GPU driver needs and nothing about particular hardware.
+Metal 4 is built on the same core as the classic API, so a driver serves both.
+
+1. ~~Metal 4 compute path: command allocators, command buffers, queue commit and events, compute
+   encoder with dispatches, buffer copy and fill, argument tables, residency sets~~ (done in Rust).
+2. ~~Driver interface for textures, samplers and drawing~~ (done, see `DRIVERS.md`). Still open:
+   resources that stay on the GPU between calls, and loading a driver into `Metal.framework`.
+3. Metal 4 render encoder, the rest of the compute encoder (textures, indirect), barriers and fences.
+4. Metal 4 compiler and pipeline descriptors (`MTL4Compiler`), counter heaps.
+5. Metal 4 in `Metal.h`.
+6. Metal 4 machine learning and tensors.
+
+The classic-API items below continue where Metal 4 or drivers need them.
+
 ## Done
 
 - Read `.metallib` files and LLVM bitcode (AIR) with no LLVM dependency.
 - Decode types, constants, instructions and shader metadata.
 - Metal memory layout, checked against Apple's own numbers.
 - CPU reference backend: compute kernels, single vertex and fragment functions.
-- Metal-style API (227 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
+- Metal-style API (262 of Metal's 1,835 members, see `API-STATUS.md`): devices, buffers, textures, libraries,
   compute and render pipelines, queues, command buffers and the compute, blit and render encoders.
 - Textures and samplers on the CPU backend: 2D, 2D array, cube and depth textures in three pixel formats
   (RGBA8 unorm, RGBA32 float, depth32 float), `sample` (levels, bias, gradients, offsets, compare), `read`, `write`.
@@ -96,8 +113,6 @@ against Apple's Metal and compares their output.
 - GPU backends (drivers). The backend boundary exists so they can be written
   separately: an AIR to machine code compiler and command submission for one
   GPU is a project of its own.
-- Metal 4 features (machine learning pipelines, argument tables). 57 of Metal's
-  classes are Metal 4; they come after the classic API is in good shape.
 
 ## How we decide
 

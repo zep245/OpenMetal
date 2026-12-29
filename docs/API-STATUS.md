@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **227** of them (12.4%).
+OpenMetal implements **262** of them (14.3%).
 So far this covers the compute path: devices, buffers, libraries, compute pipelines, command
 queues and buffers, and the compute encoder. Everything else is still to do; see `ROADMAP.md`.
 
@@ -242,18 +242,53 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitCommandEncoder` | `resetCommandsInBuffer:withRange:` | `BlitCommandEncoder::reset_commands_in_buffer` | implemented |  |
 | `MTLBlitCommandEncoder` | `copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:` | `BlitCommandEncoder::copy_indirect_command_buffer` | implemented |  |
 | `MTLBlitCommandEncoder` | `optimizeIndirectCommandBuffer:withRange:` | `BlitCommandEncoder::optimize_indirect_command_buffer` | implemented |  |
+| `MTLBuffer` | `gpuAddress` | `Buffer::gpu_address` | implemented |  |
+| `MTLDevice` | `newMTL4CommandQueue` | `Device::new_mtl4_command_queue` | implemented |  |
+| `MTLDevice` | `newCommandAllocator` | `Device::new_command_allocator` | implemented |  |
+| `MTLDevice` | `newCommandBuffer` | `Device::new_mtl4_command_buffer` | implemented |  |
+| `MTLDevice` | `newArgumentTableWithDescriptor:error:` | `Device::new_argument_table` | implemented |  |
+| `MTL4ArgumentTableDescriptor` | `maxBufferBindCount` | `ArgumentTableDescriptor::max_buffer_bind_count` | implemented |  |
+| `MTL4ArgumentTableDescriptor` | `maxTextureBindCount` | `ArgumentTableDescriptor::max_texture_bind_count` | implemented |  |
+| `MTL4ArgumentTableDescriptor` | `maxSamplerStateBindCount` | `ArgumentTableDescriptor::max_sampler_state_bind_count` | implemented |  |
+| `MTL4ArgumentTable` | `setAddress:atIndex:` | `ArgumentTable::set_address` | implemented |  |
+| `MTL4ArgumentTable` | `setTexture:atIndex:` | `ArgumentTable::set_texture` | implemented |  |
+| `MTL4ArgumentTable` | `setSamplerState:atIndex:` | `ArgumentTable::set_sampler_state` | implemented |  |
+| `MTL4CommandAllocator` | `reset` | `CommandAllocator::reset` | implemented |  |
+| `MTL4CommandBuffer` | `beginCommandBufferWithAllocator:` | `Mtl4CommandBuffer::begin` | implemented |  |
+| `MTL4CommandBuffer` | `endCommandBuffer` | `Mtl4CommandBuffer::end` | implemented |  |
+| `MTL4CommandBuffer` | `computeCommandEncoder` | `Mtl4CommandBuffer::compute_command_encoder` | implemented |  |
+| `MTL4CommandEncoder` | `endEncoding` | `Mtl4ComputeCommandEncoder::end_encoding` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `setComputePipelineState:` | `Mtl4ComputeCommandEncoder::set_compute_pipeline_state` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `setArgumentTable:` | `Mtl4ComputeCommandEncoder::set_argument_table` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `setThreadgroupMemoryLength:atIndex:` | `Mtl4ComputeCommandEncoder::set_threadgroup_memory_length` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `dispatchThreads:threadsPerThreadgroup:` | `Mtl4ComputeCommandEncoder::dispatch_threads` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `dispatchThreadgroups:threadsPerThreadgroup:` | `Mtl4ComputeCommandEncoder::dispatch_threadgroups` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:` | `Mtl4ComputeCommandEncoder::copy_buffer` | implemented |  |
+| `MTL4ComputeCommandEncoder` | `fillBuffer:range:value:` | `Mtl4ComputeCommandEncoder::fill_buffer` | implemented |  |
+| `MTL4CommandQueue` | `commit:count:` | `Mtl4CommandQueue::commit` | implemented |  |
+| `MTL4CommandQueue` | `commit:count:options:` | `Mtl4CommandQueue::commit_with_feedback` | implemented |  |
+| `MTL4CommandQueue` | `signalEvent:value:` | `Mtl4CommandQueue::signal_event` | implemented |  |
+| `MTL4CommandQueue` | `waitForEvent:value:` | `Mtl4CommandQueue::wait_for_event` | implemented |  |
+| `MTL4CommandQueue` | `addResidencySet:` | `Mtl4CommandQueue::add_residency_set` | implemented |  |
+| `MTL4CommandQueue` | `removeResidencySet:` | `Mtl4CommandQueue::remove_residency_set` | implemented |  |
+| `MTL4CommitFeedback` | `error` | `CommitFeedback::error` | implemented |  |
+| `MTLResidencySet` | `addAllocation:` | `ResidencySet::add_allocation` | implemented |  |
+| `MTLResidencySet` | `removeAllocation:` | `ResidencySet::remove_allocation` | implemented |  |
+| `MTLResidencySet` | `containsAllocation:` | `ResidencySet::contains_allocation` | implemented |  |
+| `MTLResidencySet` | `allocationCount` | `ResidencySet::allocation_count` | implemented |  |
+| `MTLResidencySet` | `commit` | `ResidencySet::commit` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 0 |
+| Metal 4 (MTL4*) | 57 | 412 | 25 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
-| Device and other | 18 | 212 | 23 |
+| Device and other | 18 | 212 | 27 |
 | Command queues, buffers and encoders | 23 | 204 | 60 |
 | Textures, samplers and pixel formats | 30 | 166 | 37 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
-| Buffers, heaps and resources | 28 | 140 | 26 |
+| Buffers, heaps and resources | 28 | 140 | 32 |
 | Compute pipelines and compute encoding | 9 | 99 | 25 |
 | Libraries, functions and shader linking | 19 | 97 | 4 |
 | Counters, indirect commands and I/O | 3 | 4 | 0 |
@@ -274,24 +309,24 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4InstanceAccelerationStructureDescriptor` | interface | 9 | 0 | MTL4AccelerationStructure.h |
 | `MTL4IndirectInstanceAccelerationStructureDescriptor` | interface | 11 | 0 | MTL4AccelerationStructure.h |
 | `MTL4Archive` | protocol | 6 | 0 | MTL4Archive.h |
-| `MTL4ArgumentTableDescriptor` | interface | 6 | 0 | MTL4ArgumentTable.h |
-| `MTL4ArgumentTable` | protocol | 7 | 0 | MTL4ArgumentTable.h |
+| `MTL4ArgumentTableDescriptor` | interface | 6 | 3 | MTL4ArgumentTable.h |
+| `MTL4ArgumentTable` | protocol | 7 | 3 | MTL4ArgumentTable.h |
 | `MTL4BinaryFunction` | protocol | 2 | 0 | MTL4BinaryFunction.h |
 | `MTL4BinaryFunctionDescriptor` | interface | 3 | 0 | MTL4BinaryFunctionDescriptor.h |
 | `MTL4CommandAllocatorDescriptor` | interface | 1 | 0 | MTL4CommandAllocator.h |
-| `MTL4CommandAllocator` | protocol | 4 | 0 | MTL4CommandAllocator.h |
+| `MTL4CommandAllocator` | protocol | 4 | 1 | MTL4CommandAllocator.h |
 | `MTL4CommandBufferOptions` | interface | 1 | 0 | MTL4CommandBuffer.h |
-| `MTL4CommandBuffer` | protocol | 15 | 0 | MTL4CommandBuffer.h |
-| `MTL4CommandEncoder` | protocol | 11 | 0 | MTL4CommandEncoder.h |
+| `MTL4CommandBuffer` | protocol | 15 | 3 | MTL4CommandBuffer.h |
+| `MTL4CommandEncoder` | protocol | 11 | 1 | MTL4CommandEncoder.h |
 | `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
-| `MTL4CommandQueue` | protocol | 16 | 0 | MTL4CommandQueue.h |
-| `MTL4CommitFeedback` | protocol | 3 | 0 | MTL4CommitFeedback.h |
+| `MTL4CommandQueue` | protocol | 16 | 6 | MTL4CommandQueue.h |
+| `MTL4CommitFeedback` | protocol | 3 | 1 | MTL4CommitFeedback.h |
 | `MTL4CompilerDescriptor` | interface | 2 | 0 | MTL4Compiler.h |
 | `MTL4CompilerTaskOptions` | interface | 1 | 0 | MTL4Compiler.h |
 | `MTL4Compiler` | protocol | 23 | 0 | MTL4Compiler.h |
 | `MTL4CompilerTask` | protocol | 3 | 0 | MTL4CompilerTask.h |
-| `MTL4ComputeCommandEncoder` | protocol | 36 | 0 | MTL4ComputeCommandEncoder.h |
+| `MTL4ComputeCommandEncoder` | protocol | 36 | 7 | MTL4ComputeCommandEncoder.h |
 | `MTL4ComputePipelineDescriptor` | interface | 8 | 0 | MTL4ComputePipeline.h |
 | `MTL4CounterHeapDescriptor` | interface | 2 | 0 | MTL4Counters.h |
 | `MTL4CounterHeap` | protocol | 5 | 0 | MTL4Counters.h |
@@ -358,7 +393,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLBlitPassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLBlitPass.h |
 | `MTLBlitPassSampleBufferAttachmentDescriptorArray` | interface | 2 | 0 | MTLBlitPass.h |
 | `MTLBlitPassDescriptor` | interface | 2 | 0 | MTLBlitPass.h |
-| `MTLBuffer` | protocol | 11 | 4 | MTLBuffer.h |
+| `MTLBuffer` | protocol | 11 | 5 | MTLBuffer.h |
 | `MTLCaptureDescriptor` | interface | 3 | 0 | MTLCaptureManager.h |
 | `MTLCaptureManager` | interface | 13 | 0 | MTLCaptureManager.h |
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
@@ -384,7 +419,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 23 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 27 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
@@ -460,7 +495,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLTileRenderPipelineDescriptor` | interface | 15 | 0 | MTLRenderPipeline.h |
 | `MTLMeshRenderPipelineDescriptor` | interface | 30 | 0 | MTLRenderPipeline.h |
 | `MTLResidencySetDescriptor` | interface | 2 | 0 | MTLResidencySet.h |
-| `MTLResidencySet` | protocol | 14 | 0 | MTLResidencySet.h |
+| `MTLResidencySet` | protocol | 14 | 5 | MTLResidencySet.h |
 | `MTLResource` | protocol | 13 | 4 | MTLResource.h |
 | `MTLResourceStateCommandEncoder` | protocol | 5 | 0 | MTLResourceStateCommandEncoder.h |
 | `MTLResourceStatePassSampleBufferAttachmentDescriptor` | interface | 3 | 0 | MTLResourceStatePass.h |
