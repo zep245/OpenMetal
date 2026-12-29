@@ -203,13 +203,38 @@ impl Mtl4CommandBuffer {
         // the pass is recorded by a classic encoder and moved over when it ends
         let scratch = self.device.new_command_queue().new_command_buffer();
         let encoder = scratch.new_render_command_encoder_with_descriptor(descriptor)?;
-        Ok(Mtl4RenderCommandEncoder { buffer: self, scratch, encoder: Some(encoder), vertex: None, fragment: None })
+        self.log.push(Entry::Encoder);
+        Ok(Mtl4RenderCommandEncoder { buffer: self, scratch, encoder: Some(encoder), vertex: None, fragment: None, after_pass: Vec::new(), timestamps: Vec::new() })
     }
 
     /// Not in Metal: commands of the last recording that no barrier or fence puts in order.
     /// Setting `OPENMETAL_VALIDATE=1` prints them at commit.
     pub fn hazards(&self) -> Vec<Hazard> {
         hazards::find(&self.log)
+    }
+
+    /// `writeTimestampIntoHeap:atIndex:`: between encoders.
+    pub fn write_timestamp(&mut self, heap: &CounterHeap, index: usize) -> Result<()> {
+        if !matches!(self.state, State::Encoding(_)) {
+            return invalid("begin the command buffer first");
+        }
+        self.commands.push(heap.timestamp(index)?);
+        Ok(())
+    }
+
+    /// `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` without the fences. The
+    /// buffer is a GPU address, and each entry takes eight bytes.
+    pub fn resolve_counter_heap(&mut self, heap: &CounterHeap, range: std::ops::Range<usize>, address: u64) -> Result<()> {
+        if !matches!(self.state, State::Encoding(_)) {
+            return invalid("begin the command buffer first");
+        }
+        let (dst, offset) = buffer_at(address)?;
+        let scratch = self.device.new_command_queue().new_command_buffer();
+        let mut encoder = scratch.new_blit_command_encoder()?;
+        encoder.resolve_counters(heap.samples(), range, &dst, offset)?;
+        encoder.end_encoding();
+        self.commands.append(&mut scratch.inner.lock().unwrap().commands);
+        Ok(())
     }
 
     /// `endCommandBuffer`
@@ -270,22 +295,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
             textures = bound.textures.clone();
             samplers = bound.samplers.clone();
         }
-        let mut uses = Vec::new();
-        for item in &pipeline.inner.entry.inputs {
-            if item.kind() != Some("air.buffer") {
-                continue;
-            }
-            let Some(index) = item.int_after("air.location_index") else { continue };
-            let Some(Binding::Buffer { buffer, offset }) = bindings.get(&(index as u32)) else { continue };
-            let both = item.has("air.read_write");
-            uses.push(Use {
-                buffer: Arc::as_ptr(&buffer.inner) as usize,
-                bytes: *offset..buffer.length(),
-                reads: both || item.has("air.read"),
-                writes: both || item.has("air.write"),
-                name: item.after("air.arg_name").unwrap_or("buffer").to_string(),
-            });
-        }
+        let uses = shader_uses(&pipeline.inner.entry, &bindings, &textures);
         self.buffer.log.push(Entry::Work { stage: Stages::DISPATCH, label: pipeline.function_name().to_string(), uses });
         let call = ComputeCall { pipeline, bindings, textures, tg_memory: self.tg_memory.clone(), samplers, dispatch, indirect: None };
         self.buffer.commands.push(Command::Compute(call));
@@ -317,7 +327,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
         if Arc::ptr_eq(&src.inner, &dst.inner) && src_offset < dst_offset + size && dst_offset < src_offset + size {
             return invalid("the source and destination of a copy overlap");
         }
-        let used = |b: &Buffer, at: usize, writes: bool, name: &str| Use { buffer: Arc::as_ptr(&b.inner) as usize, bytes: at..at + size, reads: !writes, writes, name: name.into() };
+        let used = |b: &Buffer, at: usize, writes: bool, name: &str| Use { buffer: Arc::as_ptr(&b.inner) as usize, bytes: at..at + size, reads: !writes, writes, attachment: false, name: name.into() };
         let uses = vec![used(src, src_offset, false, "copy source"), used(dst, dst_offset, true, "copy destination")];
         self.buffer.log.push(Entry::Work { stage: Stages::BLIT, label: "copy".into(), uses });
         self.buffer.commands.push(Command::Blit(BlitOp::Copy { src: src.clone(), src_offset, dst: dst.clone(), dst_offset, size }));
@@ -329,7 +339,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
         if range.start > range.end || range.end > buffer.length() {
             return invalid("the fill is outside the buffer");
         }
-        let uses = vec![Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes: range.clone(), reads: false, writes: true, name: "fill target".into() }];
+        let uses = vec![Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes: range.clone(), reads: false, writes: true, attachment: false, name: "fill target".into() }];
         self.buffer.log.push(Entry::Work { stage: Stages::BLIT, label: "fill".into(), uses });
         self.buffer.commands.push(Command::Blit(BlitOp::Fill { buffer: buffer.clone(), start: range.start, end: range.end, value }));
         Ok(())
@@ -431,24 +441,32 @@ impl Mtl4RenderCommandEncoder<'_> {
     /// `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`
     pub fn barrier_after_encoder_stages(&mut self, after: Stages, before: Stages) -> Result<()> {
         after.check(Some(Stages::RENDER_ENCODER))?;
-        before.check(Some(Stages::RENDER_ENCODER))
+        before.check(Some(Stages::RENDER_ENCODER))?;
+        self.buffer.log.push(Entry::EncoderBarrier { after: also_vertex(after), before: also_fragment(before) });
+        Ok(())
     }
 
     /// `barrierAfterQueueStages:beforeStages:visibilityOptions:`
     pub fn barrier_after_queue_stages(&mut self, after_queue: Stages, before: Stages) -> Result<()> {
         after_queue.check(None)?;
-        before.check(Some(Stages::RENDER_ENCODER))
+        before.check(Some(Stages::RENDER_ENCODER))?;
+        self.buffer.log.push(Entry::QueueBarrier { after_queue, before: also_fragment(before) });
+        Ok(())
     }
 
     /// `barrierAfterStages:beforeQueueStages:visibilityOptions:`
     pub fn barrier_after_stages(&mut self, after: Stages, before_queue: Stages) -> Result<()> {
         after.check(Some(Stages::RENDER_ENCODER))?;
-        before_queue.check(None)
+        before_queue.check(None)?;
+        self.after_pass.push(Entry::StageBarrier { after: also_vertex(after) });
+        self.after_pass.push(Entry::StageBarrierTarget { before_queue: also_fragment(before_queue) });
+        Ok(())
     }
 
     /// `updateFence:afterEncoderStages:`: updated after the whole pass.
     pub fn update_fence(&mut self, fence: &Fence, after: Stages) -> Result<()> {
         after.check(Some(Stages::RENDER_ENCODER))?;
+        self.after_pass.push(Entry::UpdateFence { fence: Arc::as_ptr(&fence.inner) as usize, after: also_vertex(after) });
         self.inner().update_fence(fence);
         Ok(())
     }
@@ -456,6 +474,7 @@ impl Mtl4RenderCommandEncoder<'_> {
     /// `waitForFence:beforeEncoderStages:`: waited for before the whole pass.
     pub fn wait_for_fence(&mut self, fence: &Fence, before: Stages) -> Result<()> {
         before.check(Some(Stages::RENDER_ENCODER))?;
+        self.buffer.log.push(Entry::WaitFence { fence: Arc::as_ptr(&fence.inner) as usize, before: also_fragment(before) });
         self.inner().wait_for_fence(fence);
         Ok(())
     }
@@ -479,6 +498,9 @@ pub struct Mtl4RenderCommandEncoder<'a> {
     encoder: Option<RenderCommandEncoder>,
     vertex: Option<ArgumentTable>,
     fragment: Option<ArgumentTable>,
+    /// for the missing-barrier check: what takes effect once the attachments are written
+    after_pass: Vec<Entry>,
+    timestamps: Vec<Command>,
 }
 
 /// What an argument table names right now.
@@ -542,7 +564,7 @@ impl Mtl4RenderCommandEncoder<'_> {
     }
 
     /// Read both argument tables into the bindings of the next draw.
-    fn bind(&mut self) -> Result<()> {
+    fn bind(&mut self, extra: Vec<Use>) -> Result<()> {
         let vertex = read_table(self.vertex.as_ref())?;
         let fragment = read_table(self.fragment.as_ref())?;
         let encoder = self.inner();
@@ -550,6 +572,22 @@ impl Mtl4RenderCommandEncoder<'_> {
         if vertex.textures.values().chain(fragment.textures.values()).any(|t| pass.is_some_and(|p| p.uses(t))) {
             return invalid("an attachment of the render pass cannot also be read by it");
         }
+        if let Some(pipeline) = encoder.pipeline.clone() {
+            let (vs, fs) = (&pipeline.inner.vertex.1, &pipeline.inner.fragment.1);
+            let mut uses = shader_uses(vs, &vertex.buffers, &vertex.textures);
+            if let Some(layout) = &pipeline.inner.vertex_descriptor {
+                for index in layout.layouts.keys() {
+                    if let Some(Binding::Buffer { buffer, offset }) = vertex.buffers.get(index) {
+                        uses.push(used(buffer, *offset..buffer.length(), false, "vertex buffer"));
+                    }
+                }
+            }
+            uses.extend(extra);
+            let fragment_uses = shader_uses(fs, &fragment.buffers, &fragment.textures);
+            self.buffer.log.push(Entry::Work { stage: Stages::VERTEX, label: vs.name.clone(), uses });
+            self.buffer.log.push(Entry::Work { stage: Stages::FRAGMENT, label: fs.name.clone(), uses: fragment_uses });
+        }
+        let encoder = self.inner();
         encoder.vertex = vertex;
         encoder.fragment = fragment;
         Ok(())
@@ -562,7 +600,7 @@ impl Mtl4RenderCommandEncoder<'_> {
 
     /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`
     pub fn draw_primitives_instanced(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32) -> Result<()> {
-        self.bind()?;
+        self.bind(Vec::new())?;
         self.inner().draw_primitives_instanced(primitive, vertex_start, vertex_count, instance_count)
     }
 
@@ -573,7 +611,7 @@ impl Mtl4RenderCommandEncoder<'_> {
             return invalid("the indices are outside the index buffer length");
         }
         let (buffer, offset) = buffer_at(index_buffer)?;
-        self.bind()?;
+        self.bind(vec![used(&buffer, offset..offset + index_count * index_type.size(), false, "index buffer")])?;
         self.inner().draw_indexed_primitives(primitive, index_count, index_type, &buffer, offset)
     }
 
@@ -584,8 +622,20 @@ impl Mtl4RenderCommandEncoder<'_> {
 impl Drop for Mtl4RenderCommandEncoder<'_> {
     fn drop(&mut self) {
         if let Some(encoder) = self.encoder.take() {
+            if let Some(pass) = &encoder.pass {
+                let colors = pass.colors.iter().map(|c| &c.1).chain(pass.resolves.iter().map(|r| &r.1));
+                let others = pass.depth.iter().map(|d| &d.0).chain(pass.stencil.iter().map(|s| &s.0));
+                let resolves = pass.depth_resolve.iter().chain(&pass.stencil_resolve);
+                let mut uses: Vec<Use> = colors.chain(others).chain(resolves).map(|t| Use { attachment: true, ..used_texture(t, false, true, "attachment") }).collect();
+                if let Some(results) = &pass.visibility {
+                    uses.push(Use { attachment: true, ..used(results, 0..results.length(), true, "visibility results") });
+                }
+                self.buffer.log.push(Entry::Work { stage: Stages::FRAGMENT, label: "render pass attachments".into(), uses });
+            }
+            self.buffer.log.append(&mut self.after_pass);
             encoder.end_encoding();
             self.buffer.commands.append(&mut self.scratch.inner.lock().unwrap().commands);
+            self.buffer.commands.append(&mut self.timestamps);
         }
     }
 }
@@ -623,6 +673,12 @@ impl Mtl4CommandQueue {
         self.residency.lock().unwrap().retain(|s| !Arc::ptr_eq(&s.members, &set.members));
     }
 
+    /// Not in Metal: like [`Mtl4CommandBuffer::hazards`], for command buffers that will be
+    /// committed together, in this order.
+    pub fn hazards(&self, buffers: &[&Mtl4CommandBuffer]) -> Vec<Hazard> {
+        hazards::find(buffers.iter().flat_map(|b| b.log.iter()))
+    }
+
     /// `commit:count:`: every command buffer must have been ended. Each commit needs a new `begin`.
     pub fn commit(&self, buffers: &mut [&mut Mtl4CommandBuffer]) -> Result<()> {
         self.commit_with_feedback(buffers, |_| {})
@@ -634,13 +690,12 @@ impl Mtl4CommandQueue {
             return invalid("only ended command buffers can be committed");
         }
         let mut commands = Vec::new();
-        let validate = std::env::var_os("OPENMETAL_VALIDATE").is_some_and(|v| v == "1");
-        for buffer in buffers {
-            if validate {
-                for hazard in buffer.hazards() {
-                    eprintln!("openmetal: {hazard}");
-                }
+        if std::env::var_os("OPENMETAL_VALIDATE").is_some_and(|v| v == "1") {
+            for hazard in hazards::find(buffers.iter().flat_map(|b| b.log.iter())) {
+                eprintln!("openmetal: {hazard}");
             }
+        }
+        for buffer in buffers {
             commands.append(&mut buffer.commands);
             buffer.state = State::Initial;
         }
@@ -735,10 +790,60 @@ impl Device {
 
 /// A buffer range that a command uses, for the missing-barrier check.
 fn used(buffer: &Buffer, bytes: std::ops::Range<usize>, writes: bool, name: &str) -> Use {
-    Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes, reads: !writes, writes, name: name.into() }
+    Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes, reads: !writes, writes, attachment: false, name: name.into() }
+}
+
+/// A texture that a command uses. One made from a buffer counts as those bytes of the buffer.
+fn used_texture(texture: &Texture, reads: bool, writes: bool, name: &str) -> Use {
+    let (buffer, bytes) = match &texture.backing {
+        Some(b) => (Arc::as_ptr(&b.buffer.inner) as usize, b.offset..b.offset + b.bytes_per_row * texture.height() as usize),
+        None => (Arc::as_ptr(&texture.inner) as usize, 0..1),
+    };
+    Use { buffer, bytes, reads, writes, attachment: false, name: name.into() }
+}
+
+/// What a shader's arguments reach among what is bound.
+fn shader_uses(entry: &crate::ir::EntryPoint, buffers: &HashMap<u32, Binding>, textures: &HashMap<u32, Texture>) -> Vec<Use> {
+    let mut uses = Vec::new();
+    for item in &entry.inputs {
+        let Some(index) = item.int_after("air.location_index") else { continue };
+        let index = index as u32;
+        let both = item.has("air.read_write");
+        let writes = both || item.has("air.write");
+        let reads = both || !writes;
+        let name = item.after("air.arg_name");
+        match item.kind() {
+            Some("air.buffer") => {
+                let Some(Binding::Buffer { buffer, offset }) = buffers.get(&index) else { continue };
+                uses.push(Use { buffer: Arc::as_ptr(&buffer.inner) as usize, bytes: *offset..buffer.length(), reads, writes, attachment: false, name: name.unwrap_or("buffer").to_string() });
+            }
+            Some("air.texture") => {
+                let Some(texture) = textures.get(&index) else { continue };
+                uses.push(used_texture(texture, reads, writes, name.unwrap_or("texture")));
+            }
+            _ => {}
+        }
+    }
+    uses
+}
+
+/// Vertex work comes before fragment work: waiting before the first also holds back the second,
+/// and work after the second is also after the first.
+fn also_fragment(before: Stages) -> Stages {
+    if before.has(Stages::VERTEX) { before | Stages::FRAGMENT } else { before }
+}
+
+fn also_vertex(after: Stages) -> Stages {
+    if after.has(Stages::FRAGMENT) { after | Stages::VERTEX } else { after }
 }
 
 impl Mtl4ComputeCommandEncoder<'_> {
+    /// `writeTimestampWithGranularity:intoHeap:atIndex:`: after the commands encoded before it.
+    pub fn write_timestamp(&mut self, heap: &CounterHeap, index: usize) -> Result<()> {
+        self.buffer.commands.push(heap.timestamp(index)?);
+        Ok(())
+    }
+
     /// `dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:`: three `u32` threadgroup
     /// counts at a GPU address, read when the command buffer runs.
     pub fn dispatch_threadgroups_indirect(&mut self, arguments: u64, threads_per_threadgroup: Size) -> Result<()> {
@@ -757,7 +862,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
     }
 
     /// Encode one copy with the classic blit encoder, which does the checks, and move it here.
-    /// The missing-barrier check does not follow textures, so `uses` only names buffers.
+    /// `uses` is what the missing-barrier check is told.
     fn blit(&mut self, label: &str, encode: impl FnOnce(&mut BlitCommandEncoder) -> Result<()>, uses: impl FnOnce() -> Vec<Use>) -> Result<()> {
         let scratch = self.buffer.device.new_command_queue().new_command_buffer();
         let mut encoder = scratch.new_blit_command_encoder()?;
@@ -771,7 +876,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
     /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
     #[allow(clippy::too_many_arguments)]
     pub fn copy_from_texture(&mut self, src: &Texture, src_slice: u32, src_level: u32, src_origin: (u32, u32), src_size: (u32, u32), dst: &Texture, dst_slice: u32, dst_level: u32, dst_origin: (u32, u32)) -> Result<()> {
-        self.blit("texture copy", |e| e.copy_from_texture(src, src_slice, src_level, src_origin, src_size, dst, dst_slice, dst_level, dst_origin), Vec::new)
+        self.blit("texture copy", |e| e.copy_from_texture(src, src_slice, src_level, src_origin, src_size, dst, dst_slice, dst_level, dst_origin), || vec![used_texture(src, true, false, "copy source"), used_texture(dst, false, true, "copy destination")])
     }
 
     /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
@@ -780,7 +885,7 @@ impl Mtl4ComputeCommandEncoder<'_> {
         self.blit(
             "buffer to texture copy",
             |e| e.copy_from_buffer_to_texture(src, src_offset, src_bytes_per_row, src_size, dst, dst_slice, dst_level, dst_origin),
-            || vec![used(src, src_offset..src.length(), false, "copy source")],
+            || vec![used(src, src_offset..src.length(), false, "copy source"), used_texture(dst, false, true, "copy destination")],
         )
     }
 
@@ -790,30 +895,36 @@ impl Mtl4ComputeCommandEncoder<'_> {
         self.blit(
             "texture to buffer copy",
             |e| e.copy_from_texture_to_buffer(src, src_slice, src_level, src_origin, src_size, dst, dst_offset, dst_bytes_per_row),
-            || vec![used(dst, dst_offset..dst.length(), true, "copy destination")],
+            || vec![used_texture(src, true, false, "copy source"), used(dst, dst_offset..dst.length(), true, "copy destination")],
         )
     }
 
     /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`
     #[allow(clippy::too_many_arguments)]
     pub fn copy_from_texture_images(&mut self, src: &Texture, src_slice: u32, src_level: u32, dst: &Texture, dst_slice: u32, dst_level: u32, slice_count: u32, level_count: u32) -> Result<()> {
-        self.blit("texture copy", |e| e.copy_from_texture_images(src, src_slice, src_level, dst, dst_slice, dst_level, slice_count, level_count), Vec::new)
+        self.blit("texture copy", |e| e.copy_from_texture_images(src, src_slice, src_level, dst, dst_slice, dst_level, slice_count, level_count), || vec![used_texture(src, true, false, "copy source"), used_texture(dst, false, true, "copy destination")])
     }
 
     /// `copyFromTexture:toTexture:`
     pub fn copy_from_texture_to_texture(&mut self, src: &Texture, dst: &Texture) -> Result<()> {
-        self.blit("texture copy", |e| e.copy_from_texture_to_texture(src, dst), Vec::new)
+        self.blit("texture copy", |e| e.copy_from_texture_to_texture(src, dst), || vec![used_texture(src, true, false, "copy source"), used_texture(dst, false, true, "copy destination")])
     }
 
     /// `generateMipmapsForTexture:`
     pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<()> {
-        self.blit("mipmap generation", |e| e.generate_mipmaps(texture), Vec::new)
+        self.blit("mipmap generation", |e| e.generate_mipmaps(texture), || vec![used_texture(texture, true, true, "mipmapped texture")])
     }
 }
 
 // ------------------------------------------------------------------ more render state and draws
 
 impl Mtl4RenderCommandEncoder<'_> {
+    /// `writeTimestampWithGranularity:afterStage:intoHeap:atIndex:`: taken after the whole pass.
+    pub fn write_timestamp(&mut self, heap: &CounterHeap, index: usize) -> Result<()> {
+        self.timestamps.push(heap.timestamp(index)?);
+        Ok(())
+    }
+
     /// `setBlendColorRed:green:blue:alpha:`
     pub fn set_blend_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
         self.inner().set_blend_color(red, green, blue, alpha);
@@ -851,7 +962,7 @@ impl Mtl4RenderCommandEncoder<'_> {
 
     /// `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:`
     pub fn draw_primitives_base_instance(&mut self, primitive: PrimitiveType, vertex_start: u32, vertex_count: u32, instance_count: u32, base_instance: u32) -> Result<()> {
-        self.bind()?;
+        self.bind(Vec::new())?;
         self.inner().draw_primitives_base_instance(primitive, vertex_start, vertex_count, instance_count, base_instance)
     }
 
@@ -862,14 +973,14 @@ impl Mtl4RenderCommandEncoder<'_> {
             return invalid("the indices are outside the index buffer length");
         }
         let (buffer, offset) = buffer_at(index_buffer)?;
-        self.bind()?;
+        self.bind(vec![used(&buffer, offset..buffer.length(), false, "index buffer")])?;
         self.inner().draw_indexed_primitives_base(primitive, index_count, index_type, &buffer, offset, instance_count, base_vertex, base_instance)
     }
 
     /// `drawPrimitives:indirectBuffer:`: the arguments are read when the command buffer runs.
     pub fn draw_primitives_indirect(&mut self, primitive: PrimitiveType, arguments: u64) -> Result<()> {
         let (buffer, offset) = buffer_at(arguments)?;
-        self.bind()?;
+        self.bind(vec![used(&buffer, offset..offset + 16, false, "indirect arguments")])?;
         self.inner().draw_primitives_indirect(primitive, &buffer, offset)
     }
 
@@ -881,7 +992,10 @@ impl Mtl4RenderCommandEncoder<'_> {
             return invalid("the index buffer length is outside the buffer");
         }
         let (buffer, offset) = buffer_at(arguments)?;
-        self.bind()?;
+        self.bind(vec![
+            used(&indices, index_offset..index_offset + index_buffer_length, false, "index buffer"),
+            used(&buffer, offset..offset + 20, false, "indirect arguments"),
+        ])?;
         self.inner().draw_indexed_primitives_indirect(primitive, index_type, &indices, index_offset, &buffer, offset)
     }
 }

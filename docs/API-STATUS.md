@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **296** of them (16.1%).
+OpenMetal implements **316** of them (17.2%).
 What comes next is in `ROADMAP.md`.
 
 Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
@@ -310,14 +310,34 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives_base` | implemented |  |
 | `MTL4RenderCommandEncoder` | `drawPrimitives:indirectBuffer:` | `Mtl4RenderCommandEncoder::draw_primitives_indirect` | implemented |  |
 | `MTL4RenderCommandEncoder` | `drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:` | `Mtl4RenderCommandEncoder::draw_indexed_primitives_indirect` | implemented |  |
+| `MTLDevice` | `newCompilerWithDescriptor:error:` | `Device::new_compiler` | implemented |  |
+| `MTLDevice` | `newCounterHeapWithDescriptor:error:` | `Device::new_counter_heap` | implemented |  |
+| `MTL4Compiler` | `device` | `Mtl4Compiler::device` | implemented |  |
+| `MTL4Compiler` | `newComputePipelineStateWithDescriptor:compilerTaskOptions:error:` | `Mtl4Compiler::new_compute_pipeline_state` | implemented |  |
+| `MTL4Compiler` | `newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:` | `Mtl4Compiler::new_render_pipeline_state` | implemented |  |
+| `MTL4LibraryFunctionDescriptor` | `name` | `LibraryFunctionDescriptor::name` | implemented |  |
+| `MTL4LibraryFunctionDescriptor` | `library` | `LibraryFunctionDescriptor::library` | implemented |  |
+| `MTL4ComputePipelineDescriptor` | `computeFunctionDescriptor` | `Mtl4ComputePipelineDescriptor::compute_function` | implemented |  |
+| `MTL4RenderPipelineDescriptor` | `vertexFunctionDescriptor` | `Mtl4RenderPipelineDescriptor::vertex_function` | implemented |  |
+| `MTL4RenderPipelineDescriptor` | `fragmentFunctionDescriptor` | `Mtl4RenderPipelineDescriptor::fragment_function` | implemented |  |
+| `MTL4RenderPipelineDescriptor` | `vertexDescriptor` | `Mtl4RenderPipelineDescriptor::vertex_descriptor` | implemented |  |
+| `MTL4RenderPipelineDescriptor` | `rasterSampleCount` | `Mtl4RenderPipelineDescriptor::raster_sample_count` | implemented |  |
+| `MTL4RenderPipelineDescriptor` | `colorAttachments` | `Mtl4RenderPipelineDescriptor::color_attachments` | implemented |  |
+| `MTL4CounterHeap` | `count` | `CounterHeap::count` | implemented |  |
+| `MTL4CounterHeap` | `resolveCounterRange:` | `CounterHeap::resolve_counter_range` | implemented |  |
+| `MTL4CounterHeap` | `invalidateCounterRange:` | `CounterHeap::invalidate_counter_range` | implemented |  |
+| `MTL4CommandBuffer` | `writeTimestampIntoHeap:atIndex:` | `Mtl4CommandBuffer::write_timestamp` | implemented |  |
+| `MTL4CommandBuffer` | `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | `Mtl4CommandBuffer::resolve_counter_heap` | partial | no fences |
+| `MTL4ComputeCommandEncoder` | `writeTimestampWithGranularity:intoHeap:atIndex:` | `Mtl4ComputeCommandEncoder::write_timestamp` | implemented |  |
+| `MTL4RenderCommandEncoder` | `writeTimestampWithGranularity:afterStage:intoHeap:atIndex:` | `Mtl4RenderCommandEncoder::write_timestamp` | partial | taken after the whole pass |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 59 |
+| Metal 4 (MTL4*) | 57 | 412 | 77 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
-| Device and other | 18 | 212 | 27 |
+| Device and other | 18 | 212 | 29 |
 | Command queues, buffers and encoders | 23 | 204 | 60 |
 | Textures, samplers and pixel formats | 30 | 166 | 37 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
@@ -349,7 +369,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandAllocatorDescriptor` | interface | 1 | 0 | MTL4CommandAllocator.h |
 | `MTL4CommandAllocator` | protocol | 4 | 1 | MTL4CommandAllocator.h |
 | `MTL4CommandBufferOptions` | interface | 1 | 0 | MTL4CommandBuffer.h |
-| `MTL4CommandBuffer` | protocol | 15 | 4 | MTL4CommandBuffer.h |
+| `MTL4CommandBuffer` | protocol | 15 | 6 | MTL4CommandBuffer.h |
 | `MTL4CommandEncoder` | protocol | 11 | 6 | MTL4CommandEncoder.h |
 | `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
@@ -357,15 +377,15 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommitFeedback` | protocol | 3 | 1 | MTL4CommitFeedback.h |
 | `MTL4CompilerDescriptor` | interface | 2 | 0 | MTL4Compiler.h |
 | `MTL4CompilerTaskOptions` | interface | 1 | 0 | MTL4Compiler.h |
-| `MTL4Compiler` | protocol | 23 | 0 | MTL4Compiler.h |
+| `MTL4Compiler` | protocol | 23 | 3 | MTL4Compiler.h |
 | `MTL4CompilerTask` | protocol | 3 | 0 | MTL4CompilerTask.h |
-| `MTL4ComputeCommandEncoder` | protocol | 36 | 14 | MTL4ComputeCommandEncoder.h |
-| `MTL4ComputePipelineDescriptor` | interface | 8 | 0 | MTL4ComputePipeline.h |
+| `MTL4ComputeCommandEncoder` | protocol | 36 | 15 | MTL4ComputeCommandEncoder.h |
+| `MTL4ComputePipelineDescriptor` | interface | 8 | 1 | MTL4ComputePipeline.h |
 | `MTL4CounterHeapDescriptor` | interface | 2 | 0 | MTL4Counters.h |
-| `MTL4CounterHeap` | protocol | 5 | 0 | MTL4Counters.h |
+| `MTL4CounterHeap` | protocol | 5 | 3 | MTL4Counters.h |
 | `MTL4FunctionDescriptor` | interface | 0 | 0 | MTL4FunctionDescriptor.h |
 | `MTL4LibraryDescriptor` | interface | 3 | 0 | MTL4LibraryDescriptor.h |
-| `MTL4LibraryFunctionDescriptor` | interface | 2 | 0 | MTL4LibraryFunctionDescriptor.h |
+| `MTL4LibraryFunctionDescriptor` | interface | 2 | 2 | MTL4LibraryFunctionDescriptor.h |
 | `MTL4StaticLinkingDescriptor` | interface | 3 | 0 | MTL4LinkingDescriptor.h |
 | `MTL4PipelineStageDynamicLinkingDescriptor` | interface | 3 | 0 | MTL4LinkingDescriptor.h |
 | `MTL4RenderPipelineDynamicLinkingDescriptor` | interface | 5 | 0 | MTL4LinkingDescriptor.h |
@@ -378,12 +398,12 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4PipelineDataSetSerializer` | protocol | 2 | 0 | MTL4PipelineDataSetSerializer.h |
 | `MTL4PipelineOptions` | interface | 2 | 0 | MTL4PipelineState.h |
 | `MTL4PipelineDescriptor` | interface | 2 | 0 | MTL4PipelineState.h |
-| `MTL4RenderCommandEncoder` | protocol | 41 | 21 | MTL4RenderCommandEncoder.h |
+| `MTL4RenderCommandEncoder` | protocol | 41 | 22 | MTL4RenderCommandEncoder.h |
 | `MTL4RenderPassDescriptor` | interface | 17 | 0 | MTL4RenderPass.h |
 | `MTL4RenderPipelineColorAttachmentDescriptor` | interface | 10 | 0 | MTL4RenderPipeline.h |
 | `MTL4RenderPipelineColorAttachmentDescriptorArray` | interface | 3 | 0 | MTL4RenderPipeline.h |
 | `MTL4RenderPipelineBinaryFunctionsDescriptor` | interface | 6 | 0 | MTL4RenderPipeline.h |
-| `MTL4RenderPipelineDescriptor` | interface | 17 | 0 | MTL4RenderPipeline.h |
+| `MTL4RenderPipelineDescriptor` | interface | 17 | 5 | MTL4RenderPipeline.h |
 | `MTL4SpecializedFunctionDescriptor` | interface | 3 | 0 | MTL4SpecializedFunctionDescriptor.h |
 | `MTL4StitchedFunctionDescriptor` | interface | 2 | 0 | MTL4StitchedFunctionDescriptor.h |
 | `MTL4TileRenderPipelineDescriptor` | interface | 9 | 0 | MTL4TileRenderPipeline.h |
@@ -452,7 +472,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLDepthStencilState` | protocol | 3 | 0 | MTLDepthStencil.h |
 | `MTLArgumentDescriptor` | interface | 7 | 0 | MTLDevice.h |
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
-| `MTLDevice` | protocol | 135 | 27 | MTLDevice.h |
+| `MTLDevice` | protocol | 135 | 29 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
 | `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |

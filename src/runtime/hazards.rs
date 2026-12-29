@@ -3,10 +3,13 @@
 //! encoded and reports commands that touch the same bytes, at least one of them writing, with no
 //! barrier or fence that puts one before the other.
 //!
-//! What it covers: buffers used by the Metal 4 compute encoder, within one command buffer. Not
-//! covered: textures, render passes, other command buffers. A shader's buffer is taken to reach
-//! from the bound offset to the end, so two dispatches that write separate parts of one buffer
-//! through different offsets can be reported although they are safe.
+//! What it covers: buffers and textures of the Metal 4 compute and render encoders, within one
+//! command buffer or several given together. A draw counts once for its vertex stage and once for
+//! its fragment stage; the attachments of a pass count once, after its draws. A texture is taken as
+//! a whole. A shader's buffer is taken to reach from the bound offset to the end, so two commands
+//! that write separate parts of one buffer through different offsets can be reported although they
+//! are safe. Two passes writing one attachment are assumed to be ordered. Not covered: separate
+//! commits.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -14,12 +17,14 @@ use std::ops::Range;
 
 use super::Stages;
 
-/// One buffer as one command uses it.
+/// One buffer or texture as one command uses it.
 pub(super) struct Use {
     pub buffer: usize,
     pub bytes: Range<usize>,
     pub reads: bool,
     pub writes: bool,
+    /// used as a render pass attachment: two such uses are ordered by rasterization
+    pub attachment: bool,
     /// the shader's name for it, or what a copy calls it
     pub name: String,
 }
@@ -42,7 +47,7 @@ pub struct Hazard {
     /// commands are numbered from 1 in the order they were encoded
     pub first: usize,
     pub second: usize,
-    /// the name of the buffer in the second command
+    /// the name of the buffer or texture in the second command
     pub buffer: String,
     message: String,
 }
@@ -72,7 +77,7 @@ fn closure(done: &[Done<'_>], keep: impl Fn(&Done<'_>) -> bool) -> BTreeSet<usiz
     set
 }
 
-pub(super) fn find(log: &[Entry]) -> Vec<Hazard> {
+pub(super) fn find<'a>(log: impl IntoIterator<Item = &'a Entry>) -> Vec<Hazard> {
     let mut done: Vec<Done<'_>> = Vec::new();
     let mut found = Vec::new();
     let mut encoder = 0;
@@ -117,7 +122,7 @@ pub(super) fn find(log: &[Entry]) -> Vec<Hazard> {
                 for (i, old) in done.iter().enumerate().filter(|(i, _)| !before_me.contains(i)) {
                     let clash = uses.iter().find_map(|new| {
                         let other = old.uses.iter().find(|o| {
-                            o.buffer == new.buffer && o.bytes.start < new.bytes.end && new.bytes.start < o.bytes.end && (o.writes || new.writes)
+                            o.buffer == new.buffer && o.bytes.start < new.bytes.end && new.bytes.start < o.bytes.end && (o.writes || new.writes) && !(o.attachment && new.attachment)
                         })?;
                         Some((new, other))
                     });

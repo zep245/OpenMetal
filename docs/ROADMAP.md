@@ -14,15 +14,15 @@ Steps are in order. No dates are promised.
   culling, depth and stencil state.
 - Metal 4 barriers and fences. Barriers change nothing here, because the GPU thread runs commands
   in order.
-- A missing-barrier check for buffers in the Metal 4 compute encoder (`hazards()`, not in Metal).
+- A missing-barrier check for the Metal 4 encoders (`hazards()`, not in Metal).
+- The rest of the Metal 4 compute and render encoder calls listed in `API-STATUS.md`.
+- `MTL4Compiler`, its pipeline descriptors and timestamp counter heaps.
 - A separate "GPU" thread: `commit` returns at once, and the CPU waits with
   `wait_until_completed`, completion handlers or shared events.
 
 ## Next
 
-1. **Missing-barrier check, the rest:** textures, render passes, more than one command buffer.
-2. **Pipelines:** `MTL4Compiler`, pipeline descriptors, counter heaps.
-3. **Metal 4 in `Metal.h`** (Objective-C).
+1. **Metal 4 in `Metal.h`** (Objective-C).
 
 ## Later
 
@@ -36,8 +36,8 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
-- The Metal 4 indirect dispatch and draws, texture copies and extra render state
-  (`tests/metal4_encoders.rs`) have been written but not yet compiled or run.
+- The missing-barrier check for textures and render passes, `MTL4Compiler` and counter heaps
+  (`tests/metal4_compiler.rs`) have been written but not yet compiled or run.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.
 

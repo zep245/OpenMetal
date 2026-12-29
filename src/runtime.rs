@@ -1764,6 +1764,8 @@ mod hazards;
 pub use hazards::Hazard;
 mod indirect;
 mod metal4;
+mod compiler;
+pub use compiler::{CounterHeap, LibraryFunctionDescriptor, Mtl4Compiler, Mtl4ComputePipelineDescriptor, Mtl4RenderPipelineDescriptor};
 pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet, Stages};
 pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandTypes, IndirectComputeCommand, IndirectRenderCommand};
 

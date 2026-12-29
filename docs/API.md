@@ -134,12 +134,16 @@ A library comes from a `.metallib`. Compiling MSL source at run time
 | `barrier_after_encoder_stages(after, before)` | `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:` | checks the stages; changes nothing, commands already run in order |
 | `barrier_after_queue_stages`, `barrier_after_stages` | the two queue barriers | the same |
 | `update_fence(fence, stages)`, `wait_for_fence(fence, stages)` | `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` | a render pass is treated as a whole; waiting for a fence never updated is an error |
+| `Device::new_compiler()` | `newCompilerWithDescriptor:error:` | compute and render pipelines from `MTL4` descriptors |
+| `Device::new_counter_heap(count)`, `write_timestamp`, `resolve_counter_heap` | `MTL4CounterHeap` | timestamps; a render encoder's is taken after its pass |
 
 ### Finding missing barriers (not in Metal)
 
-`Mtl4CommandBuffer::hazards()` lists commands that use the same buffer bytes, at least one writing,
-with no barrier or fence between them. `OPENMETAL_VALIDATE=1` prints them at commit. It covers
-buffers in the compute encoder within one command buffer. It does not cover textures, render passes
-or other command buffers, and it takes a shader's buffer to reach from the bound offset to the end.
+`Mtl4CommandBuffer::hazards()` lists commands that use the same bytes, at least one writing, with no
+barrier or fence between them. `Mtl4CommandQueue::hazards(buffers)` does the same across command
+buffers that are committed together, and `OPENMETAL_VALIDATE=1` prints them at commit. It covers
+buffers and textures in compute and render encoders. A draw counts once for each stage and a pass's
+attachments once. A texture is taken as a whole, a shader's buffer from the bound offset to the end,
+and two passes writing one attachment as ordered. It does not compare separate commits.
 A shader's pointer that is not `const` counts as read and write, even if the kernel only writes it.
 The barrier rules are our reading of Metal 4 and are not yet compared with Apple's validation layer.
