@@ -160,6 +160,9 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 
 @protocol MTLTexture, MTLFunction, MTLBuffer;
 
+@protocol MTLFence <NSObject>
+@end
+
 OM_CLASS(MTLSamplerDescriptor)
 @interface MTLSamplerDescriptor : NSObject
 @property MTLSamplerMinMagFilter minFilter;
@@ -447,9 +450,6 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (void)updateFence:(id<MTLFence>)fence;
 - (void)waitForFence:(id<MTLFence>)fence;
 - (void)endEncoding;
-@end
-
-@protocol MTLFence <NSObject>
 @end
 
 @protocol MTLEvent <NSObject>
