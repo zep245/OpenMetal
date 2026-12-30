@@ -147,3 +147,13 @@ attachments once. A texture is taken as a whole, a shader's buffer from the boun
 and two passes writing one attachment as ordered. It does not compare separate commits.
 A shader's pointer that is not `const` counts as read and write, even if the kernel only writes it.
 The barrier rules are our reading of Metal 4 and are not yet compared with Apple's validation layer.
+
+## Showing frames
+
+| Call | Metal | Notes |
+| --- | --- | --- |
+| `Device::new_metal_layer(format, width, height, count)` | `CAMetalLayer` | there is no window; frames are read by handlers |
+| `MetalLayer::next_drawable()` | `nextDrawable` | waits up to a second for a free one |
+| `Drawable::add_presented_handler`, `present()` | `addPresentedHandler:`, `present` | |
+| `CommandBuffer::present_drawable` | `presentDrawable:` | after the command buffer's commands |
+| `Mtl4CommandQueue::wait_for_drawable`, `signal_drawable` | `waitForDrawable:`, `signalDrawable:` | |

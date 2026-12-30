@@ -19,6 +19,7 @@ Steps are in order. No dates are promised.
 - `MTL4Compiler`, its pipeline descriptors and timestamp counter heaps.
 - A separate "GPU" thread: `commit` returns at once, and the CPU waits with
   `wait_until_completed`, completion handlers or shared events.
+- Drawables without a window: a layer, and presenting frames from both queues.
 
 ## Next
 
@@ -26,7 +27,8 @@ Steps are in order. No dates are promised.
 
 ## Later
 
-- Showing frames on screen (drawables).
+- Showing frames in a window (drawables without a window are done), and `CAMetalLayer` in the
+  Objective-C layer.
 - Mesh and tile pipelines, function linking, pipeline archives.
 - Ray tracing, machine learning and tensors.
 - Textures: integer colour targets, 1D and 3D, cube arrays, multisample reads in shaders,
@@ -36,9 +38,8 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
-- The newest Objective-C calls (render pipelines from `MTL4Compiler`, base vertex and instance
-  draws, regioned texture copies, fences and counter heaps) have not been compiled or run.
-  Counter heaps and timestamps are not exercised by any example.
+- Drawables (`tests/present.rs`, `examples/frames.rs`) have not been compiled or run.
+- Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.
 

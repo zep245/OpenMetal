@@ -316,3 +316,10 @@ MTL4CommandBuffer	writeTimestampIntoHeap:atIndex:	Mtl4CommandBuffer::write_times
 MTL4CommandBuffer	resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:	Mtl4CommandBuffer::resolve_counter_heap	partial	no fences
 MTL4ComputeCommandEncoder	writeTimestampWithGranularity:intoHeap:atIndex:	Mtl4ComputeCommandEncoder::write_timestamp	implemented	
 MTL4RenderCommandEncoder	writeTimestampWithGranularity:afterStage:intoHeap:atIndex:	Mtl4RenderCommandEncoder::write_timestamp	partial	taken after the whole pass
+MTLDrawable	present	Drawable::present	implemented	
+MTLDrawable	addPresentedHandler:	Drawable::add_presented_handler	implemented	
+MTLDrawable	presentedTime	Drawable::presented_time	implemented	
+MTLDrawable	drawableID	Drawable::drawable_id	implemented	
+MTLCommandBuffer	presentDrawable:	CommandBuffer::present_drawable	implemented	
+MTL4CommandQueue	waitForDrawable:	Mtl4CommandQueue::wait_for_drawable	implemented	
+MTL4CommandQueue	signalDrawable:	Mtl4CommandQueue::signal_drawable	implemented	

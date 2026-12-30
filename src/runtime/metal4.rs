@@ -703,6 +703,15 @@ impl Mtl4CommandQueue {
         Ok(())
     }
 
+    /// `waitForDrawable:`: nothing to wait for, since `next_drawable` only gives out free ones.
+    pub fn wait_for_drawable(&self, _drawable: &Drawable) {}
+
+    /// `signalDrawable:`: the drawable may be shown once what was committed before has run.
+    pub fn signal_drawable(&self, drawable: &Drawable) {
+        drawable.expect_signal();
+        self.submit(vec![Command::SignalDrawable(drawable.clone())], None);
+    }
+
     /// `signalEvent:value:`, after what was committed before.
     pub fn signal_event(&self, event: &Event, value: u64) {
         self.submit(vec![Command::Signal { event: event.clone(), value }], None);

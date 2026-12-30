@@ -862,6 +862,7 @@ impl CommandQueue {
                 status: CommandBufferStatus::NotEnqueued,
                 error: None,
                 commands: Vec::new(),
+                presents: Vec::new(),
                 handlers: Vec::new(),
                 scheduled_handlers: Vec::new(),
                 encoder_open: false,
@@ -913,6 +914,8 @@ struct CbInner {
     /// when the commands started and ended, in seconds since 1970
     started: Option<f64>,
     finished: Option<f64>,
+    /// drawables to present after the commands
+    presents: Vec<Drawable>,
 }
 
 /// Seconds since 1970, as a `CFTimeInterval`-like number.
@@ -1145,6 +1148,8 @@ impl CommandBuffer {
                 return;
             }
             c.status = CommandBufferStatus::Committed;
+            let presents = std::mem::take(&mut c.presents);
+            c.commands.extend(presents.into_iter().map(Command::Present));
             Arc::new(std::mem::take(&mut c.commands))
         };
         self.schedule(calls, 0);
@@ -1185,6 +1190,14 @@ impl CommandBuffer {
                 Command::WaitFence(f) => f.check_updated(),
                 Command::Sample { buffer, index } => {
                     buffer.sample(*index);
+                    Ok(())
+                }
+                Command::Present(drawable) => {
+                    drawable.present();
+                    Ok(())
+                }
+                Command::SignalDrawable(drawable) => {
+                    drawable.signalled();
                     Ok(())
                 }
                 Command::Signal { event, value } => {
@@ -1699,6 +1712,10 @@ enum Command {
     WaitFence(Fence),
     /// `sampleCountersInBuffer:` in a compute encoder
     Sample { buffer: CounterSampleBuffer, index: usize },
+    /// `presentDrawable:`
+    Present(Drawable),
+    /// `signalDrawable:`
+    SignalDrawable(Drawable),
 }
 
 impl Command {
@@ -1721,7 +1738,7 @@ impl Command {
                 BlitOp::BufToTex { tex, .. } | BlitOp::TexToBuf { tex, .. } | BlitOp::Mipmaps(tex) => all.push(tex),
                 BlitOp::Copy { .. } | BlitOp::Fill { .. } | BlitOp::ResetCommands { .. } | BlitOp::CopyCommands { .. } | BlitOp::Sample { .. } | BlitOp::Resolve { .. } | BlitOp::UpdateFence(_) | BlitOp::WaitFence(_) => {}
             },
-            Command::Signal { .. } | Command::Wait { .. } | Command::Sample { .. } | Command::UpdateFence(_) | Command::WaitFence(_) => {}
+            Command::Signal { .. } | Command::Wait { .. } | Command::Sample { .. } | Command::UpdateFence(_) | Command::WaitFence(_) | Command::Present(_) | Command::SignalDrawable(_) => {}
         }
         all.retain(|t| t.backing.is_some());
         all.sort_by_key(|t| Arc::as_ptr(&t.inner) as usize);
@@ -1765,6 +1782,8 @@ pub use hazards::Hazard;
 mod indirect;
 mod metal4;
 mod compiler;
+mod present;
+pub use present::{Drawable, MetalLayer};
 pub use compiler::{CounterHeap, LibraryFunctionDescriptor, Mtl4Compiler, Mtl4ComputePipelineDescriptor, Mtl4RenderPipelineDescriptor};
 pub use metal4::{ArgumentTable, ArgumentTableDescriptor, CommandAllocator, CommitFeedback, Mtl4CommandBuffer, Mtl4CommandQueue, Mtl4ComputeCommandEncoder, Mtl4RenderCommandEncoder, RenderStages, ResidencySet, Stages};
 pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandTypes, IndirectComputeCommand, IndirectRenderCommand};

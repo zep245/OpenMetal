@@ -69,6 +69,7 @@ The `.bc` files are committed, so building the project never needs LLVM.
 | `tests/parallel.rs` | threadgroups on several threads: same results as one thread (including a non-uniform edge group, threadgroup memory and barriers), errors from a worker, device atomics staying correct |
 | `tests/metal4_encoders.rs` | Metal 4: indirect dispatches and draws, base vertex and instance, texture copies, occlusion queries |
 | `tests/metal4_compiler.rs` | Metal 4: the compiler, counter heaps, missing barriers on textures, render passes and across command buffers |
+| `tests/present.rs` | drawables: presenting from the classic and Metal 4 queues, reuse |
 | `tests/translate.rs` | entry point metadata; the optional SPIR-V translator; damaged bitcode |
 | `tests/samples.rs` | every real sample: it translates and validates, or fails with the expected message |
 | `tests/cpu.rs` | the interpreter on real shaders (vertex, fragment, math, loop and branch, buffers, compute) and on hand-written ones; damaged kernels never panic |

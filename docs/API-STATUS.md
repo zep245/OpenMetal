@@ -5,7 +5,7 @@ This page is **generated** by `tools/gen_api_status.py` from `docs/data/metal-ap
 Do not edit it by hand.
 
 Metal has **228** protocols and classes with **1835** methods and properties.
-OpenMetal implements **316** of them (17.2%).
+OpenMetal implements **323** of them (17.6%).
 What comes next is in `ROADMAP.md`.
 
 Every name below was checked against the real Metal headers: a name that is not in Metal makes the generator fail.
@@ -330,15 +330,22 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandBuffer` | `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | `Mtl4CommandBuffer::resolve_counter_heap` | partial | no fences |
 | `MTL4ComputeCommandEncoder` | `writeTimestampWithGranularity:intoHeap:atIndex:` | `Mtl4ComputeCommandEncoder::write_timestamp` | implemented |  |
 | `MTL4RenderCommandEncoder` | `writeTimestampWithGranularity:afterStage:intoHeap:atIndex:` | `Mtl4RenderCommandEncoder::write_timestamp` | partial | taken after the whole pass |
+| `MTLDrawable` | `present` | `Drawable::present` | implemented |  |
+| `MTLDrawable` | `addPresentedHandler:` | `Drawable::add_presented_handler` | implemented |  |
+| `MTLDrawable` | `presentedTime` | `Drawable::presented_time` | implemented |  |
+| `MTLDrawable` | `drawableID` | `Drawable::drawable_id` | implemented |  |
+| `MTLCommandBuffer` | `presentDrawable:` | `CommandBuffer::present_drawable` | implemented |  |
+| `MTL4CommandQueue` | `waitForDrawable:` | `Mtl4CommandQueue::wait_for_drawable` | implemented |  |
+| `MTL4CommandQueue` | `signalDrawable:` | `Mtl4CommandQueue::signal_drawable` | implemented |  |
 
 ## Coverage by area
 
 | Area | Protocols and classes | Members | Implemented |
 | --- | ---: | ---: | ---: |
-| Metal 4 (MTL4*) | 57 | 412 | 77 |
+| Metal 4 (MTL4*) | 57 | 412 | 79 |
 | Render pipelines and render encoding | 22 | 354 | 52 |
-| Device and other | 18 | 212 | 29 |
-| Command queues, buffers and encoders | 23 | 204 | 60 |
+| Device and other | 18 | 212 | 33 |
+| Command queues, buffers and encoders | 23 | 204 | 61 |
 | Textures, samplers and pixel formats | 30 | 166 | 37 |
 | Ray tracing and acceleration structures | 19 | 147 | 0 |
 | Buffers, heaps and resources | 28 | 140 | 32 |
@@ -373,7 +380,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTL4CommandEncoder` | protocol | 11 | 6 | MTL4CommandEncoder.h |
 | `MTL4CommitOptions` | interface | 1 | 0 | MTL4CommandQueue.h |
 | `MTL4CommandQueueDescriptor` | interface | 2 | 0 | MTL4CommandQueue.h |
-| `MTL4CommandQueue` | protocol | 16 | 6 | MTL4CommandQueue.h |
+| `MTL4CommandQueue` | protocol | 16 | 8 | MTL4CommandQueue.h |
 | `MTL4CommitFeedback` | protocol | 3 | 1 | MTL4CommitFeedback.h |
 | `MTL4CompilerDescriptor` | interface | 2 | 0 | MTL4Compiler.h |
 | `MTL4CompilerTaskOptions` | interface | 1 | 0 | MTL4Compiler.h |
@@ -452,7 +459,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLCaptureScope` | protocol | 6 | 0 | MTLCaptureScope.h |
 | `MTLCommandBufferDescriptor` | interface | 3 | 1 | MTLCommandBuffer.h |
 | `MTLCommandBufferEncoderInfo` | protocol | 3 | 3 | MTLCommandBuffer.h |
-| `MTLCommandBuffer` | protocol | 38 | 23 | MTLCommandBuffer.h |
+| `MTLCommandBuffer` | protocol | 38 | 24 | MTLCommandBuffer.h |
 | `MTLCommandEncoder` | protocol | 7 | 3 | MTLCommandEncoder.h |
 | `MTLCommandQueue` | protocol | 10 | 3 | MTLCommandQueue.h |
 | `MTLCommandQueueDescriptor` | interface | 2 | 0 | MTLCommandQueue.h |
@@ -474,7 +481,7 @@ Every name below was checked against the real Metal headers: a name that is not 
 | `MTLArchitecture` | interface | 1 | 0 | MTLDevice.h |
 | `MTLDevice` | protocol | 135 | 29 | MTLDevice.h |
 | `NSProcessInfo` | interface | 2 | 0 | MTLDeviceCertification.h |
-| `MTLDrawable` | protocol | 6 | 0 | MTLDrawable.h |
+| `MTLDrawable` | protocol | 6 | 4 | MTLDrawable.h |
 | `MTLDynamicLibrary` | protocol | 4 | 0 | MTLDynamicLibrary.h |
 | `MTLEvent` | protocol | 2 | 2 | MTLEvent.h |
 | `MTLSharedEventListener` | interface | 4 | 0 | MTLEvent.h |

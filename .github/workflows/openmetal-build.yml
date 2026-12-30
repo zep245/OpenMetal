@@ -32,6 +32,7 @@ jobs:
           mkdir -p out
           cargo run --release --example add_arrays | tee out/example-add-arrays.txt
           cargo run --release --example triangle_vertices | tee out/example-triangle-vertices.txt
+          cargo run --release --example frames out/frames
           ./target/release/metallib-info tests/data/samples/07_compute.metallib | tee out/metallib-info.txt
           for f in tests/data/samples/*.metallib tests/data/ops.bc; do
             ./target/release/air2spirv "$f" -o out/spirv >> out/air2spirv.txt || true
