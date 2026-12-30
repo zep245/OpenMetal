@@ -1,7 +1,8 @@
 # Roadmap
 
 The goal is to understand how the CPU and the GPU work together, by building the Metal 4 API.
-The GPU is simulated: a separate thread runs the shaders on the processor.
+Today the GPU is simulated: a separate thread runs the shaders on the processor. A backend for
+real GPUs is planned, and x86-64 is the main target.
 Steps are in order. No dates are promised.
 
 ## Done
@@ -24,7 +25,17 @@ Steps are in order. No dates are promised.
 
 ## Next
 
-1. **Compare with Apple:** get the `Metal API` workflow to pass with `objc/examples/drawables.m`.
+1. **x86-64 `Metal.framework`:** one framework for Intel and Apple Silicon Macs
+   (`UNIVERSAL=1 sh objc/build.sh`).
+2. **GPU backend with Vulkan**, first on x86-64 Linux with an Intel GPU. The CPU backend stays, as
+   the default and as the reference that GPU results are compared with. It builds on the
+   AIR to SPIR-V translator (`SPIRV-TOOL.md`), which does not cover every shader feature. In order:
+   - Open a Vulkan device and choose it at run time; fall back to the CPU if there is none.
+   - Compute: buffers and dispatches, until `add_arrays` runs on the GPU.
+   - Command buffers, barriers, fences and events on Vulkan's own.
+   - All the compute samples, with the same results as the CPU.
+   - Textures, samplers and render pipelines, until the render samples match.
+   - Windows, then showing frames in a window.
 
 ## Later
 
@@ -38,7 +49,7 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
-- `CAMetalLayer` in the Objective-C layer (`objc/examples/drawables.m`) has not been compiled or run.
+- The x86-64 build of `Metal.framework` has not been built or run.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.

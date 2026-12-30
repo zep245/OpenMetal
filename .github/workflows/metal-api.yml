@@ -16,7 +16,8 @@ jobs:
           mkdir -p out
           # this sample has no compiled copy in the repository, so compile it here
           xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
-          sh objc/build.sh
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          UNIVERSAL=1 sh objc/build.sh
           for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
@@ -27,6 +28,17 @@ jobs:
               echo "::error::$name has classes with the same names as Apple's"
               exit 1
             fi
+          done
+
+      # under Rosetta, so this is not the same as a run on an Intel Mac
+      - name: Run the x86-64 half
+        run: |
+          lipo -info out/Metal.framework/Versions/A/Metal | grep -q x86_64
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
+            arch -x86_64 "out/${name}_openmetal" > "out/$name.x86.txt" 2> "out/$name.x86.stderr.txt" || { cat "out/$name.x86.stderr.txt"; exit 1; }
+            diff "out/$name.openmetal.txt" "out/$name.x86.txt"
+            echo "$name: same output on x86-64."
           done
 
       - name: Build and run with Apple's Metal
