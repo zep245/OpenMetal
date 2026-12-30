@@ -20,15 +20,15 @@ Steps are in order. No dates are promised.
 - A separate "GPU" thread: `commit` returns at once, and the CPU waits with
   `wait_until_completed`, completion handlers or shared events.
 - Drawables without a window: a layer, and presenting frames from both queues.
+- `CAMetalLayer` without a window in the Objective-C layer (`Metal/OpenMetalLayer.h`).
 
 ## Next
 
-1. **Compare with Apple:** get the `Metal API` workflow to pass with the new Metal 4 calls.
+1. **Compare with Apple:** get the `Metal API` workflow to pass with `objc/examples/drawables.m`.
 
 ## Later
 
-- Showing frames in a window (drawables without a window are done), and `CAMetalLayer` in the
-  Objective-C layer.
+- Showing frames in a window (`CAMetalLayer` works off screen only).
 - Mesh and tile pipelines, function linking, pipeline archives.
 - Ray tracing, machine learning and tensors.
 - Textures: integer colour targets, 1D and 3D, cube arrays, multisample reads in shaders,
@@ -38,7 +38,7 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
-- Drawables (`tests/present.rs`, `examples/frames.rs`) have not been compiled or run.
+- `CAMetalLayer` in the Objective-C layer (`objc/examples/drawables.m`) has not been compiled or run.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.

@@ -26,6 +26,7 @@ header="$framework/Versions/A/Headers/Metal.h"
   if [ -n "$names" ]; then echo "#define OPENMETAL_APPLE_CLASS_NAMES 1"; fi
   cat objc/include/Metal/Metal.h
 } > "$header"
+cp objc/include/Metal/OpenMetalLayer.h "$framework/Versions/A/Headers/"
 cp objc/Info.plist "$framework/Versions/A/Resources/"
 clang -dynamiclib -fobjc-arc -Wall $names -Iobjc/include objc/OpenMetal.m target/release/libopenmetal.a \
   -framework Foundation -liconv \
@@ -37,7 +38,7 @@ for item in Metal Headers Resources; do
   ln -s "Versions/Current/$item" "$framework/$item"
 done
 
-for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines; do
+for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
   clang -fobjc-arc -Wall -F "$out" "objc/examples/$name.m" \
     -framework Foundation -framework Metal -Wl,-rpath,@executable_path \
     -o "$out/${name}_openmetal"

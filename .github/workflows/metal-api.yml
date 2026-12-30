@@ -17,7 +17,7 @@ jobs:
           # this sample has no compiled copy in the repository, so compile it here
           xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
           sh objc/build.sh
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
             "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
@@ -31,8 +31,11 @@ jobs:
 
       - name: Build and run with Apple's Metal
         run: |
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines; do
-            clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal -o "out/${name}_apple"
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
+            extra=""
+            # CAMetalLayer is QuartzCore's on Apple's side
+            if [ "$name" = drawables ]; then extra="-framework QuartzCore"; fi
+            clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal $extra -o "out/${name}_apple"
             status=0
             "out/${name}_apple" > "out/$name.apple.txt" || status=$?
             if [ "$status" = 2 ]; then
@@ -44,6 +47,7 @@ jobs:
             fi
           done
 
+      # drawables is left out below: its Apple build gets CAMetalLayer from QuartzCore.
       # The programs built for Apple's Metal, not recompiled: only the path of the Metal library
       # inside a copy of each file is changed to ours.
       - name: Run the Apple-built programs on OpenMetal

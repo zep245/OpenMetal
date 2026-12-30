@@ -5,6 +5,7 @@
 // Apple's Metal, the CPU must not change a buffer between encoding work and `commit` expecting
 // an older value, and it sees results only after `commit` returns.
 #import <Metal/Metal.h>
+#import <Metal/OpenMetalLayer.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -122,6 +123,16 @@ extern bool om4_command_buffer_timestamp(void *, const void *, size_t);
 extern bool om4_command_buffer_resolve(void *, const void *, size_t, size_t, uint64_t);
 extern bool om4_encoder_timestamp(void *, const void *, size_t);
 extern bool om4_render_timestamp(void *, const void *, size_t);
+extern void *om_layer_new(const void *, uint32_t, uint32_t, uint32_t, size_t);
+extern void om_layer_free(void *);
+extern void *om_layer_next(const void *);
+extern void om_drawable_free(void *);
+extern void *om_drawable_texture(const void *);
+extern uint64_t om_drawable_id(const void *);
+extern double om_drawable_presented_time(const void *);
+extern void om_drawable_present(const void *);
+extern bool om_command_buffer_present(const void *, const void *);
+extern void om4_queue_signal_drawable(const void *, const void *, const void *);
 extern bool om4_render_draw_indirect(void *, uint32_t, uint64_t);
 extern bool om4_render_draw_indexed_indirect(void *, uint32_t, uint32_t, uint64_t, size_t, uint64_t);
 extern void om4_render_set_depth_state(void *, const void *);
@@ -876,7 +887,26 @@ static void *OMMakePass(MTLRenderPassDescriptor *descriptor) {
     return pass;
 }
 
+@interface OMDrawable : NSObject <CAMetalDrawable> {
+  @public
+    void *_core;
+    id<MTLTexture> _texture;
+    CAMetalLayer *_layer;
+}
+@end
+@implementation OMDrawable
+- (id<MTLTexture>)texture { return _texture; }
+- (CAMetalLayer *)layer { return _layer; }
+- (NSUInteger)drawableID { return (NSUInteger)om_drawable_id(_core); }
+- (CFTimeInterval)presentedTime { return om_drawable_presented_time(_core); }
+- (void)present { om_drawable_present(_core); }
+- (void)dealloc { om_drawable_free(_core); }
+@end
+
 @implementation OMCommandBuffer
+- (void)presentDrawable:(id<MTLDrawable>)drawable {
+    OMRequire(om_command_buffer_present(_core, ((OMDrawable *)drawable)->_core));
+}
 @synthesize label = _label;
 - (MTLCommandBufferStatus)status { return _status; }
 - (NSError *)error { return _error; }
@@ -1399,6 +1429,15 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
 }
 @end
 @implementation OM4Queue
+// only free drawables are handed out, so there is nothing to wait for
+- (void)waitForDrawable:(id<MTLDrawable>)drawable {}
+- (void)signalDrawable:(id<MTLDrawable>)drawable {
+    @synchronized(OMPending()) {
+        om4_queue_signal_drawable(_deviceCore, _core, ((OMDrawable *)drawable)->_core);
+        OMSettle();
+        OMPullAddressed();
+    }
+}
 - (void)commit:(const id<MTL4CommandBuffer> _Nonnull [_Nonnull])buffers count:(NSUInteger)count {
     NSMutableData *list = [NSMutableData dataWithLength:MAX(count, (NSUInteger)1) * sizeof(void *)];
     void **cores = list.mutableBytes;
@@ -1637,6 +1676,46 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
     return s;
 }
 - (void)dealloc { om_device_free(_core); }
+@end
+
+@implementation CAMetalLayer {
+    void *_core; // made at the first drawable, and again after a change
+}
++ (instancetype)layer { return [self new]; }
+- (instancetype)init {
+    if ((self = [super init])) {
+        _pixelFormat = MTLPixelFormatBGRA8Unorm;
+        _framebufferOnly = YES;
+        _maximumDrawableCount = 3;
+    }
+    return self;
+}
+- (void)forget {
+    if (_core) om_layer_free(_core);
+    _core = NULL;
+}
+- (void)setDevice:(id<MTLDevice>)device { _device = device; [self forget]; }
+- (void)setPixelFormat:(MTLPixelFormat)format { _pixelFormat = format; [self forget]; }
+- (void)setDrawableSize:(CGSize)size { _drawableSize = size; [self forget]; }
+- (void)setMaximumDrawableCount:(NSUInteger)count { _maximumDrawableCount = count; [self forget]; }
+- (id<CAMetalDrawable>)nextDrawable {
+    if (!_core && _device)
+        _core = om_layer_new(((OMDevice *)_device)->_core, (uint32_t)_pixelFormat, (uint32_t)_drawableSize.width,
+                             (uint32_t)_drawableSize.height, _maximumDrawableCount);
+    void *core = _core ? om_layer_next(_core) : NULL;
+    if (!core) return nil;
+    OMDrawable *d = [OMDrawable new];
+    d->_core = core;
+    d->_layer = self;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_pixelFormat
+                                                                                  width:(NSUInteger)_drawableSize.width
+                                                                                 height:(NSUInteger)_drawableSize.height
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget;
+    d->_texture = OMMakeTexture(om_drawable_texture(core), td);
+    return d;
+}
+- (void)dealloc { [self forget]; }
 @end
 
 id<MTLDevice> MTLCreateSystemDefaultDevice(void) {

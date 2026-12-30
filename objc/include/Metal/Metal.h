@@ -585,6 +585,12 @@ OM_CLASS(MTLHeapDescriptor)
 - (void)endEncoding;
 @end
 
+@protocol MTLDrawable <NSObject>
+@property (readonly) NSUInteger drawableID;
+@property (readonly) CFTimeInterval presentedTime;
+- (void)present;
+@end
+
 @protocol MTLCommandBuffer;
 typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 
@@ -600,6 +606,7 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value;
 - (void)commit;
 - (void)waitUntilCompleted;
+- (void)presentDrawable:(id<MTLDrawable>)drawable;
 @end
 
 @protocol MTLCommandQueue <NSObject>
@@ -841,6 +848,8 @@ OM_CLASS(MTL4CompilerTaskOptions)
 @end
 
 @protocol MTL4CommandQueue <NSObject>
+- (void)waitForDrawable:(id<MTLDrawable>)drawable;
+- (void)signalDrawable:(id<MTLDrawable>)drawable;
 - (void)commit:(const id<MTL4CommandBuffer> _Nonnull [_Nonnull])commandBuffers count:(NSUInteger)count;
 - (void)signalEvent:(id<MTLEvent>)event value:(uint64_t)value;
 - (void)waitForEvent:(id<MTLEvent>)event value:(uint64_t)value;

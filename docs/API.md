@@ -157,3 +157,6 @@ The barrier rules are our reading of Metal 4 and are not yet compared with Apple
 | `Drawable::add_presented_handler`, `present()` | `addPresentedHandler:`, `present` | |
 | `CommandBuffer::present_drawable` | `presentDrawable:` | after the command buffer's commands |
 | `Mtl4CommandQueue::wait_for_drawable`, `signal_drawable` | `waitForDrawable:`, `signalDrawable:` | |
+
+From Objective-C, `#import <Metal/OpenMetalLayer.h>` gives a `CAMetalLayer` and `CAMetalDrawable` without a
+window. It replaces QuartzCore's header, so do not import both.
