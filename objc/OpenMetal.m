@@ -30,6 +30,19 @@ extern void *om_command_buffer_new(const void *);
 extern void om_command_buffer_free(void *);
 extern void om_command_buffer_commit(const void *);
 extern void om_command_buffer_wait(const void *);
+extern void om_command_buffer_wait_scheduled(const void *);
+extern void om_command_buffer_times(const void *, double *);
+extern bool om_encoder_set_sampler(void *, const void *, uint32_t);
+extern bool om_encoder_dispatch_indirect(void *, const void *, size_t, const uint64_t *);
+extern bool om_blit_texture_region(void *, const void *, const uint32_t *, const void *, const uint32_t *);
+extern bool om_blit_texture_images(void *, const void *, const void *, const uint32_t *);
+extern bool om_render_draw_base_instance(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern bool om_render_draw_indexed_base(void *, uint32_t, size_t, uint32_t, const void *, size_t, uint32_t, int32_t, uint32_t);
+extern bool om_render_set_vertex_texture(void *, const void *, uint32_t);
+extern bool om_render_set_vertex_sampler(void *, const void *, uint32_t);
+extern size_t om_library_function_count(const void *);
+extern void om_library_function_name(const void *, size_t, char *, size_t);
+extern uint32_t om_function_type(const void *);
 extern uint32_t om_command_buffer_state(const void *);
 extern void *om_encoder_new(const void *);
 extern void om_encoder_set_pipeline(void *, const void *);
@@ -385,6 +398,10 @@ static NSHashTable *OMAddressed(void) {
 @end
 @implementation OMBuffer
 @synthesize label = _label;
+// every buffer's memory is visible to the program
+- (MTLStorageMode)storageMode { return MTLStorageModeShared; }
+// the whole contents are copied over at commit
+- (void)didModifyRange:(NSRange)range {}
 - (NSUInteger)length { return _length; }
 - (void *)contents { return _contents; }
 - (MTLGPUAddress)gpuAddress {
@@ -524,6 +541,7 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMFunction
 - (NSString *)name { return _name; }
+- (MTLFunctionType)functionType { return (MTLFunctionType)om_function_type(_core); }
 - (void)dealloc { om_function_free(_core); }
 @end
 
@@ -533,6 +551,16 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 }
 @end
 @implementation OMLibrary
+- (NSArray<NSString *> *)functionNames {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    size_t count = om_library_function_count(_core);
+    for (size_t i = 0; i < count; i++) {
+        char name[512];
+        om_library_function_name(_core, i, name, sizeof name);
+        [names addObject:@(name)];
+    }
+    return names;
+}
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
     void *core = om_function_new(_core, name.UTF8String);
     if (!core) return nil;
@@ -585,7 +613,9 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @interface OMCommandBuffer : NSObject <MTLCommandBuffer> {
   @public
     id<MTLDevice> _device;
+    id<MTLCommandQueue> _queue;
     void *_core;
+    NSMutableArray<MTLCommandBufferHandler> *_scheduled;
     NSMutableSet<OMBuffer *> *_used;
     NSMutableArray<MTLCommandBufferHandler> *_handlers;
     MTLCommandBufferStatus _status;
@@ -602,6 +632,18 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMEncoder
 @synthesize label = _label;
+- (void)insertDebugSignpost:(NSString *)string {}
+- (void)pushDebugGroup:(NSString *)string {}
+- (void)popDebugGroup {}
+- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {
+    OMRequire(om_encoder_set_sampler(_core, sampler ? ((OMSampler *)sampler)->_core : NULL, (uint32_t)index));
+}
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)arguments indirectBufferOffset:(NSUInteger)offset threadsPerThreadgroup:(MTLSize)group {
+    OMBuffer *a = (OMBuffer *)arguments;
+    uint64_t size[3] = {group.width, group.height, group.depth};
+    OMRequire(om_encoder_dispatch_indirect(_core, a->_core, offset, size));
+    [_buffer->_used addObject:a];
+}
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
     om_encoder_set_pipeline(_core, ((OMPipeline *)state)->_core);
 }
@@ -648,6 +690,21 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMBlit
 @synthesize label = _label;
+- (void)insertDebugSignpost:(NSString *)string {}
+- (void)pushDebugGroup:(NSString *)string {}
+- (void)popDebugGroup {}
+- (void)copyFromTexture:(id<MTLTexture>)source sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)origin sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)toSlice destinationLevel:(NSUInteger)toLevel destinationOrigin:(MTLOrigin)toOrigin {
+    uint32_t region[6] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level, (uint32_t)slice};
+    uint32_t to[4] = {(uint32_t)toSlice, (uint32_t)toLevel, (uint32_t)toOrigin.x, (uint32_t)toOrigin.y};
+    OMRequire(om_blit_texture_region(_core, ((OMTexture *)source)->_core, region, ((OMTexture *)destination)->_core, to));
+}
+- (void)copyFromTexture:(id<MTLTexture>)source sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)toSlice destinationLevel:(NSUInteger)toLevel sliceCount:(NSUInteger)slices levelCount:(NSUInteger)levels {
+    uint32_t at[6] = {(uint32_t)slice, (uint32_t)level, (uint32_t)toSlice, (uint32_t)toLevel, (uint32_t)slices, (uint32_t)levels};
+    OMRequire(om_blit_texture_images(_core, ((OMTexture *)source)->_core, ((OMTexture *)destination)->_core, at));
+}
+// the program's memory and the GPU's are the same, so there is nothing to copy back
+- (void)synchronizeResource:(id<MTLResource>)resource {}
+- (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {}
 - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
           sourceOffset:(NSUInteger)sourceOffset
               toBuffer:(id<MTLBuffer>)destinationBuffer
@@ -716,6 +773,23 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMRender
 @synthesize label = _label;
+- (void)insertDebugSignpost:(NSString *)string {}
+- (void)pushDebugGroup:(NSString *)string {}
+- (void)popDebugGroup {}
+- (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
+    OMRequire(om_render_set_vertex_texture(_core, ((OMTexture *)texture)->_core, (uint32_t)index));
+}
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {
+    OMRequire(om_render_set_vertex_sampler(_core, ((OMSampler *)sampler)->_core, (uint32_t)index));
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance {
+    OMRequire(om_render_draw_base_instance(_core, (uint32_t)type, (uint32_t)start, (uint32_t)count, (uint32_t)instances, (uint32_t)baseInstance));
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indices indexBufferOffset:(NSUInteger)offset instanceCount:(NSUInteger)instances baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance {
+    OMBuffer *i = (OMBuffer *)indices;
+    OMRequire(om_render_draw_indexed_base(_core, (uint32_t)type, count, (uint32_t)indexType, i->_core, offset, (uint32_t)instances, (int32_t)baseVertex, (uint32_t)baseInstance));
+    [_buffer->_used addObject:i];
+}
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
     om_render_set_pipeline(_core, ((OMRenderPipeline *)state)->_core);
 }
@@ -909,6 +983,21 @@ static void *OMMakePass(MTLRenderPassDescriptor *descriptor) {
 }
 @synthesize label = _label;
 - (MTLCommandBufferStatus)status { return _status; }
+- (id<MTLDevice>)device { return _device; }
+- (id<MTLCommandQueue>)commandQueue { return _queue; }
+- (CFTimeInterval)time:(int)which {
+    double times[4];
+    om_command_buffer_times(_core, times);
+    return times[which];
+}
+- (CFTimeInterval)kernelStartTime { return [self time:0]; }
+- (CFTimeInterval)kernelEndTime { return [self time:1]; }
+- (CFTimeInterval)GPUStartTime { return [self time:2]; }
+- (CFTimeInterval)GPUEndTime { return [self time:3]; }
+- (void)addScheduledHandler:(MTLCommandBufferHandler)block { [_scheduled addObject:[block copy]]; }
+- (void)waitUntilScheduled { om_command_buffer_wait_scheduled(_core); }
+- (void)pushDebugGroup:(NSString *)string {}
+- (void)popDebugGroup {}
 - (NSError *)error { return _error; }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
     void *core = om_encoder_new(_core);
@@ -955,6 +1044,10 @@ static void *OMMakePass(MTLRenderPassDescriptor *descriptor) {
         [OMPending() addObject:self];
         OMSettle();
     }
+    // called here, as soon as the commands are handed over
+    NSArray<MTLCommandBufferHandler> *scheduled = [_scheduled copy];
+    [_scheduled removeAllObjects];
+    for (MTLCommandBufferHandler handler in scheduled) handler(self);
 }
 - (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value {
     OMRequire(om_command_buffer_event(_core, ((OMEvent *)event)->_core, value, false));
@@ -1015,10 +1108,13 @@ static void *OMMakePass(MTLRenderPassDescriptor *descriptor) {
 @end
 @implementation OMQueue
 @synthesize label = _label;
+- (id<MTLDevice>)device { return _device; }
 - (id<MTLCommandBuffer>)commandBuffer {
     OMCommandBuffer *cb = [OMCommandBuffer new];
     cb->_core = om_command_buffer_new(_core);
     cb->_device = _device;
+    cb->_queue = self;
+    cb->_scheduled = [NSMutableArray array];
     cb->_used = [NSMutableSet set];
     cb->_handlers = [NSMutableArray array];
     return cb;
@@ -1471,6 +1567,12 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
 }
 @end
 @implementation OMDevice
+- (BOOL)hasUnifiedMemory { return YES; }
+- (BOOL)isLowPower { return NO; }
+- (NSUInteger)maxBufferLength { return (NSUInteger)1 << 32; }
+- (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 64); }
+- (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format { return 16; }
 - (id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor error:(NSError **)error {
     void *core = descriptor.type == MTL4CounterHeapTypeTimestamp && descriptor.count > 0 ? om4_counter_heap_new(_core, descriptor.count) : NULL;
     if (!core) {

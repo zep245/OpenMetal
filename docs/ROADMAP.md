@@ -1,8 +1,7 @@
 # Roadmap
 
 The goal is to understand how the CPU and the GPU work together, by building the Metal 4 API.
-Today the GPU is simulated: a separate thread runs the shaders on the processor. A backend for
-real GPUs is planned, and x86-64 is the main target.
+Today the GPU is simulated: a separate thread runs the shaders on the processor. x86-64 is the main target.
 Steps are in order. No dates are promised.
 
 ## Done
@@ -25,21 +24,18 @@ Steps are in order. No dates are promised.
 
 ## Next
 
-1. **x86-64 `Metal.framework`:** one framework for Intel and Apple Silicon Macs
+Classic Metal (Metal 3 and older) comes first, because that is what x86 Mac programs use. Metal 4
+stays, and more of it is added after.
+
+1. **`Metal.h` catches up with the Rust library:** indirect command buffers, counter sample buffers,
+   heaps, and the sampler, texture and command buffer descriptors that are still missing.
+2. **x86-64 `Metal.framework`:** one framework for Intel and Apple Silicon Macs
    (`UNIVERSAL=1 sh objc/build.sh`).
-2. **GPU backend with Vulkan**, first on x86-64 Linux with an Intel GPU. The CPU backend stays, as
-   the default and as the reference that GPU results are compared with. It builds on the
-   AIR to SPIR-V translator (`SPIRV-TOOL.md`), which does not cover every shader feature. In order:
-   - Open a Vulkan device and choose it at run time; fall back to the CPU if there is none.
-   - Compute: buffers and dispatches, until `add_arrays` runs on the GPU.
-   - Command buffers, barriers, fences and events on Vulkan's own.
-   - All the compute samples, with the same results as the CPU.
-   - Textures, samplers and render pipelines, until the render samples match.
-   - Windows, then showing frames in a window.
+3. **Showing frames in a window** through `CAMetalLayer`.
+4. **The rest of classic Metal**, in the order real programs need it.
 
 ## Later
 
-- Showing frames in a window (`CAMetalLayer` works off screen only).
 - Mesh and tile pipelines, function linking, pipeline archives.
 - Ray tracing, machine learning and tensors.
 - Textures: integer colour targets, 1D and 3D, cube arrays, multisample reads in shaders,
@@ -50,6 +46,7 @@ Steps are in order. No dates are promised.
 ## To verify
 
 - The x86-64 build of `Metal.framework` has not been built or run.
+- The classic calls added for `objc/examples/classic_more.m` have not been compiled or run.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.

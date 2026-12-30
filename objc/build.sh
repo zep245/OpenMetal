@@ -52,7 +52,7 @@ for item in Metal Headers Resources; do
   ln -s "Versions/Current/$item" "$framework/$item"
 done
 
-for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables; do
+for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more; do
   clang -fobjc-arc -Wall $archs -F "$out" "objc/examples/$name.m" \
     -framework Foundation -framework Metal -Wl,-rpath,@executable_path \
     -o "$out/${name}_openmetal"
