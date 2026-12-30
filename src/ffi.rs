@@ -54,6 +54,9 @@ macro_rules! free {
     )*};
 }
 
+mod metal4;
+pub use metal4::*;
+
 free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, om_function_free: Function,
       om_pipeline_free: ComputePipelineState, om_queue_free: CommandQueue, om_command_buffer_free: CommandBuffer,
       om_encoder_free: ComputeCommandEncoder, om_texture_free: Texture,

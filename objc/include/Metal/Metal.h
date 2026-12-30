@@ -191,6 +191,10 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 
 @protocol MTLTexture, MTLFunction, MTLBuffer;
 
+/// what a residency set holds: buffers and textures
+@protocol MTLAllocation <NSObject>
+@end
+
 @protocol MTLFence <NSObject>
 @end
 
@@ -429,13 +433,16 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
     MTLCommandBufferStatusError = 5,
 };
 
-@protocol MTLBuffer <NSObject>
+typedef uint64_t MTLGPUAddress;
+
+@protocol MTLBuffer <MTLAllocation>
+@property (readonly) MTLGPUAddress gpuAddress;
 @property (copy, nullable) NSString *label;
 @property (readonly) NSUInteger length;
 - (void *)contents;
 @end
 
-@protocol MTLTexture <NSObject>
+@protocol MTLTexture <MTLAllocation>
 @property (copy, nullable) NSString *label;
 @property (readonly) NSUInteger width;
 @property (readonly) NSUInteger height;
@@ -488,6 +495,7 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 
 @protocol MTLSharedEvent <MTLEvent>
 @property uint64_t signaledValue;
+- (BOOL)waitUntilSignaledValue:(uint64_t)value timeoutMS:(uint64_t)milliseconds;
 @end
 
 typedef NS_OPTIONS(NSUInteger, MTLRenderStages) {
@@ -599,7 +607,254 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (nullable id<MTLCommandBuffer>)commandBuffer;
 @end
 
+// ---------------------------------------------------------------- Metal 4
+
+typedef NS_OPTIONS(NSUInteger, MTLStages) {
+    MTLStageVertex = 1UL << 0,
+    MTLStageFragment = 1UL << 1,
+    MTLStageDispatch = 1UL << 27,
+    MTLStageBlit = 1UL << 28,
+};
+
+typedef NS_OPTIONS(NSUInteger, MTL4VisibilityOptions) {
+    MTL4VisibilityOptionNone = 0,
+    MTL4VisibilityOptionDevice = 1 << 0,
+};
+
+OM_CLASS(MTL4ArgumentTableDescriptor)
+@interface MTL4ArgumentTableDescriptor : NSObject
+@property NSUInteger maxBufferBindCount;
+@end
+
+@protocol MTL4ArgumentTable <NSObject>
+- (void)setAddress:(MTLGPUAddress)gpuAddress atIndex:(NSUInteger)bindingIndex;
+@end
+
+OM_CLASS(MTLResidencySetDescriptor)
+@interface MTLResidencySetDescriptor : NSObject
+@property NSUInteger initialCapacity;
+@end
+
+/// residency is recorded, not enforced
+@protocol MTLResidencySet <NSObject>
+- (void)addAllocation:(id<MTLAllocation>)allocation;
+- (void)removeAllocation:(id<MTLAllocation>)allocation;
+- (void)commit;
+@end
+
+@protocol MTL4CommandAllocator <NSObject>
+- (void)reset;
+@end
+
+typedef NS_ENUM(NSInteger, MTL4CounterHeapType) {
+    MTL4CounterHeapTypeInvalid = 0,
+    MTL4CounterHeapTypeTimestamp = 1,
+};
+
+typedef NS_ENUM(NSInteger, MTL4TimestampGranularity) {
+    MTL4TimestampGranularityRelaxed = 0,
+    MTL4TimestampGranularityPrecise = 1,
+};
+
+typedef struct {
+    MTLGPUAddress bufferAddress;
+    uint64_t length;
+} MTL4BufferRange;
+
+static inline MTL4BufferRange MTL4BufferRangeMake(MTLGPUAddress bufferAddress, uint64_t length) {
+    MTL4BufferRange r = {bufferAddress, length};
+    return r;
+}
+
+OM_CLASS(MTL4CounterHeapDescriptor)
+@interface MTL4CounterHeapDescriptor : NSObject
+@property MTL4CounterHeapType type;
+@property NSInteger count;
+@end
+
+@protocol MTL4CounterHeap <NSObject>
+@property (readonly) NSInteger count;
+- (void)invalidateCounterRange:(NSRange)range;
+- (nullable NSData *)resolveCounterRange:(NSRange)range;
+@end
+
+@protocol MTL4ComputeCommandEncoder <NSObject>
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state;
+- (void)setArgumentTable:(nullable id<MTL4ArgumentTable>)argumentTable;
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index;
+- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)dispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)dispatchThreadgroupsWithIndirectBuffer:(MTLGPUAddress)indirectBuffer threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+          sourceOffset:(NSUInteger)sourceOffset
+              toBuffer:(id<MTLBuffer>)destinationBuffer
+     destinationOffset:(NSUInteger)destinationOffset
+                  size:(NSUInteger)size;
+- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)destinationTexture;
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+          sourceOffset:(NSUInteger)sourceOffset
+     sourceBytesPerRow:(NSUInteger)sourceBytesPerRow
+   sourceBytesPerImage:(NSUInteger)sourceBytesPerImage
+            sourceSize:(MTLSize)sourceSize
+             toTexture:(id<MTLTexture>)destinationTexture
+      destinationSlice:(NSUInteger)destinationSlice
+      destinationLevel:(NSUInteger)destinationLevel
+     destinationOrigin:(MTLOrigin)destinationOrigin;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+              sourceSlice:(NSUInteger)sourceSlice
+              sourceLevel:(NSUInteger)sourceLevel
+             sourceOrigin:(MTLOrigin)sourceOrigin
+               sourceSize:(MTLSize)sourceSize
+                 toBuffer:(id<MTLBuffer>)destinationBuffer
+        destinationOffset:(NSUInteger)destinationOffset
+   destinationBytesPerRow:(NSUInteger)destinationBytesPerRow
+ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage;
+- (void)generateMipmapsForTexture:(id<MTLTexture>)texture;
+- (void)barrierAfterEncoderStages:(MTLStages)afterEncoderStages beforeEncoderStages:(MTLStages)beforeEncoderStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)barrierAfterStages:(MTLStages)afterStages beforeQueueStages:(MTLStages)beforeQueueStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)updateFence:(id<MTLFence>)fence afterEncoderStages:(MTLStages)afterEncoderStages;
+- (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)beforeEncoderStages;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+              sourceSlice:(NSUInteger)sourceSlice
+              sourceLevel:(NSUInteger)sourceLevel
+             sourceOrigin:(MTLOrigin)sourceOrigin
+               sourceSize:(MTLSize)sourceSize
+                toTexture:(id<MTLTexture>)destinationTexture
+         destinationSlice:(NSUInteger)destinationSlice
+         destinationLevel:(NSUInteger)destinationLevel
+        destinationOrigin:(MTLOrigin)destinationOrigin;
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel sliceCount:(NSUInteger)sliceCount levelCount:(NSUInteger)levelCount;
+- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity intoHeap:(id<MTL4CounterHeap>)counterHeap atIndex:(NSUInteger)index;
+- (void)endEncoding;
+@end
+
+OM_CLASS(MTL4RenderPassDescriptor)
+@interface MTL4RenderPassDescriptor : NSObject
+@property (readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
+@property (readonly) MTLRenderPassDepthAttachmentDescriptor *depthAttachment;
+@property (readonly) MTLRenderPassStencilAttachmentDescriptor *stencilAttachment;
+@property (strong, nullable) id<MTLBuffer> visibilityResultBuffer;
+@end
+
+@protocol MTL4RenderCommandEncoder <NSObject>
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state;
+- (void)setArgumentTable:(id<MTL4ArgumentTable>)argumentTable atStages:(MTLRenderStages)stages;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indexBuffer indexBufferLength:(NSUInteger)indexBufferLength;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indexBuffer indexBufferLength:(NSUInteger)indexBufferLength instanceCount:(NSUInteger)instanceCount;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(MTLGPUAddress)indirectBuffer;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indexBuffer indexBufferLength:(NSUInteger)indexBufferLength indirectBuffer:(MTLGPUAddress)indirectBuffer;
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)state;
+- (void)setCullMode:(MTLCullMode)cullMode;
+- (void)setFrontFacingWinding:(MTLWinding)winding;
+- (void)setViewport:(MTLViewport)viewport;
+- (void)setScissorRect:(MTLScissorRect)rect;
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha;
+- (void)setStencilReferenceValue:(uint32_t)value;
+- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back;
+- (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode;
+- (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode;
+- (void)setDepthBias:(float)depthBias slopeScale:(float)slopeScale clamp:(float)clamp;
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset;
+- (void)barrierAfterEncoderStages:(MTLStages)afterEncoderStages beforeEncoderStages:(MTLStages)beforeEncoderStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)barrierAfterStages:(MTLStages)afterStages beforeQueueStages:(MTLStages)beforeQueueStages visibilityOptions:(MTL4VisibilityOptions)visibilityOptions;
+- (void)updateFence:(id<MTLFence>)fence afterEncoderStages:(MTLStages)afterEncoderStages;
+- (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)beforeEncoderStages;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indexBuffer indexBufferLength:(NSUInteger)indexBufferLength instanceCount:(NSUInteger)instanceCount baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance;
+- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity afterStage:(MTLRenderStages)stage intoHeap:(id<MTL4CounterHeap>)counterHeap atIndex:(NSUInteger)index;
+- (void)endEncoding;
+@end
+
+OM_CLASS(MTL4CompilerDescriptor)
+@interface MTL4CompilerDescriptor : NSObject
+@end
+
+OM_CLASS(MTL4FunctionDescriptor)
+@interface MTL4FunctionDescriptor : NSObject
+@end
+
+OM_CLASS(MTL4LibraryFunctionDescriptor)
+@interface MTL4LibraryFunctionDescriptor : MTL4FunctionDescriptor
+@property (copy, nullable) NSString *name;
+@property (strong, nullable) id<MTLLibrary> library;
+@end
+
+OM_CLASS(MTL4ComputePipelineDescriptor)
+@interface MTL4ComputePipelineDescriptor : NSObject
+@property (strong, nullable) MTL4FunctionDescriptor *computeFunctionDescriptor;
+@end
+
+typedef NS_ENUM(NSInteger, MTL4BlendState) {
+    MTL4BlendStateDisabled = 0,
+    MTL4BlendStateEnabled = 1,
+};
+
+OM_CLASS(MTL4RenderPipelineColorAttachmentDescriptor)
+@interface MTL4RenderPipelineColorAttachmentDescriptor : NSObject
+@property MTLPixelFormat pixelFormat;
+@property MTL4BlendState blendingState;
+@property MTLBlendFactor sourceRGBBlendFactor;
+@property MTLBlendFactor destinationRGBBlendFactor;
+@property MTLBlendOperation rgbBlendOperation;
+@property MTLBlendFactor sourceAlphaBlendFactor;
+@property MTLBlendFactor destinationAlphaBlendFactor;
+@property MTLBlendOperation alphaBlendOperation;
+@property MTLColorWriteMask writeMask;
+@end
+
+OM_CLASS(MTL4RenderPipelineColorAttachmentDescriptorArray)
+@interface MTL4RenderPipelineColorAttachmentDescriptorArray : NSObject
+- (MTL4RenderPipelineColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)index;
+@end
+
+OM_CLASS(MTL4RenderPipelineDescriptor)
+@interface MTL4RenderPipelineDescriptor : NSObject
+@property (strong, nullable) MTL4FunctionDescriptor *vertexFunctionDescriptor;
+@property (strong, nullable) MTL4FunctionDescriptor *fragmentFunctionDescriptor;
+@property (readonly) MTL4RenderPipelineColorAttachmentDescriptorArray *colorAttachments;
+@property (strong, nullable) MTLVertexDescriptor *vertexDescriptor;
+@property NSUInteger rasterSampleCount;
+@end
+
+OM_CLASS(MTL4CompilerTaskOptions)
+@interface MTL4CompilerTaskOptions : NSObject
+@end
+
+/// compute pipelines only so far
+@protocol MTL4Compiler <NSObject>
+- (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor compilerTaskOptions:(nullable MTL4CompilerTaskOptions *)options error:(NSError **)error;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4RenderPipelineDescriptor *)descriptor compilerTaskOptions:(nullable MTL4CompilerTaskOptions *)options error:(NSError **)error;
+@end
+
+@protocol MTL4CommandBuffer <NSObject>
+- (nullable id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)descriptor;
+- (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator;
+- (nullable id<MTL4ComputeCommandEncoder>)computeCommandEncoder;
+- (void)writeTimestampIntoHeap:(id<MTL4CounterHeap>)counterHeap atIndex:(NSUInteger)index;
+- (void)resolveCounterHeap:(id<MTL4CounterHeap>)counterHeap withRange:(NSRange)range intoBuffer:(MTL4BufferRange)bufferRange waitFence:(nullable id<MTLFence>)fenceToWait updateFence:(nullable id<MTLFence>)fenceToUpdate;
+- (void)endCommandBuffer;
+@end
+
+@protocol MTL4CommandQueue <NSObject>
+- (void)commit:(const id<MTL4CommandBuffer> _Nonnull [_Nonnull])commandBuffers count:(NSUInteger)count;
+- (void)signalEvent:(id<MTLEvent>)event value:(uint64_t)value;
+- (void)waitForEvent:(id<MTLEvent>)event value:(uint64_t)value;
+- (void)addResidencySet:(id<MTLResidencySet>)residencySet;
+@end
+
 @protocol MTLDevice <NSObject>
+- (nullable id<MTL4CommandQueue>)newMTL4CommandQueue;
+- (nullable id<MTL4Compiler>)newCompilerWithDescriptor:(MTL4CompilerDescriptor *)descriptor error:(NSError **)error;
+- (nullable id<MTL4CommandAllocator>)newCommandAllocator;
+- (nullable id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor error:(NSError **)error;
+- (nullable id<MTL4CommandBuffer>)newCommandBuffer;
+- (nullable id<MTL4ArgumentTable>)newArgumentTableWithDescriptor:(MTL4ArgumentTableDescriptor *)descriptor error:(NSError **)error;
+- (nullable id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)descriptor error:(NSError **)error;
 @property (readonly) NSString *name;
 - (nullable id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options;
 - (nullable id<MTLBuffer>)newBufferWithBytes:(const void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options;

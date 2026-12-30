@@ -74,6 +74,68 @@ extern void *om_blit_new(const void *);
 extern bool om_blit_copy(void *, const void *, size_t, const void *, size_t, size_t);
 extern bool om_blit_fill(void *, const void *, size_t, size_t, uint8_t);
 extern void om_blit_end(void *);
+extern uint64_t om4_buffer_address(const void *);
+extern void *om4_queue_new(const void *);
+extern void om4_queue_free(void *);
+extern void *om4_allocator_new(const void *);
+extern void om4_allocator_free(void *);
+extern bool om4_allocator_reset(const void *);
+extern void *om4_command_buffer_new(const void *);
+extern void om4_command_buffer_free(void *);
+extern bool om4_command_buffer_begin(void *, const void *);
+extern bool om4_command_buffer_end(void *);
+extern bool om4_queue_commit(const void *, const void *, void *const *, size_t);
+extern void om4_queue_event(const void *, const void *, const void *, uint64_t, bool);
+extern bool om4_event_wait(const void *, uint64_t, uint64_t);
+extern void *om4_table_new(const void *, uint32_t);
+extern void om4_table_free(void *);
+extern bool om4_table_set_address(const void *, uint64_t, uint32_t);
+extern void *om4_encoder_new(void *);
+extern void om4_encoder_end(void *);
+extern void om4_encoder_set_pipeline(void *, const void *);
+extern void om4_encoder_set_table(void *, const void *);
+extern bool om4_encoder_set_threadgroup_memory(void *, size_t, uint32_t);
+extern bool om4_encoder_dispatch(void *, const uint64_t *, const uint64_t *, bool);
+extern bool om4_encoder_dispatch_indirect(void *, uint64_t, const uint64_t *);
+extern bool om4_encoder_copy(void *, const void *, size_t, const void *, size_t, size_t);
+extern bool om4_encoder_fill(void *, const void *, size_t, size_t, uint8_t);
+extern bool om4_encoder_barrier(void *, uint32_t, uint64_t, uint64_t);
+extern bool om4_encoder_buffer_to_texture(void *, const void *, size_t, size_t, const void *, const uint32_t *);
+extern bool om4_encoder_texture_to_buffer(void *, const void *, const uint32_t *, const void *, size_t, size_t);
+extern bool om4_encoder_texture(void *, const void *, const void *);
+extern bool om4_encoder_mipmaps(void *, const void *);
+extern void *om4_render_new(void *, const void *);
+extern void om4_render_end(void *);
+extern void om4_render_set_pipeline(void *, const void *);
+extern void om4_render_set_table(void *, const void *, uint64_t);
+extern bool om4_render_draw(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern bool om4_render_draw_indexed(void *, uint32_t, size_t, uint32_t, uint64_t, size_t, uint32_t, int32_t, uint32_t);
+extern bool om4_encoder_texture_region(void *, const void *, const uint32_t *, const void *, const uint32_t *);
+extern bool om4_encoder_texture_images(void *, const void *, const void *, const uint32_t *);
+extern bool om4_encoder_fence(void *, const void *, uint64_t, bool);
+extern bool om4_render_fence(void *, const void *, uint64_t, bool);
+extern void *om4_counter_heap_new(const void *, size_t);
+extern void om4_counter_heap_free(void *);
+extern bool om4_counter_heap_invalidate(const void *, size_t, size_t);
+extern bool om4_counter_heap_resolve(const void *, size_t, size_t, uint64_t *);
+extern bool om4_command_buffer_timestamp(void *, const void *, size_t);
+extern bool om4_command_buffer_resolve(void *, const void *, size_t, size_t, uint64_t);
+extern bool om4_encoder_timestamp(void *, const void *, size_t);
+extern bool om4_render_timestamp(void *, const void *, size_t);
+extern bool om4_render_draw_indirect(void *, uint32_t, uint64_t);
+extern bool om4_render_draw_indexed_indirect(void *, uint32_t, uint32_t, uint64_t, size_t, uint64_t);
+extern void om4_render_set_depth_state(void *, const void *);
+extern void om4_render_set_cull_mode(void *, uint32_t);
+extern void om4_render_set_winding(void *, uint32_t);
+extern void om4_render_set_viewport(void *, double, double, double, double, double, double);
+extern bool om4_render_set_scissor(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+extern void om4_render_set_blend_color(void *, float, float, float, float);
+extern void om4_render_set_stencil_reference(void *, uint32_t, uint32_t);
+extern void om4_render_set_fill_mode(void *, uint32_t);
+extern void om4_render_set_depth_clip(void *, uint32_t);
+extern void om4_render_set_depth_bias(void *, float, float, float);
+extern bool om4_render_set_visibility(void *, uint32_t, size_t);
+extern bool om4_render_barrier(void *, uint32_t, uint64_t, uint64_t);
 
 @implementation MTLTextureDescriptor
 + (MTLTextureDescriptor *)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pixelFormat
@@ -259,6 +321,17 @@ OM_ARRAY(MTLVertexBufferLayoutDescriptorArray, MTLVertexBufferLayoutDescriptor, 
 }
 @end
 
+@implementation MTL4RenderPassDescriptor
+- (instancetype)init {
+    if ((self = [super init])) {
+        _colorAttachments = [MTLRenderPassColorAttachmentDescriptorArray new];
+        _depthAttachment = [MTLRenderPassDepthAttachmentDescriptor new];
+        _stencilAttachment = [MTLRenderPassStencilAttachmentDescriptor new];
+    }
+    return self;
+}
+@end
+
 @implementation MTLRenderPassDescriptor
 + (MTLRenderPassDescriptor *)renderPassDescriptor { return [MTLRenderPassDescriptor new]; }
 - (instancetype)init {
@@ -271,6 +344,8 @@ OM_ARRAY(MTLVertexBufferLayoutDescriptorArray, MTLVertexBufferLayoutDescriptor, 
 }
 @end
 
+static NSMutableArray *OMPending(void);
+
 static NSError *OMError(void) {
     NSString *text = [NSString stringWithUTF8String:om_last_error()] ?: @"unknown error";
     return [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : text}];
@@ -279,6 +354,15 @@ static NSError *OMError(void) {
 // Wrong API use stops the program, as Metal's validation does.
 static void OMRequire(bool ok) {
     if (!ok) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: %s", om_last_error()];
+}
+
+// Buffers whose address was asked for. An argument table can reach any of them, so all are copied
+// into the core before Metal 4 work starts and back when it has run.
+static NSHashTable *OMAddressed(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSHashTable weakObjectsHashTable]; });
+    return table;
 }
 
 @interface OMBuffer : NSObject <MTLBuffer> {
@@ -292,6 +376,12 @@ static void OMRequire(bool ok) {
 @synthesize label = _label;
 - (NSUInteger)length { return _length; }
 - (void *)contents { return _contents; }
+- (MTLGPUAddress)gpuAddress {
+    @synchronized(OMPending()) {
+        [OMAddressed() addObject:self];
+    }
+    return om4_buffer_address(_core);
+}
 - (void)dealloc {
     om_buffer_free(_core);
     free(_contents);
@@ -708,6 +798,14 @@ static NSMutableArray *OMPending(void) {
     return pending;
 }
 
+static void OMPushAddressed(void) {
+    for (OMBuffer *b in OMAddressed()) OMRequire(om_buffer_write(b->_core, b->_contents, b->_length));
+}
+
+static void OMPullAddressed(void) {
+    for (OMBuffer *b in OMAddressed()) OMRequire(om_buffer_read(b->_core, b->_contents, b->_length));
+}
+
 // Bring back what has been written so far, and finish the command buffers that are done.
 static void OMSettle(void) {
     NSArray *all = [OMPending() copy];
@@ -730,34 +828,27 @@ static void OMSettle(void) {
 - (void)setSignaledValue:(uint64_t)value {
     @synchronized(OMPending()) {
         for (OMCommandBuffer *p in OMPending()) [p push];
+        OMPushAddressed();
         om_event_set_value(_core, value);
+        // let the GPU thread finish before copying back
+        om4_event_wait(_core, value, 0);
         OMSettle();
+        OMPullAddressed();
     }
+}
+- (BOOL)waitUntilSignaledValue:(uint64_t)value timeoutMS:(uint64_t)milliseconds {
+    BOOL reached = om4_event_wait(_core, value, milliseconds);
+    @synchronized(OMPending()) {
+        OMSettle();
+        OMPullAddressed();
+    }
+    return reached;
 }
 - (void)dealloc { om_event_free(_core); }
 @end
 
-@implementation OMCommandBuffer
-@synthesize label = _label;
-- (MTLCommandBufferStatus)status { return _status; }
-- (NSError *)error { return _error; }
-- (id<MTLComputeCommandEncoder>)computeCommandEncoder {
-    void *core = om_encoder_new(_core);
-    if (!core) return nil;
-    OMEncoder *e = [OMEncoder new];
-    e->_core = core;
-    e->_buffer = self;
-    return e;
-}
-- (id<MTLBlitCommandEncoder>)blitCommandEncoder {
-    void *core = om_blit_new(_core);
-    if (!core) return nil;
-    OMBlit *e = [OMBlit new];
-    e->_core = core;
-    e->_buffer = self;
-    return e;
-}
-- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor {
+// The attachments of a render pass, as the core's descriptor. The caller frees it.
+static void *OMMakePass(MTLRenderPassDescriptor *descriptor) {
     void *pass = om_pass_new();
     for (uint32_t i = 0; i < 8; i++) {
         MTLRenderPassColorAttachmentDescriptor *color = descriptor.colorAttachments[i];
@@ -782,6 +873,31 @@ static void OMSettle(void) {
         OMTexture *st = (OMTexture *)stencil.texture;
         om_pass_stencil(pass, st->_stencilCore ? st->_stencilCore : st->_core, stencil.loadAction == MTLLoadActionClear ? &clear : NULL);
     }
+    return pass;
+}
+
+@implementation OMCommandBuffer
+@synthesize label = _label;
+- (MTLCommandBufferStatus)status { return _status; }
+- (NSError *)error { return _error; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+    void *core = om_encoder_new(_core);
+    if (!core) return nil;
+    OMEncoder *e = [OMEncoder new];
+    e->_core = core;
+    e->_buffer = self;
+    return e;
+}
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder {
+    void *core = om_blit_new(_core);
+    if (!core) return nil;
+    OMBlit *e = [OMBlit new];
+    e->_core = core;
+    e->_buffer = self;
+    return e;
+}
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor {
+    void *pass = OMMakePass(descriptor);
     OMBuffer *visibility = (OMBuffer *)descriptor.visibilityResultBuffer;
     if (visibility) {
         om_pass_visibility(pass, visibility->_core);
@@ -880,12 +996,458 @@ static void OMSettle(void) {
 - (void)dealloc { om_queue_free(_core); }
 @end
 
+// ---------------------------------------------------------------- Metal 4 (compute)
+
+@implementation MTL4ArgumentTableDescriptor
+@end
+
+@implementation MTLResidencySetDescriptor
+@end
+
+@interface OMResidencySet : NSObject <MTLResidencySet> {
+  @public
+    NSMutableArray *_allocations;
+}
+@end
+@implementation OMResidencySet
+- (void)addAllocation:(id<MTLAllocation>)allocation {
+    if (![_allocations containsObject:allocation]) [_allocations addObject:allocation];
+}
+- (void)removeAllocation:(id<MTLAllocation>)allocation { [_allocations removeObject:allocation]; }
+- (void)commit {}
+@end
+
+@interface OM4ArgumentTable : NSObject <MTL4ArgumentTable> {
+  @public
+    void *_core;
+}
+@end
+@implementation OM4ArgumentTable
+- (void)setAddress:(MTLGPUAddress)address atIndex:(NSUInteger)index {
+    OMRequire(om4_table_set_address(_core, address, (uint32_t)index));
+}
+- (void)dealloc { om4_table_free(_core); }
+@end
+
+@interface OM4Allocator : NSObject <MTL4CommandAllocator> {
+  @public
+    void *_core;
+}
+@end
+@implementation OM4Allocator
+- (void)reset { OMRequire(om4_allocator_reset(_core)); }
+- (void)dealloc { om4_allocator_free(_core); }
+@end
+
+@class OM4Encoder;
+
+@interface OM4CommandBuffer : NSObject <MTL4CommandBuffer> {
+  @public
+    void *_core;
+    __weak id _encoder; // the last compute or render encoder
+}
+@end
+
+@implementation MTL4CounterHeapDescriptor
+@end
+
+@interface OM4CounterHeap : NSObject <MTL4CounterHeap> {
+  @public
+    void *_core;
+    NSInteger _count;
+}
+@end
+@implementation OM4CounterHeap
+- (NSInteger)count { return _count; }
+- (void)invalidateCounterRange:(NSRange)range { OMRequire(om4_counter_heap_invalidate(_core, range.location, range.length)); }
+- (NSData *)resolveCounterRange:(NSRange)range {
+    if (range.location > (NSUInteger)_count || range.length > (NSUInteger)_count - range.location) return nil;
+    NSMutableData *data = [NSMutableData dataWithLength:range.length * sizeof(uint64_t)];
+    if (range.length) OMRequire(om4_counter_heap_resolve(_core, range.location, range.length, data.mutableBytes));
+    return data;
+}
+- (void)dealloc { om4_counter_heap_free(_core); }
+@end
+
+@interface OM4Encoder : NSObject <MTL4ComputeCommandEncoder> {
+  @public
+    void *_core;
+    OM4CommandBuffer *_buffer;
+}
+@end
+@implementation OM4Encoder
+- (bool)isOpen { return _core != NULL; }
+- (void *)open {
+    if (!_core) [NSException raise:NSInternalInconsistencyException format:@"OpenMetal: the encoder has ended"];
+    return _core;
+}
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
+    om4_encoder_set_pipeline([self open], ((OMPipeline *)state)->_core);
+}
+- (void)setArgumentTable:(id<MTL4ArgumentTable>)table {
+    if (table) om4_encoder_set_table([self open], ((OM4ArgumentTable *)table)->_core);
+}
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
+    OMRequire(om4_encoder_set_threadgroup_memory([self open], length, (uint32_t)index));
+}
+- (void)dispatch:(MTLSize)grid group:(MTLSize)group inThreadgroups:(bool)inThreadgroups {
+    uint64_t a[3] = {grid.width, grid.height, grid.depth};
+    uint64_t b[3] = {group.width, group.height, group.depth};
+    OMRequire(om4_encoder_dispatch([self open], a, b, inThreadgroups));
+}
+- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)group {
+    [self dispatch:threads group:group inThreadgroups:false];
+}
+- (void)dispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)group {
+    [self dispatch:threadgroups group:group inThreadgroups:true];
+}
+- (void)dispatchThreadgroupsWithIndirectBuffer:(MTLGPUAddress)arguments threadsPerThreadgroup:(MTLSize)group {
+    uint64_t b[3] = {group.width, group.height, group.depth};
+    OMRequire(om4_encoder_dispatch_indirect([self open], arguments, b));
+}
+// The buffers of a copy or fill need no address, so they are tracked like addressed ones.
+- (void)track:(OMBuffer *)buffer {
+    @synchronized(OMPending()) {
+        [OMAddressed() addObject:buffer];
+    }
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)source sourceOffset:(NSUInteger)sourceOffset toBuffer:(id<MTLBuffer>)destination destinationOffset:(NSUInteger)destinationOffset size:(NSUInteger)size {
+    OMBuffer *s = (OMBuffer *)source, *d = (OMBuffer *)destination;
+    OMRequire(om4_encoder_copy([self open], s->_core, sourceOffset, d->_core, destinationOffset, size));
+    [self track:s];
+    [self track:d];
+}
+- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om4_encoder_fill([self open], b->_core, range.location, range.length, value));
+    [self track:b];
+}
+- (void)copyFromTexture:(id<MTLTexture>)source toTexture:(id<MTLTexture>)destination {
+    OMRequire(om4_encoder_texture([self open], ((OMTexture *)source)->_core, ((OMTexture *)destination)->_core));
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)source sourceOffset:(NSUInteger)sourceOffset sourceBytesPerRow:(NSUInteger)bytesPerRow sourceBytesPerImage:(NSUInteger)bytesPerImage sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin {
+    OMBuffer *s = (OMBuffer *)source;
+    uint32_t region[6] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level, (uint32_t)slice};
+    OMRequire(om4_encoder_buffer_to_texture([self open], s->_core, sourceOffset, bytesPerRow, ((OMTexture *)destination)->_core, region));
+    [self track:s];
+}
+- (void)copyFromTexture:(id<MTLTexture>)source sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)origin sourceSize:(MTLSize)size toBuffer:(id<MTLBuffer>)destination destinationOffset:(NSUInteger)destinationOffset destinationBytesPerRow:(NSUInteger)bytesPerRow destinationBytesPerImage:(NSUInteger)bytesPerImage {
+    OMBuffer *d = (OMBuffer *)destination;
+    uint32_t region[6] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level, (uint32_t)slice};
+    OMRequire(om4_encoder_texture_to_buffer([self open], ((OMTexture *)source)->_core, region, d->_core, destinationOffset, bytesPerRow));
+    [self track:d];
+}
+- (void)copyFromTexture:(id<MTLTexture>)source sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)origin sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)toSlice destinationLevel:(NSUInteger)toLevel destinationOrigin:(MTLOrigin)toOrigin {
+    uint32_t region[6] = {(uint32_t)origin.x, (uint32_t)origin.y, (uint32_t)size.width, (uint32_t)size.height, (uint32_t)level, (uint32_t)slice};
+    uint32_t to[4] = {(uint32_t)toSlice, (uint32_t)toLevel, (uint32_t)toOrigin.x, (uint32_t)toOrigin.y};
+    OMRequire(om4_encoder_texture_region([self open], ((OMTexture *)source)->_core, region, ((OMTexture *)destination)->_core, to));
+}
+- (void)copyFromTexture:(id<MTLTexture>)source sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)toSlice destinationLevel:(NSUInteger)toLevel sliceCount:(NSUInteger)slices levelCount:(NSUInteger)levels {
+    uint32_t at[6] = {(uint32_t)slice, (uint32_t)level, (uint32_t)toSlice, (uint32_t)toLevel, (uint32_t)slices, (uint32_t)levels};
+    OMRequire(om4_encoder_texture_images([self open], ((OMTexture *)source)->_core, ((OMTexture *)destination)->_core, at));
+}
+- (void)updateFence:(id<MTLFence>)fence afterEncoderStages:(MTLStages)stages {
+    OMRequire(om4_encoder_fence([self open], ((OMFence *)fence)->_core, stages, false));
+}
+- (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)stages {
+    OMRequire(om4_encoder_fence([self open], ((OMFence *)fence)->_core, stages, true));
+}
+- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity intoHeap:(id<MTL4CounterHeap>)heap atIndex:(NSUInteger)index {
+    OMRequire(om4_encoder_timestamp([self open], ((OM4CounterHeap *)heap)->_core, index));
+}
+- (void)generateMipmapsForTexture:(id<MTLTexture>)texture {
+    OMRequire(om4_encoder_mipmaps([self open], ((OMTexture *)texture)->_core));
+}
+- (void)barrierAfterEncoderStages:(MTLStages)after beforeEncoderStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_encoder_barrier([self open], 0, after, before));
+}
+- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_encoder_barrier([self open], 1, after, before));
+}
+- (void)barrierAfterStages:(MTLStages)after beforeQueueStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_encoder_barrier([self open], 2, after, before));
+}
+- (void)endEncoding {
+    if (_core) om4_encoder_end(_core);
+    _core = NULL;
+}
+- (void)dealloc { [self endEncoding]; }
+@end
+
+@interface OM4Render : NSObject <MTL4RenderCommandEncoder> {
+  @public
+    void *_core;
+    OM4CommandBuffer *_buffer;
+}
+@end
+@implementation OM4Render
+- (bool)isOpen { return _core != NULL; }
+- (void *)open {
+    if (!_core) [NSException raise:NSInternalInconsistencyException format:@"OpenMetal: the encoder has ended"];
+    return _core;
+}
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
+    om4_render_set_pipeline([self open], ((OMRenderPipeline *)state)->_core);
+}
+- (void)setArgumentTable:(id<MTL4ArgumentTable>)table atStages:(MTLRenderStages)stages {
+    if (table) om4_render_set_table([self open], ((OM4ArgumentTable *)table)->_core, stages);
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance {
+    OMRequire(om4_render_draw([self open], (uint32_t)type, (uint32_t)start, (uint32_t)count, (uint32_t)instances, (uint32_t)baseInstance));
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count instanceCount:(NSUInteger)instances {
+    [self drawPrimitives:type vertexStart:start vertexCount:count instanceCount:instances baseInstance:0];
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count {
+    [self drawPrimitives:type vertexStart:start vertexCount:count instanceCount:1 baseInstance:0];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indices indexBufferLength:(NSUInteger)length instanceCount:(NSUInteger)instances baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance {
+    OMRequire(om4_render_draw_indexed([self open], (uint32_t)type, count, (uint32_t)indexType, indices, length, (uint32_t)instances, (int32_t)baseVertex, (uint32_t)baseInstance));
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indices indexBufferLength:(NSUInteger)length instanceCount:(NSUInteger)instances {
+    [self drawIndexedPrimitives:type indexCount:count indexType:indexType indexBuffer:indices indexBufferLength:length instanceCount:instances baseVertex:0 baseInstance:0];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indices indexBufferLength:(NSUInteger)length {
+    [self drawIndexedPrimitives:type indexCount:count indexType:indexType indexBuffer:indices indexBufferLength:length instanceCount:1 baseVertex:0 baseInstance:0];
+}
+- (void)updateFence:(id<MTLFence>)fence afterEncoderStages:(MTLStages)stages {
+    OMRequire(om4_render_fence([self open], ((OMFence *)fence)->_core, stages, false));
+}
+- (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)stages {
+    OMRequire(om4_render_fence([self open], ((OMFence *)fence)->_core, stages, true));
+}
+- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity afterStage:(MTLRenderStages)stage intoHeap:(id<MTL4CounterHeap>)heap atIndex:(NSUInteger)index {
+    OMRequire(om4_render_timestamp([self open], ((OM4CounterHeap *)heap)->_core, index));
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type indirectBuffer:(MTLGPUAddress)arguments {
+    OMRequire(om4_render_draw_indirect([self open], (uint32_t)type, arguments));
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexType:(MTLIndexType)indexType indexBuffer:(MTLGPUAddress)indices indexBufferLength:(NSUInteger)length indirectBuffer:(MTLGPUAddress)arguments {
+    OMRequire(om4_render_draw_indexed_indirect([self open], (uint32_t)type, (uint32_t)indexType, indices, length, arguments));
+}
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)state { om4_render_set_depth_state([self open], ((OMDepthState *)state)->_core); }
+- (void)setCullMode:(MTLCullMode)mode { om4_render_set_cull_mode([self open], (uint32_t)mode); }
+- (void)setFrontFacingWinding:(MTLWinding)winding { om4_render_set_winding([self open], (uint32_t)winding); }
+- (void)setViewport:(MTLViewport)v { om4_render_set_viewport([self open], v.originX, v.originY, v.width, v.height, v.znear, v.zfar); }
+- (void)setScissorRect:(MTLScissorRect)r {
+    OMRequire(om4_render_set_scissor([self open], (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.width, (uint32_t)r.height));
+}
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha { om4_render_set_blend_color([self open], red, green, blue, alpha); }
+- (void)setStencilReferenceValue:(uint32_t)value { om4_render_set_stencil_reference([self open], value, value); }
+- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back { om4_render_set_stencil_reference([self open], front, back); }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { om4_render_set_fill_mode([self open], (uint32_t)mode); }
+- (void)setDepthClipMode:(MTLDepthClipMode)mode { om4_render_set_depth_clip([self open], (uint32_t)mode); }
+- (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp { om4_render_set_depth_bias([self open], bias, slope, clamp); }
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
+    OMRequire(om4_render_set_visibility([self open], (uint32_t)mode, offset));
+}
+- (void)barrierAfterEncoderStages:(MTLStages)after beforeEncoderStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_render_barrier([self open], 0, after, before));
+}
+- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_render_barrier([self open], 1, after, before));
+}
+- (void)barrierAfterStages:(MTLStages)after beforeQueueStages:(MTLStages)before visibilityOptions:(MTL4VisibilityOptions)options {
+    OMRequire(om4_render_barrier([self open], 2, after, before));
+}
+- (void)endEncoding {
+    if (_core) om4_render_end(_core);
+    _core = NULL;
+}
+- (void)dealloc { [self endEncoding]; }
+@end
+
+@implementation MTL4CompilerDescriptor
+@end
+@implementation MTL4FunctionDescriptor
+@end
+@implementation MTL4LibraryFunctionDescriptor
+@end
+@implementation MTL4ComputePipelineDescriptor
+@end
+@implementation MTL4CompilerTaskOptions
+@end
+
+@implementation MTL4RenderPipelineColorAttachmentDescriptor
+- (instancetype)init {
+    if ((self = [super init])) {
+        _sourceRGBBlendFactor = MTLBlendFactorOne;
+        _sourceAlphaBlendFactor = MTLBlendFactorOne;
+        _writeMask = MTLColorWriteMaskAll;
+    }
+    return self;
+}
+@end
+
+OM_ARRAY(MTL4RenderPipelineColorAttachmentDescriptorArray, MTL4RenderPipelineColorAttachmentDescriptor, 8)
+
+@implementation MTL4RenderPipelineDescriptor
+- (instancetype)init {
+    if ((self = [super init])) {
+        _colorAttachments = [MTL4RenderPipelineColorAttachmentDescriptorArray new];
+        _rasterSampleCount = 1;
+    }
+    return self;
+}
+@end
+
+static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
+    MTL4LibraryFunctionDescriptor *d = (MTL4LibraryFunctionDescriptor *)descriptor;
+    return d.name ? [d.library newFunctionWithName:(NSString *)d.name] : nil;
+}
+
+@interface OM4Compiler : NSObject <MTL4Compiler> {
+  @public
+    id<MTLDevice> _device;
+}
+@end
+@implementation OM4Compiler
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4RenderPipelineDescriptor *)descriptor compilerTaskOptions:(MTL4CompilerTaskOptions *)options error:(NSError **)error {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = OMNamedFunction(descriptor.vertexFunctionDescriptor);
+    d.fragmentFunction = OMNamedFunction(descriptor.fragmentFunctionDescriptor);
+    d.vertexDescriptor = descriptor.vertexDescriptor;
+    d.rasterSampleCount = descriptor.rasterSampleCount;
+    for (NSUInteger i = 0; i < 8; i++) {
+        MTL4RenderPipelineColorAttachmentDescriptor *from = descriptor.colorAttachments[i];
+        MTLRenderPipelineColorAttachmentDescriptor *to = d.colorAttachments[i];
+        to.pixelFormat = from.pixelFormat;
+        to.blendingEnabled = from.blendingState == MTL4BlendStateEnabled;
+        to.sourceRGBBlendFactor = from.sourceRGBBlendFactor;
+        to.destinationRGBBlendFactor = from.destinationRGBBlendFactor;
+        to.rgbBlendOperation = from.rgbBlendOperation;
+        to.sourceAlphaBlendFactor = from.sourceAlphaBlendFactor;
+        to.destinationAlphaBlendFactor = from.destinationAlphaBlendFactor;
+        to.alphaBlendOperation = from.alphaBlendOperation;
+        to.writeMask = from.writeMask;
+    }
+    return [_device newRenderPipelineStateWithDescriptor:d error:error];
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor compilerTaskOptions:(MTL4CompilerTaskOptions *)options error:(NSError **)error {
+    MTL4LibraryFunctionDescriptor *d = (MTL4LibraryFunctionDescriptor *)descriptor.computeFunctionDescriptor;
+    id<MTLFunction> function = d.name ? [d.library newFunctionWithName:(NSString *)d.name] : nil;
+    if (!function) {
+        if (error) *error = [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : @"the descriptor names no function"}];
+        return nil;
+    }
+    return [_device newComputePipelineStateWithFunction:function error:error];
+}
+@end
+
+@implementation OM4CommandBuffer
+- (void)writeTimestampIntoHeap:(id<MTL4CounterHeap>)heap atIndex:(NSUInteger)index {
+    [self requireNoEncoder];
+    OMRequire(om4_command_buffer_timestamp(_core, ((OM4CounterHeap *)heap)->_core, index));
+}
+- (void)resolveCounterHeap:(id<MTL4CounterHeap>)heap withRange:(NSRange)range intoBuffer:(MTL4BufferRange)into waitFence:(id<MTLFence>)wait updateFence:(id<MTLFence>)update {
+    [self requireNoEncoder];
+    if (wait || update) [NSException raise:NSInvalidArgumentException format:@"OpenMetal: fences are not supported when resolving a counter heap"];
+    if (range.length > into.length / sizeof(uint64_t)) [NSException raise:NSRangeException format:@"OpenMetal: the results do not fit in the buffer range"];
+    OMRequire(om4_command_buffer_resolve(_core, ((OM4CounterHeap *)heap)->_core, range.location, range.length, into.bufferAddress));
+}
+- (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)descriptor {
+    [self requireNoEncoder];
+    // the two pass descriptors have the same properties
+    void *pass = OMMakePass((MTLRenderPassDescriptor *)(id)descriptor);
+    OMBuffer *visibility = (OMBuffer *)descriptor.visibilityResultBuffer;
+    if (visibility) {
+        om_pass_visibility(pass, visibility->_core);
+        @synchronized(OMPending()) {
+            [OMAddressed() addObject:visibility];
+        }
+    }
+    void *core = om4_render_new(_core, pass);
+    om_pass_free(pass);
+    if (!core) return nil;
+    OM4Render *e = [OM4Render new];
+    e->_core = core;
+    e->_buffer = self;
+    _encoder = e;
+    return e;
+}
+- (void)requireNoEncoder {
+    id open = _encoder;
+    if (open && [open isOpen]) [NSException raise:NSInternalInconsistencyException format:@"OpenMetal: end the encoder first"];
+}
+- (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator {
+    [self requireNoEncoder];
+    OMRequire(om4_command_buffer_begin(_core, ((OM4Allocator *)allocator)->_core));
+}
+- (id<MTL4ComputeCommandEncoder>)computeCommandEncoder {
+    [self requireNoEncoder];
+    void *core = om4_encoder_new(_core);
+    if (!core) return nil;
+    OM4Encoder *e = [OM4Encoder new];
+    e->_core = core;
+    e->_buffer = self;
+    _encoder = e;
+    return e;
+}
+- (void)endCommandBuffer {
+    [self requireNoEncoder];
+    OMRequire(om4_command_buffer_end(_core));
+}
+- (void)dealloc { om4_command_buffer_free(_core); }
+@end
+
+@interface OM4Queue : NSObject <MTL4CommandQueue> {
+  @public
+    id<MTLDevice> _device;
+    void *_deviceCore;
+    void *_core;
+    NSMutableArray *_residency;
+}
+@end
+@implementation OM4Queue
+- (void)commit:(const id<MTL4CommandBuffer> _Nonnull [_Nonnull])buffers count:(NSUInteger)count {
+    NSMutableData *list = [NSMutableData dataWithLength:MAX(count, (NSUInteger)1) * sizeof(void *)];
+    void **cores = list.mutableBytes;
+    for (NSUInteger i = 0; i < count; i++) cores[i] = ((OM4CommandBuffer *)buffers[i])->_core;
+    @synchronized(OMPending()) {
+        for (OMCommandBuffer *p in OMPending()) [p push];
+        OMPushAddressed();
+        OMRequire(om4_queue_commit(_deviceCore, _core, cores, count));
+        OMSettle();
+        OMPullAddressed();
+    }
+}
+- (void)event:(id<MTLEvent>)event value:(uint64_t)value wait:(bool)wait {
+    @synchronized(OMPending()) {
+        for (OMCommandBuffer *p in OMPending()) [p push];
+        OMPushAddressed();
+        om4_queue_event(_deviceCore, _core, ((OMEvent *)event)->_core, value, wait);
+        OMSettle();
+        OMPullAddressed();
+    }
+}
+- (void)signalEvent:(id<MTLEvent>)event value:(uint64_t)value { [self event:event value:value wait:false]; }
+- (void)waitForEvent:(id<MTLEvent>)event value:(uint64_t)value { [self event:event value:value wait:true]; }
+- (void)addResidencySet:(id<MTLResidencySet>)set { [_residency addObject:set]; }
+- (void)dealloc { om4_queue_free(_core); }
+@end
+
 @interface OMDevice : NSObject <MTLDevice> {
   @public
     void *_core;
 }
 @end
 @implementation OMDevice
+- (id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor error:(NSError **)error {
+    void *core = descriptor.type == MTL4CounterHeapTypeTimestamp && descriptor.count > 0 ? om4_counter_heap_new(_core, descriptor.count) : NULL;
+    if (!core) {
+        if (error) *error = [NSError errorWithDomain:@"OpenMetal" code:1 userInfo:@{NSLocalizedDescriptionKey : @"only timestamp heaps of 1 to 4096 entries are supported"}];
+        return nil;
+    }
+    OM4CounterHeap *h = [OM4CounterHeap new];
+    h->_core = core;
+    h->_count = descriptor.count;
+    return h;
+}
+- (id<MTL4Compiler>)newCompilerWithDescriptor:(MTL4CompilerDescriptor *)descriptor error:(NSError **)error {
+    OM4Compiler *c = [OM4Compiler new];
+    c->_device = self;
+    return c;
+}
 - (NSString *)name { return @"OpenMetal CPU"; }
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
     if (options != MTLResourceStorageModeShared) return nil;
@@ -1040,6 +1602,39 @@ static void OMSettle(void) {
     q->_core = om_queue_new(_core);
     q->_device = self;
     return q;
+}
+- (id<MTL4CommandQueue>)newMTL4CommandQueue {
+    OM4Queue *q = [OM4Queue new];
+    q->_device = self;
+    q->_deviceCore = _core;
+    q->_core = om4_queue_new(_core);
+    q->_residency = [NSMutableArray array];
+    return q;
+}
+- (id<MTL4CommandAllocator>)newCommandAllocator {
+    OM4Allocator *a = [OM4Allocator new];
+    a->_core = om4_allocator_new(_core);
+    return a;
+}
+- (id<MTL4CommandBuffer>)newCommandBuffer {
+    OM4CommandBuffer *c = [OM4CommandBuffer new];
+    c->_core = om4_command_buffer_new(_core);
+    return c;
+}
+- (id<MTL4ArgumentTable>)newArgumentTableWithDescriptor:(MTL4ArgumentTableDescriptor *)descriptor error:(NSError **)error {
+    void *core = om4_table_new(_core, (uint32_t)descriptor.maxBufferBindCount);
+    if (!core) {
+        if (error) *error = OMError();
+        return nil;
+    }
+    OM4ArgumentTable *t = [OM4ArgumentTable new];
+    t->_core = core;
+    return t;
+}
+- (id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)descriptor error:(NSError **)error {
+    OMResidencySet *s = [OMResidencySet new];
+    s->_allocations = [NSMutableArray array];
+    return s;
 }
 - (void)dealloc { om_device_free(_core); }
 @end

@@ -22,7 +22,7 @@ Steps are in order. No dates are promised.
 
 ## Next
 
-1. **Metal 4 in `Metal.h`** (Objective-C).
+1. **Compare with Apple:** get the `Metal API` workflow to pass with the new Metal 4 calls.
 
 ## Later
 
@@ -36,8 +36,9 @@ Steps are in order. No dates are promised.
 
 ## To verify
 
-- The missing-barrier check for textures and render passes, `MTL4Compiler` and counter heaps
-  (`tests/metal4_compiler.rs`) have been written but not yet compiled or run.
+- The newest Objective-C calls (render pipelines from `MTL4Compiler`, base vertex and instance
+  draws, regioned texture copies, fences and counter heaps) have not been compiled or run.
+  Counter heaps and timestamps are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.
 
