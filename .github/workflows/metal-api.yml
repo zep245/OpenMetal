@@ -16,9 +16,12 @@ jobs:
           mkdir -p out
           # this sample has no compiled copy in the repository, so compile it here
           xcrun -sdk macosx metal samples/30_fragment_bytes.metal -o out/30_fragment_bytes.metallib
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          UNIVERSAL=1 sh objc/build.sh
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more; do
+          rustup target add x86_64-apple-darwin
+          # our programs are x86-64, so an Apple Silicon runner needs Rosetta
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          sh objc/build.sh
+          [ "$(lipo -archs out/Metal.framework/Versions/A/Metal)" = x86_64 ]
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
             "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
@@ -30,20 +33,9 @@ jobs:
             fi
           done
 
-      # under Rosetta, so this is not the same as a run on an Intel Mac
-      - name: Run the x86-64 half
-        run: |
-          lipo -info out/Metal.framework/Versions/A/Metal | grep -q x86_64
-          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more; do
-            arch -x86_64 "out/${name}_openmetal" > "out/$name.x86.txt" 2> "out/$name.x86.stderr.txt" || { cat "out/$name.x86.stderr.txt"; exit 1; }
-            diff "out/$name.openmetal.txt" "out/$name.x86.txt"
-            echo "$name: same output on x86-64."
-          done
-
       - name: Build and run with Apple's Metal
         run: |
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
             extra=""
             # CAMetalLayer is QuartzCore's on Apple's side
             if [ "$name" = drawables ]; then extra="-framework QuartzCore"; fi
@@ -67,9 +59,10 @@ jobs:
           APPLE_CLASS_NAMES=1 sh objc/build.sh out/swap
           system=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
           failed=""
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines classic_more; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines classic_more indirect_commands; do
             program="out/${name}_swapped"
-            cp "out/${name}_apple" "$program"
+            extra=""
+            clang -arch x86_64 -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal $extra -o "$program"
             install_name_tool -change "$system" @rpath/Metal.framework/Versions/A/Metal \
               -add_rpath @executable_path/swap "$program"
             codesign -f -s - "$program"

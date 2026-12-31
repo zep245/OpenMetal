@@ -58,6 +58,7 @@ mod metal4;
 pub use metal4::*;
 mod layer;
 mod classic;
+mod icb;
 pub use layer::*;
 
 free!(om_device_free: Device, om_buffer_free: Buffer, om_library_free: Library, om_function_free: Function,

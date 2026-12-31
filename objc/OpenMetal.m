@@ -43,6 +43,31 @@ extern bool om_render_set_vertex_sampler(void *, const void *, uint32_t);
 extern size_t om_library_function_count(const void *);
 extern void om_library_function_name(const void *, size_t, char *, size_t);
 extern uint32_t om_function_type(const void *);
+extern void *om_icb_new(const void *, uint64_t, uint32_t, const uint32_t *, size_t);
+extern void om_icb_free(void *);
+extern size_t om_icb_size(const void *);
+extern bool om_icb_reset(const void *, size_t, size_t);
+extern void *om_icb_compute(const void *, size_t);
+extern void *om_icb_render(const void *, size_t);
+extern void om_icb_compute_free(void *);
+extern void om_icb_render_free(void *);
+extern bool om_icb_compute_pipeline(void *, const void *);
+extern bool om_icb_compute_buffer(void *, const void *, size_t, uint32_t);
+extern bool om_icb_compute_memory(void *, size_t, uint32_t);
+extern bool om_icb_compute_dispatch(void *, const uint64_t *, bool);
+extern void om_icb_compute_reset(void *);
+extern bool om_icb_render_pipeline(void *, const void *);
+extern bool om_icb_render_buffer(void *, const void *, size_t, uint32_t, bool);
+extern bool om_icb_render_draw(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern bool om_icb_render_draw_indexed(void *, uint32_t, size_t, uint32_t, const void *, size_t, uint32_t, int32_t, uint32_t);
+extern void om_icb_render_reset(void *);
+extern bool om_encoder_execute(void *, const void *, size_t, size_t);
+extern bool om_encoder_execute_indirect(void *, const void *, const void *, size_t);
+extern bool om_render_execute(void *, const void *, size_t, size_t);
+extern bool om_render_execute_indirect(void *, const void *, const void *, size_t);
+extern bool om_blit_reset_commands(void *, const void *, size_t, size_t);
+extern bool om_blit_copy_commands(void *, const void *, size_t, size_t, const void *, size_t);
+extern bool om_blit_optimize_commands(void *, const void *, size_t, size_t);
 extern uint32_t om_command_buffer_state(const void *);
 extern void *om_encoder_new(const void *);
 extern void om_encoder_set_pipeline(void *, const void *);
@@ -624,6 +649,101 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 - (void)push;
 @end
 
+@implementation MTLComputePipelineDescriptor
+@end
+@implementation MTLIndirectCommandBufferDescriptor
+@end
+
+@interface OMICB : NSObject <MTLIndirectCommandBuffer> {
+  @public
+    void *_core;
+    // the buffers that commands name; their contents go along when the commands run
+    NSMutableSet<OMBuffer *> *_used;
+}
+@end
+
+@interface OMICompute : NSObject <MTLIndirectComputeCommand> {
+  @public
+    void *_core;
+    OMICB *_owner;
+}
+@end
+@implementation OMICompute
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline { OMRequire(om_icb_compute_pipeline(_core, ((OMPipeline *)pipeline)->_core)); }
+- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_icb_compute_buffer(_core, b->_core, offset, (uint32_t)index));
+    [_owner->_used addObject:b];
+}
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { OMRequire(om_icb_compute_memory(_core, length, (uint32_t)index)); }
+- (void)concurrentDispatchThreadgroups:(MTLSize)grid threadsPerThreadgroup:(MTLSize)group {
+    uint64_t sizes[6] = {grid.width, grid.height, grid.depth, group.width, group.height, group.depth};
+    OMRequire(om_icb_compute_dispatch(_core, sizes, false));
+}
+- (void)concurrentDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)group {
+    uint64_t sizes[6] = {grid.width, grid.height, grid.depth, group.width, group.height, group.depth};
+    OMRequire(om_icb_compute_dispatch(_core, sizes, true));
+}
+// commands run one after another, so every command already waits for the one before
+- (void)setBarrier {}
+- (void)clearBarrier {}
+- (void)reset { om_icb_compute_reset(_core); }
+- (void)dealloc { om_icb_compute_free(_core); }
+@end
+
+@interface OMIRender : NSObject <MTLIndirectRenderCommand> {
+  @public
+    void *_core;
+    OMICB *_owner;
+}
+@end
+@implementation OMIRender
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline { OMRequire(om_icb_render_pipeline(_core, ((OMRenderPipeline *)pipeline)->_core)); }
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_icb_render_buffer(_core, b->_core, offset, (uint32_t)index, false));
+    [_owner->_used addObject:b];
+}
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    OMBuffer *b = (OMBuffer *)buffer;
+    OMRequire(om_icb_render_buffer(_core, b->_core, offset, (uint32_t)index, true));
+    [_owner->_used addObject:b];
+}
+- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance {
+    OMRequire(om_icb_render_draw(_core, (uint32_t)type, (uint32_t)start, (uint32_t)count, (uint32_t)instances, (uint32_t)baseInstance));
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indices indexBufferOffset:(NSUInteger)offset instanceCount:(NSUInteger)instances baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance {
+    OMBuffer *i = (OMBuffer *)indices;
+    OMRequire(om_icb_render_draw_indexed(_core, (uint32_t)type, count, (uint32_t)indexType, i->_core, offset, (uint32_t)instances, (int32_t)baseVertex, (uint32_t)baseInstance));
+    [_owner->_used addObject:i];
+}
+- (void)reset { om_icb_render_reset(_core); }
+- (void)dealloc { om_icb_render_free(_core); }
+@end
+
+@implementation OMICB
+@synthesize label = _label;
+- (NSUInteger)size { return om_icb_size(_core); }
+- (void)resetWithRange:(NSRange)range { OMRequire(om_icb_reset(_core, range.location, range.length)); }
+- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index {
+    void *core = om_icb_compute(_core, index);
+    OMRequire(core != NULL);
+    OMICompute *c = [OMICompute new];
+    c->_core = core;
+    c->_owner = self;
+    return c;
+}
+- (id<MTLIndirectRenderCommand>)indirectRenderCommandAtIndex:(NSUInteger)index {
+    void *core = om_icb_render(_core, index);
+    OMRequire(core != NULL);
+    OMIRender *c = [OMIRender new];
+    c->_core = core;
+    c->_owner = self;
+    return c;
+}
+- (void)dealloc { om_icb_free(_core); }
+@end
+
 @interface OMEncoder : NSObject <MTLComputeCommandEncoder> {
   @public
     void *_core;
@@ -632,6 +752,21 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMEncoder
 @synthesize label = _label;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    OMICB *i = (OMICB *)commands;
+    OMRequire(om_encoder_execute(_core, i->_core, range.location, range.length));
+    [_buffer->_used unionSet:i->_used];
+}
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(id<MTLBuffer>)range indirectBufferOffset:(NSUInteger)offset {
+    OMICB *i = (OMICB *)commands;
+    OMBuffer *r = (OMBuffer *)range;
+    OMRequire(om_encoder_execute_indirect(_core, i->_core, r->_core, offset));
+    [_buffer->_used unionSet:i->_used];
+    [_buffer->_used addObject:r];
+}
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage {
+    if ([resource isKindOfClass:[OMBuffer class]]) [_buffer->_used addObject:(OMBuffer *)resource];
+}
 - (void)insertDebugSignpost:(NSString *)string {}
 - (void)pushDebugGroup:(NSString *)string {}
 - (void)popDebugGroup {}
@@ -690,6 +825,17 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMBlit
 @synthesize label = _label;
+- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    OMRequire(om_blit_reset_commands(_core, ((OMICB *)commands)->_core, range.location, range.length));
+}
+- (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)source sourceRange:(NSRange)range destination:(id<MTLIndirectCommandBuffer>)destination destinationIndex:(NSUInteger)index {
+    OMICB *from = (OMICB *)source, *to = (OMICB *)destination;
+    OMRequire(om_blit_copy_commands(_core, from->_core, range.location, range.length, to->_core, index));
+    [to->_used unionSet:from->_used];
+}
+- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    OMRequire(om_blit_optimize_commands(_core, ((OMICB *)commands)->_core, range.location, range.length));
+}
 - (void)insertDebugSignpost:(NSString *)string {}
 - (void)pushDebugGroup:(NSString *)string {}
 - (void)popDebugGroup {}
@@ -773,6 +919,21 @@ static OMTexture *OMMakeTexture(void *core, MTLTextureDescriptor *d) {
 @end
 @implementation OMRender
 @synthesize label = _label;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    OMICB *i = (OMICB *)commands;
+    OMRequire(om_render_execute(_core, i->_core, range.location, range.length));
+    [_buffer->_used unionSet:i->_used];
+}
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(id<MTLBuffer>)range indirectBufferOffset:(NSUInteger)offset {
+    OMICB *i = (OMICB *)commands;
+    OMBuffer *r = (OMBuffer *)range;
+    OMRequire(om_render_execute_indirect(_core, i->_core, r->_core, offset));
+    [_buffer->_used unionSet:i->_used];
+    [_buffer->_used addObject:r];
+}
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
+    if ([resource isKindOfClass:[OMBuffer class]]) [_buffer->_used addObject:(OMBuffer *)resource];
+}
 - (void)insertDebugSignpost:(NSString *)string {}
 - (void)pushDebugGroup:(NSString *)string {}
 - (void)popDebugGroup {}
@@ -1567,6 +1728,20 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
 }
 @end
 @implementation OMDevice
+- (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor maxCommandCount:(NSUInteger)count options:(MTLResourceOptions)options {
+    uint32_t binds[3] = {(uint32_t)descriptor.maxVertexBufferBindCount, (uint32_t)descriptor.maxFragmentBufferBindCount, (uint32_t)descriptor.maxKernelBufferBindCount};
+    uint32_t flags = (descriptor.inheritPipelineState ? 1 : 0) | (descriptor.inheritBuffers ? 2 : 0);
+    void *core = om_icb_new(_core, descriptor.commandTypes, flags, binds, count);
+    if (!core) return nil;
+    OMICB *i = [OMICB new];
+    i->_core = core;
+    i->_used = [NSMutableSet set];
+    return i;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(id __autoreleasing *)reflection error:(NSError **)error {
+    if (reflection) *reflection = nil;
+    return [self newComputePipelineStateWithFunction:(id<MTLFunction>)descriptor.computeFunction error:error];
+}
 - (BOOL)hasUnifiedMemory { return YES; }
 - (BOOL)isLowPower { return NO; }
 - (NSUInteger)maxBufferLength { return (NSUInteger)1 << 32; }

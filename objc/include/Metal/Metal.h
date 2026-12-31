@@ -374,6 +374,7 @@ OM_CLASS(MTLRenderPipelineColorAttachmentDescriptorArray)
 
 OM_CLASS(MTLRenderPipelineDescriptor)
 @interface MTLRenderPipelineDescriptor : NSObject
+@property BOOL supportIndirectCommandBuffers;
 @property (strong, nullable) id<MTLFunction> vertexFunction;
 @property (strong, nullable) id<MTLFunction> fragmentFunction;
 @property (readonly) MTLRenderPipelineColorAttachmentDescriptorArray *colorAttachments;
@@ -462,6 +463,71 @@ typedef uint64_t MTLGPUAddress;
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice;
 @end
 
+@protocol MTLComputePipelineState;
+@protocol MTLRenderPipelineState;
+@protocol MTLFunction;
+
+typedef NS_OPTIONS(NSUInteger, MTLIndirectCommandType) {
+    MTLIndirectCommandTypeDraw = 1 << 0,
+    MTLIndirectCommandTypeDrawIndexed = 1 << 1,
+    MTLIndirectCommandTypeConcurrentDispatch = 1 << 5,
+    MTLIndirectCommandTypeConcurrentDispatchThreads = 1 << 6,
+};
+
+typedef NS_OPTIONS(NSUInteger, MTLResourceUsage) {
+    MTLResourceUsageRead = 1 << 0,
+    MTLResourceUsageWrite = 1 << 1,
+};
+
+typedef NS_OPTIONS(NSUInteger, MTLPipelineOption) {
+    MTLPipelineOptionNone = 0,
+};
+
+OM_CLASS(MTLComputePipelineDescriptor)
+@interface MTLComputePipelineDescriptor : NSObject
+@property (strong, nullable) id<MTLFunction> computeFunction;
+@property BOOL supportIndirectCommandBuffers;
+@property (copy, nullable) NSString *label;
+@end
+
+OM_CLASS(MTLIndirectCommandBufferDescriptor)
+@interface MTLIndirectCommandBufferDescriptor : NSObject
+@property MTLIndirectCommandType commandTypes;
+@property BOOL inheritPipelineState;
+@property BOOL inheritBuffers;
+@property NSUInteger maxVertexBufferBindCount;
+@property NSUInteger maxFragmentBufferBindCount;
+@property NSUInteger maxKernelBufferBindCount;
+@end
+
+@protocol MTLIndirectComputeCommand <NSObject>
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipelineState;
+- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index;
+- (void)concurrentDispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)concurrentDispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)setBarrier;
+- (void)clearBarrier;
+- (void)reset;
+@end
+
+@protocol MTLIndirectRenderCommand <NSObject>
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipelineState;
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance;
+- (void)reset;
+@end
+
+@protocol MTLIndirectCommandBuffer <MTLResource>
+@property (readonly) NSUInteger size;
+@property (copy, nullable) NSString *label;
+- (void)resetWithRange:(NSRange)range;
+- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)commandIndex;
+- (id<MTLIndirectRenderCommand>)indirectRenderCommandAtIndex:(NSUInteger)commandIndex;
+@end
+
 @protocol MTLBlitCommandEncoder <NSObject>
 @property (copy, nullable) NSString *label;
 - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
@@ -500,6 +566,9 @@ typedef uint64_t MTLGPUAddress;
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel sliceCount:(NSUInteger)sliceCount levelCount:(NSUInteger)levelCount;
 - (void)synchronizeResource:(id<MTLResource>)resource;
 - (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level;
+- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range;
+- (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)source sourceRange:(NSRange)sourceRange destination:(id<MTLIndirectCommandBuffer>)destination destinationIndex:(NSUInteger)destinationIndex;
+- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)range;
 @end
 
 @protocol MTLEvent <NSObject>
@@ -596,6 +665,9 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 - (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
 - (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance;
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)executionRange;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages;
 @end
 
 @protocol MTLComputeCommandEncoder <NSObject>
@@ -615,6 +687,9 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 - (void)popDebugGroup;
 - (void)setSamplerState:(nullable id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)executionRange;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage;
 @end
 
 @protocol MTLDrawable <NSObject>
@@ -932,6 +1007,8 @@ OM_CLASS(MTL4CompilerTaskOptions)
 @property (readonly) MTLSize maxThreadsPerThreadgroup;
 - (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount;
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;
+- (nullable id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor maxCommandCount:(NSUInteger)maxCount options:(MTLResourceOptions)options;
+- (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(id __autoreleasing _Nullable * _Nullable)reflection error:(NSError **)error;
 @end
 
 FOUNDATION_EXTERN id<MTLDevice> _Nullable MTLCreateSystemDefaultDevice(void) NS_RETURNS_RETAINED;

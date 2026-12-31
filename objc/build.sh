@@ -7,8 +7,8 @@
 # framework in /System is not touched: a program uses this one only if it was built with
 # `-F folder -framework Metal` and can find it at run time.
 #
-# UNIVERSAL=1 builds for both arm64 and x86-64 (Intel Macs). It needs both Rust targets:
-#   rustup target add aarch64-apple-darwin x86_64-apple-darwin
+# Everything is built for x86-64 only. On an Apple Silicon Mac the programs run under Rosetta.
+#   rustup target add x86_64-apple-darwin
 # APPLE_CLASS_NAMES=1 builds for a system without Apple's Metal (see Metal.h).
 set -e
 names=""
@@ -19,18 +19,9 @@ out=${1:-out}
 framework="$out/Metal.framework"
 
 mkdir -p "$out"
-archs=""
-lib=target/release/libopenmetal.a
-if [ "${UNIVERSAL:-}" = 1 ]; then
-  archs="-arch arm64 -arch x86_64"
-  cargo build --release --target aarch64-apple-darwin
-  cargo build --release --target x86_64-apple-darwin
-  lib="$out/libopenmetal.a"
-  lipo -create target/aarch64-apple-darwin/release/libopenmetal.a \
-    target/x86_64-apple-darwin/release/libopenmetal.a -output "$lib"
-else
-  cargo build --release
-fi
+archs="-arch x86_64"
+cargo build --release --target x86_64-apple-darwin
+lib=target/x86_64-apple-darwin/release/libopenmetal.a
 
 rm -rf "$framework"
 mkdir -p "$framework/Versions/A/Headers" "$framework/Versions/A/Resources"
@@ -52,7 +43,7 @@ for item in Metal Headers Resources; do
   ln -s "Versions/Current/$item" "$framework/$item"
 done
 
-for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more; do
+for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
   clang -fobjc-arc -Wall $archs -F "$out" "objc/examples/$name.m" \
     -framework Foundation -framework Metal -Wl,-rpath,@executable_path \
     -o "$out/${name}_openmetal"

@@ -12,6 +12,9 @@
 //! Start with the example in [`runtime`]. The `docs/` folder explains the
 //! design and the file formats.
 
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("OpenMetal supports x86-64 only");
+
 pub mod bitstream;
 pub mod cfg;
 pub mod cpu;

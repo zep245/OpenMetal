@@ -27,10 +27,9 @@ Steps are in order. No dates are promised.
 Classic Metal (Metal 3 and older) comes first, because that is what x86 Mac programs use. Metal 4
 stays, and more of it is added after.
 
-1. **`Metal.h` catches up with the Rust library:** indirect command buffers, counter sample buffers,
+1. **`Metal.h` catches up with the Rust library:** counter sample buffers,
    heaps, and the sampler, texture and command buffer descriptors that are still missing.
-2. **x86-64 `Metal.framework`:** one framework for Intel and Apple Silicon Macs
-   (`UNIVERSAL=1 sh objc/build.sh`).
+2. **x86-64 only:** no 32-bit and no ARM builds. Test on a real x86-64 Mac when there is one.
 3. **Showing frames in a window** through `CAMetalLayer`.
 4. **The rest of classic Metal**, in the order real programs need it.
 
@@ -45,8 +44,7 @@ stays, and more of it is added after.
 
 ## To verify
 
-- The x86-64 build of `Metal.framework` has not been built or run.
-- The classic calls added for `objc/examples/classic_more.m` have not been compiled or run.
+- The x86-64 only build has not been built or run. It has not run on a real Intel Mac.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.
