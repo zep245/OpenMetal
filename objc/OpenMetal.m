@@ -6,6 +6,7 @@
 // an older value, and it sees results only after `commit` returns.
 #import <Metal/Metal.h>
 #import <Metal/OpenMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -169,6 +170,7 @@ extern void *om_drawable_texture(const void *);
 extern uint64_t om_drawable_id(const void *);
 extern double om_drawable_presented_time(const void *);
 extern void om_drawable_present(const void *);
+extern void om_drawable_on_presented(const void *, void *, void (*)(void *, const uint8_t *, size_t, uint32_t, uint32_t), void (*)(void *));
 extern bool om_command_buffer_present(const void *, const void *);
 extern void om4_queue_signal_drawable(const void *, const void *, const void *);
 extern bool om4_render_draw_indirect(void *, uint32_t, uint64_t);
@@ -2122,10 +2124,42 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
 - (void)dealloc { om_device_free(_core); }
 @end
 
+// What a frame's handler holds on to: weakly, so that a frame never shown keeps no layer alive.
+@interface OMScreen : NSObject {
+  @public
+    __weak CAMetalLayer *_layer;
+}
+@end
+@implementation OMScreen
+@end
+
+static void OMShow(void *context, const uint8_t *bytes, size_t length, uint32_t width, uint32_t height) {
+    @autoreleasepool {
+        CAMetalLayer *layer = ((__bridge OMScreen *)context)->_layer;
+        if (!layer) return;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)length);
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+        CGImageRef image = CGImageCreate(width, height, 8, 32, (size_t)width * 4, space,
+                                         (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst,
+                                         provider, NULL, false, kCGRenderingIntentDefault);
+        // this is usually the GPU thread, so the change needs a transaction of its own
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.contents = (__bridge id)image;
+        [CATransaction commit];
+        [CATransaction flush];
+        CGImageRelease(image);
+        CGDataProviderRelease(provider);
+        CFRelease(data);
+        CGColorSpaceRelease(space);
+    }
+}
+static void OMForgetScreen(void *context) { CFRelease(context); }
+
 @implementation CAMetalLayer {
     void *_core; // made at the first drawable, and again after a change
 }
-+ (instancetype)layer { return [self new]; }
 - (instancetype)init {
     if ((self = [super init])) {
         _pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -2157,6 +2191,11 @@ static id<MTLFunction> OMNamedFunction(MTL4FunctionDescriptor *descriptor) {
                                                                               mipmapped:NO];
     td.usage = MTLTextureUsageRenderTarget;
     d->_texture = OMMakeTexture(om_drawable_texture(core), td);
+    if (_pixelFormat == MTLPixelFormatBGRA8Unorm || _pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) {
+        OMScreen *screen = [OMScreen new];
+        screen->_layer = self;
+        om_drawable_on_presented(core, (void *)CFBridgingRetain(screen), OMShow, OMForgetScreen);
+    }
     return d;
 }
 - (void)dealloc { [self forget]; }

@@ -159,4 +159,8 @@ The barrier rules are our reading of Metal 4 and are not yet compared with Apple
 | `Mtl4CommandQueue::wait_for_drawable`, `signal_drawable` | `waitForDrawable:`, `signalDrawable:` | |
 
 From Objective-C, `#import <Metal/OpenMetalLayer.h>` gives a `CAMetalLayer` and `CAMetalDrawable` without a
-window. It replaces QuartzCore's header, so do not import both.
+window of its own. It replaces QuartzCore's header, so do not import both.
+
+The Objective-C layer is a `CALayer` that shows each presented BGRA8 frame, so it can be put in a
+window. To try it on a Mac, run `sh objc/build.sh` and then `out/window` from the project folder.
+Frames are copied to the window through Core Graphics, and there is no wait for the screen refresh.

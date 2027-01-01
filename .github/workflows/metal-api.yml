@@ -37,6 +37,13 @@ jobs:
           echo "failed:$failed"
           [ -z "$failed" ]
 
+      # Apple's layer shows frames another way, so there is nothing to compare this with
+      - name: Check what the window demo puts in its layer
+        if: ${{ !cancelled() }}
+        run: |
+          out/window --check > out/window.openmetal.txt 2>&1 || { cat out/window.openmetal.txt; exit 1; }
+          cat out/window.openmetal.txt
+
       - name: Build and run with Apple's Metal
         if: ${{ !cancelled() }}
         run: |

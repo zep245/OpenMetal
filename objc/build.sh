@@ -34,7 +34,7 @@ header="$framework/Versions/A/Headers/Metal.h"
 cp objc/include/Metal/OpenMetalLayer.h "$framework/Versions/A/Headers/"
 cp objc/Info.plist "$framework/Versions/A/Resources/"
 clang -dynamiclib -fobjc-arc -Wall $archs $names -Iobjc/include objc/OpenMetal.m "$lib" \
-  -framework Foundation -liconv \
+  -framework Foundation -framework QuartzCore -framework CoreGraphics -liconv \
   -install_name @rpath/Metal.framework/Versions/A/Metal \
   -compatibility_version 1.0 -current_version 1.0 \
   -o "$framework/Versions/A/Metal"
@@ -48,3 +48,10 @@ for name in add_arrays compute_features render render_features render_state reso
     -framework Foundation -framework Metal -Wl,-rpath,@executable_path \
     -o "$out/${name}_openmetal"
 done
+
+# The window demo. Its AppKit half is compiled against Apple's headers alone.
+clang -fobjc-arc -Wall $archs -c objc/examples/window_app.m -o "$out/window_app.o"
+clang -fobjc-arc -Wall $archs -F "$out" -c objc/examples/window_draw.m -o "$out/window_draw.o"
+clang $archs -F "$out" "$out/window_app.o" "$out/window_draw.o" \
+  -framework Foundation -framework Metal -framework AppKit -framework QuartzCore -framework CoreGraphics \
+  -fobjc-arc -Wl,-rpath,@executable_path -o "$out/window"

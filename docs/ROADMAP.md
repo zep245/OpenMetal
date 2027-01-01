@@ -30,7 +30,7 @@ stays, and more of it is added after.
 1. **Run as many programs as possible:** the calls most programs make come first. Still
    missing: heap and counter extras, texture views, function constants and several viewports.
 2. **x86-64 only:** no 32-bit and no ARM builds. Test on a real x86-64 Mac when there is one.
-3. **Showing frames in a window** through `CAMetalLayer`.
+3. **Apps in windows:** `CAMetalLayer` shows frames; next are `MTKView` and screen refresh timing.
 4. **The rest of classic Metal**, in the order real programs need it.
 
 ## Later
@@ -44,7 +44,8 @@ stays, and more of it is added after.
 
 ## To verify
 
-- The common calls in `objc/examples/common_calls.m` have not been compiled or run.
+- Frames in a window (`objc/examples/window_app.m`) have not been compiled or run, and no window
+  has been looked at.
 - On the build runner Apple's side compared nothing for the three Metal 4 programs.
 - The x86-64 build has not run on a real Intel Mac.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.

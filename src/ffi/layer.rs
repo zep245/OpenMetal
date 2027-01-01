@@ -50,3 +50,41 @@ pub unsafe extern "C" fn om4_queue_signal_drawable(device: *const Device, queue:
     (*queue).signal_drawable(&*drawable);
     (*device).wait_until_idle();
 }
+
+// ------------------------------------------------------------------ putting frames on screen
+
+/// The program's object for a handler. It is released when the handler has run or is dropped.
+struct Context {
+    pointer: *mut std::ffi::c_void,
+    release: extern "C" fn(*mut std::ffi::c_void),
+}
+
+// the Objective-C side only passes objects that may be used from the GPU thread
+unsafe impl Send for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        (self.release)(self.pointer);
+    }
+}
+
+impl Context {
+    // a method, so that a closure takes the whole value and not only its fields
+    fn call(&self, show: extern "C" fn(*mut std::ffi::c_void, *const u8, usize, u32, u32), drawable: &Drawable) {
+        let texture = drawable.texture();
+        let bytes = texture.get_bytes();
+        show(self.pointer, bytes.as_ptr(), bytes.len(), texture.width(), texture.height());
+    }
+}
+
+/// Call `show` with the frame's pixels when the drawable is presented.
+#[no_mangle]
+pub unsafe extern "C" fn om_drawable_on_presented(
+    drawable: *const Drawable,
+    context: *mut std::ffi::c_void,
+    show: extern "C" fn(*mut std::ffi::c_void, *const u8, usize, u32, u32),
+    release: extern "C" fn(*mut std::ffi::c_void),
+) {
+    let context = Context { pointer: context, release };
+    (*drawable).add_presented_handler(move |d| context.call(show, d));
+}
