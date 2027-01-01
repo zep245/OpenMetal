@@ -498,7 +498,11 @@ pub unsafe extern "C" fn om_pass_depth(p: *mut RenderPassDescriptor, target: *co
 /// The filters are Apple's numbers (0 nearest, 1 linear), and so are the address modes
 /// (0 clamp to edge, 2 repeat, 3 mirror repeat, 4 clamp to zero).
 #[no_mangle]
-pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u32, s: u32, t: u32, mip: u32) -> *mut SamplerState {
+pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u32, s: u32, t: u32, mip: u32, compare: u32, lod_min: f32, lod_max: f32) -> *mut SamplerState {
+    let Some(compare_function) = compare_function(compare) else {
+        set_error("unknown compare function");
+        return null_mut();
+    };
     let mip_filter = match mip {
         1 => SamplerMipFilter::Nearest,
         2 => SamplerMipFilter::Linear,
@@ -516,7 +520,7 @@ pub unsafe extern "C" fn om_sampler_new(device: *const Device, min: u32, mag: u3
         set_error("this sampler address mode is not supported yet");
         return null_mut();
     };
-    let descriptor = SamplerDescriptor { min_filter: filter(min), mag_filter: filter(mag), s_address_mode: s, t_address_mode: t, mip_filter, ..Default::default() };
+    let descriptor = SamplerDescriptor { min_filter: filter(min), mag_filter: filter(mag), s_address_mode: s, t_address_mode: t, mip_filter, lod_min_clamp: lod_min, lod_max_clamp: lod_max, compare_function };
     boxed((*device).new_sampler_state(&descriptor))
 }
 

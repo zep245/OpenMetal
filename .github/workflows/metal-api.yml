@@ -23,7 +23,7 @@ jobs:
           sh objc/build.sh
           [ "$(lipo -archs out/Metal.framework/Versions/A/Metal)" = x86_64 ]
           failed=""
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands common_calls; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
             "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { echo "::error::$name failed"; failed="$failed $name"; }
@@ -41,7 +41,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           failed=""
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands common_calls; do
             extra=""
             # CAMetalLayer is QuartzCore's on Apple's side
             if [ "$name" = drawables ]; then extra="-framework QuartzCore"; fi
@@ -72,7 +72,7 @@ jobs:
           APPLE_CLASS_NAMES=1 sh objc/build.sh out/swap
           system=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
           failed=""
-          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines classic_more indirect_commands; do
+          for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines classic_more indirect_commands common_calls; do
             program="out/${name}_swapped"
             extra=""
             clang -arch x86_64 -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal $extra -o "$program"

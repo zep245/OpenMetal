@@ -192,14 +192,65 @@ typedef NS_ENUM(NSUInteger, MTLSamplerAddressMode) {
 @protocol MTLTexture, MTLFunction, MTLBuffer;
 
 /// what a residency set holds: buffers and textures
+typedef NS_ENUM(NSInteger, MTLGPUFamily) {
+    MTLGPUFamilyApple1 = 1001,
+    MTLGPUFamilyMac2 = 2002,
+    MTLGPUFamilyCommon1 = 3001,
+    MTLGPUFamilyCommon2 = 3002,
+    MTLGPUFamilyCommon3 = 3003,
+    MTLGPUFamilyMetal3 = 5001,
+};
+typedef NS_OPTIONS(NSUInteger, MTLBarrierScope) {
+    MTLBarrierScopeBuffers = 1 << 0,
+    MTLBarrierScopeTextures = 1 << 1,
+    MTLBarrierScopeRenderTargets = 1 << 2,
+};
+typedef NS_ENUM(NSUInteger, MTLDispatchType) {
+    MTLDispatchTypeSerial = 0,
+    MTLDispatchTypeConcurrent = 1,
+};
+typedef NS_ENUM(NSUInteger, MTLCPUCacheMode) {
+    MTLCPUCacheModeDefaultCache = 0,
+    MTLCPUCacheModeWriteCombined = 1,
+};
+typedef NS_ENUM(NSUInteger, MTLPurgeableState) {
+    MTLPurgeableStateKeepCurrent = 1,
+    MTLPurgeableStateNonVolatile = 2,
+    MTLPurgeableStateVolatile = 3,
+    MTLPurgeableStateEmpty = 4,
+};
+
+OM_CLASS(MTLCompileOptions)
+@interface MTLCompileOptions : NSObject
+@property BOOL fastMathEnabled;
+@end
+
 @protocol MTLAllocation <NSObject>
 @end
 
 @protocol MTLFence <NSObject>
 @end
 
+typedef NS_ENUM(NSUInteger, MTLCompareFunction) {
+    MTLCompareFunctionNever = 0,
+    MTLCompareFunctionLess = 1,
+    MTLCompareFunctionEqual = 2,
+    MTLCompareFunctionLessEqual = 3,
+    MTLCompareFunctionGreater = 4,
+    MTLCompareFunctionNotEqual = 5,
+    MTLCompareFunctionGreaterEqual = 6,
+    MTLCompareFunctionAlways = 7,
+};
+
 OM_CLASS(MTLSamplerDescriptor)
 @interface MTLSamplerDescriptor : NSObject
+@property (copy, nullable) NSString *label;
+@property MTLSamplerAddressMode rAddressMode;
+@property NSUInteger maxAnisotropy;
+@property MTLCompareFunction compareFunction;
+@property float lodMinClamp;
+@property float lodMaxClamp;
+@property BOOL normalizedCoordinates;
 @property MTLSamplerMinMagFilter minFilter;
 @property MTLSamplerMinMagFilter magFilter;
 @property MTLSamplerMipFilter mipFilter;
@@ -242,16 +293,6 @@ typedef NS_OPTIONS(NSUInteger, MTLColorWriteMask) {
     MTLColorWriteMaskAll = 15,
 };
 
-typedef NS_ENUM(NSUInteger, MTLCompareFunction) {
-    MTLCompareFunctionNever = 0,
-    MTLCompareFunctionLess = 1,
-    MTLCompareFunctionEqual = 2,
-    MTLCompareFunctionLessEqual = 3,
-    MTLCompareFunctionGreater = 4,
-    MTLCompareFunctionNotEqual = 5,
-    MTLCompareFunctionGreaterEqual = 6,
-    MTLCompareFunctionAlways = 7,
-};
 
 typedef NS_ENUM(NSUInteger, MTLCullMode) {
     MTLCullModeNone = 0,
@@ -348,6 +389,7 @@ OM_CLASS(MTLStencilDescriptor)
 
 OM_CLASS(MTLDepthStencilDescriptor)
 @interface MTLDepthStencilDescriptor : NSObject
+@property (copy, nullable) NSString *label;
 @property (strong, nullable) MTLStencilDescriptor *frontFaceStencil;
 @property (strong, nullable) MTLStencilDescriptor *backFaceStencil;
 @property MTLCompareFunction depthCompareFunction;
@@ -374,6 +416,8 @@ OM_CLASS(MTLRenderPipelineColorAttachmentDescriptorArray)
 
 OM_CLASS(MTLRenderPipelineDescriptor)
 @interface MTLRenderPipelineDescriptor : NSObject
+@property NSUInteger sampleCount;
+@property (copy, nullable) NSString *label;
 @property BOOL supportIndirectCommandBuffers;
 @property (strong, nullable) id<MTLFunction> vertexFunction;
 @property (strong, nullable) id<MTLFunction> fragmentFunction;
@@ -437,6 +481,9 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 typedef uint64_t MTLGPUAddress;
 
 @protocol MTLResource <MTLAllocation>
+@property (readonly) MTLCPUCacheMode cpuCacheMode;
+@property (readonly) NSUInteger allocatedSize;
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state;
 @end
 
 @protocol MTLBuffer <MTLResource>
@@ -461,6 +508,8 @@ typedef uint64_t MTLGPUAddress;
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level;
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage;
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice;
+@property (readonly) MTLTextureUsage usage;
+@property (readonly, getter=isFramebufferOnly) BOOL framebufferOnly;
 @end
 
 @protocol MTLComputePipelineState;
@@ -607,16 +656,19 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 @protocol MTLFunction <NSObject>
 @property (readonly) MTLFunctionType functionType;
 @property (readonly) NSString *name;
+@property (copy, nullable) NSString *label;
 @end
 
 @protocol MTLLibrary <NSObject>
 @property (readonly) NSArray<NSString *> *functionNames;
 - (nullable id<MTLFunction>)newFunctionWithName:(NSString *)name;
+@property (copy, nullable) NSString *label;
 @end
 
 @protocol MTLComputePipelineState <NSObject>
 @property (readonly) NSUInteger maxTotalThreadsPerThreadgroup;
 @property (readonly) NSUInteger threadExecutionWidth;
+@property (readonly, nullable) NSString *label;
 @end
 
 @protocol MTLSamplerState <NSObject>
@@ -626,6 +678,7 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 @end
 
 @protocol MTLRenderPipelineState <NSObject>
+@property (readonly, nullable) NSString *label;
 @end
 
 @protocol MTLRenderCommandEncoder <NSObject>
@@ -668,6 +721,18 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)executionRange;
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages;
+- (void)setVertexBuffers:(const id<MTLBuffer> _Nullable [_Nonnull])buffers offsets:(const NSUInteger [_Nonnull])offsets withRange:(NSRange)range;
+- (void)setVertexTextures:(const id<MTLTexture> _Nullable [_Nonnull])textures withRange:(NSRange)range;
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> _Nullable [_Nonnull])samplers withRange:(NSRange)range;
+- (void)setVertexBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setFragmentBuffers:(const id<MTLBuffer> _Nullable [_Nonnull])buffers offsets:(const NSUInteger [_Nonnull])offsets withRange:(NSRange)range;
+- (void)setFragmentTextures:(const id<MTLTexture> _Nullable [_Nonnull])textures withRange:(NSRange)range;
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> _Nullable [_Nonnull])samplers withRange:(NSRange)range;
+- (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before;
+- (void)useHeap:(id<MTLHeap>)heap;
+- (void)useHeap:(id<MTLHeap>)heap stages:(MTLRenderStages)stages;
+- (void)useResources:(const id<MTLResource> _Nonnull [_Nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages;
 @end
 
 @protocol MTLComputeCommandEncoder <NSObject>
@@ -690,6 +755,13 @@ typedef NS_ENUM(NSUInteger, MTLFunctionType) {
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)executionRange;
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset;
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage;
+- (void)setBuffers:(const id<MTLBuffer> _Nullable [_Nonnull])buffers offsets:(const NSUInteger [_Nonnull])offsets withRange:(NSRange)range;
+- (void)setTextures:(const id<MTLTexture> _Nullable [_Nonnull])textures withRange:(NSRange)range;
+- (void)setSamplerStates:(const id<MTLSamplerState> _Nullable [_Nonnull])samplers withRange:(NSRange)range;
+- (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope;
+- (void)useHeap:(id<MTLHeap>)heap;
+- (void)useResources:(const id<MTLResource> _Nonnull [_Nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage;
 @end
 
 @protocol MTLDrawable <NSObject>
@@ -726,12 +798,16 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 - (void)waitUntilScheduled;
 - (void)pushDebugGroup:(NSString *)string;
 - (void)popDebugGroup;
+- (nullable id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)dispatchType;
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)presentationTime;
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration;
 @end
 
 @protocol MTLCommandQueue <NSObject>
 @property (copy, nullable) NSString *label;
 - (nullable id<MTLCommandBuffer>)commandBuffer;
 @property (readonly) id<MTLDevice> device;
+- (nullable id<MTLCommandBuffer>)commandBufferWithUnretainedReferences;
 @end
 
 // ---------------------------------------------------------------- Metal 4
@@ -976,6 +1052,12 @@ OM_CLASS(MTL4CompilerTaskOptions)
 - (void)addResidencySet:(id<MTLResidencySet>)residencySet;
 @end
 
+@protocol MTLRenderPipelineState;
+@protocol MTLComputePipelineState;
+typedef void (^MTLNewRenderPipelineStateCompletionHandler)(id<MTLRenderPipelineState> _Nullable renderPipelineState, NSError *_Nullable error);
+typedef void (^MTLNewComputePipelineStateCompletionHandler)(id<MTLComputePipelineState> _Nullable computePipelineState, NSError *_Nullable error);
+typedef void (^MTLNewLibraryCompletionHandler)(id<MTLLibrary> _Nullable library, NSError *_Nullable error);
+
 @protocol MTLDevice <NSObject>
 - (nullable id<MTL4CommandQueue>)newMTL4CommandQueue;
 - (nullable id<MTL4Compiler>)newCompilerWithDescriptor:(MTL4CompilerDescriptor *)descriptor error:(NSError **)error;
@@ -1009,8 +1091,22 @@ OM_CLASS(MTL4CompilerTaskOptions)
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;
 - (nullable id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor maxCommandCount:(NSUInteger)maxCount options:(MTLResourceOptions)options;
 - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(id __autoreleasing _Nullable * _Nullable)reflection error:(NSError **)error;
+@property (readonly) uint64_t registryID;
+@property (readonly) uint64_t recommendedMaxWorkingSetSize;
+- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily;
+- (nullable id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)maxCommandBufferCount;
+- (nullable id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options deallocator:(void (^_Nullable)(void *pointer, NSUInteger length))deallocator;
+- (nullable id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error;
+- (nullable id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error;
+- (nullable id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(nullable MTLCompileOptions *)options error:(NSError **)error;
+- (void)newLibraryWithSource:(NSString *)source options:(nullable MTLCompileOptions *)options completionHandler:(MTLNewLibraryCompletionHandler)completionHandler;
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor completionHandler:(MTLNewRenderPipelineStateCompletionHandler)completionHandler;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(id __autoreleasing _Nullable * _Nullable)reflection error:(NSError **)error;
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(MTLNewComputePipelineStateCompletionHandler)completionHandler;
+- (nullable id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options reflection:(id __autoreleasing _Nullable * _Nullable)reflection error:(NSError **)error;
 @end
 
 FOUNDATION_EXTERN id<MTLDevice> _Nullable MTLCreateSystemDefaultDevice(void) NS_RETURNS_RETAINED;
+FOUNDATION_EXTERN NSArray<id<MTLDevice>> *MTLCopyAllDevices(void) NS_RETURNS_RETAINED;
 
 NS_ASSUME_NONNULL_END

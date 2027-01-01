@@ -27,8 +27,8 @@ Steps are in order. No dates are promised.
 Classic Metal (Metal 3 and older) comes first, because that is what x86 Mac programs use. Metal 4
 stays, and more of it is added after.
 
-1. **`Metal.h` catches up with the Rust library:** counter sample buffers,
-   heaps, and the sampler, texture and command buffer descriptors that are still missing.
+1. **Run as many programs as possible:** the calls most programs make come first. Still
+   missing: heap and counter extras, texture views, function constants and several viewports.
 2. **x86-64 only:** no 32-bit and no ARM builds. Test on a real x86-64 Mac when there is one.
 3. **Showing frames in a window** through `CAMetalLayer`.
 4. **The rest of classic Metal**, in the order real programs need it.
@@ -44,6 +44,8 @@ stays, and more of it is added after.
 
 ## To verify
 
+- The common calls in `objc/examples/common_calls.m` have not been compiled or run.
+- On the build runner Apple's side compared nothing for the three Metal 4 programs.
 - The x86-64 build has not run on a real Intel Mac.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
