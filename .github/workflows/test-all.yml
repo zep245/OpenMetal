@@ -1,0 +1,11 @@
+name: Test all
+
+# One button for both checks: the Rust library on Linux and the Objective-C layer on macOS.
+on:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    uses: ./.github/workflows/openmetal-build.yml
+  macos:
+    uses: ./.github/workflows/metal-api.yml

@@ -44,7 +44,7 @@ stays, and more of it is added after.
 
 ## To verify
 
-- The x86-64 only build has not been built or run. It has not run on a real Intel Mac.
+- The x86-64 build has not run on a real Intel Mac.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.
 - The Objective-C layer (`objc/`) needs macOS. Run the `Metal API` workflow to compare it with
   Apple's Metal.

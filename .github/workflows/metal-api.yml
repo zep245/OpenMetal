@@ -4,6 +4,7 @@ name: Metal API
 # and compares what they print. Runs only when you start it by hand.
 on:
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   compare:
@@ -21,40 +22,52 @@ jobs:
           arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
           sh objc/build.sh
           [ "$(lipo -archs out/Metal.framework/Versions/A/Metal)" = x86_64 ]
+          failed=""
           for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
             # the program must be linked to our framework, not to the one in /System
             otool -L "out/${name}_openmetal" | grep -q '@rpath/Metal.framework'
-            "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { cat "out/$name.stderr.txt"; exit 1; }
+            "out/${name}_openmetal" > "out/$name.openmetal.txt" 2> "out/$name.stderr.txt" || { echo "::error::$name failed"; failed="$failed $name"; }
             cat "out/$name.openmetal.txt" "out/$name.stderr.txt"
             # printed by the Objective-C runtime if our classes clash with Apple's
             if grep -q 'implemented in both' "out/$name.stderr.txt"; then
               echo "::error::$name has classes with the same names as Apple's"
-              exit 1
+              failed="$failed $name"
             fi
           done
+          echo "failed:$failed"
+          [ -z "$failed" ]
 
       - name: Build and run with Apple's Metal
+        if: ${{ !cancelled() }}
         run: |
+          failed=""
           for name in add_arrays compute_features render render_features render_state resources sync formats metal4_compute metal4_render metal4_pipelines drawables classic_more indirect_commands; do
             extra=""
             # CAMetalLayer is QuartzCore's on Apple's side
             if [ "$name" = drawables ]; then extra="-framework QuartzCore"; fi
-            clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal $extra -o "out/${name}_apple"
+            clang -fobjc-arc "objc/examples/$name.m" -framework Foundation -framework Metal $extra -o "out/${name}_apple" ||
+              { echo "::error::$name does not compile against Apple's Metal"; failed="$failed $name"; continue; }
             status=0
             "out/${name}_apple" > "out/$name.apple.txt" || status=$?
             if [ "$status" = 2 ]; then
               echo "::warning::This runner has no Metal device, so there is nothing to compare with."
             else
-              [ "$status" = 0 ]
-              diff "out/$name.apple.txt" "out/$name.openmetal.txt"
-              echo "$name: same output as Apple's Metal."
+              if [ "$status" = 0 ] && diff "out/$name.apple.txt" "out/$name.openmetal.txt"; then
+                echo "$name: same output as Apple's Metal."
+              else
+                echo "::error::$name differs from Apple's Metal"
+                failed="$failed $name"
+              fi
             fi
           done
+          echo "failed:$failed"
+          [ -z "$failed" ]
 
       # drawables is left out below: its Apple build gets CAMetalLayer from QuartzCore.
       # The programs built for Apple's Metal, not recompiled: only the path of the Metal library
       # inside a copy of each file is changed to ours.
       - name: Run the Apple-built programs on OpenMetal
+        if: ${{ !cancelled() }}
         run: |
           APPLE_CLASS_NAMES=1 sh objc/build.sh out/swap
           system=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
@@ -87,3 +100,10 @@ jobs:
         with:
           name: metal-framework
           path: Metal.framework.tar.gz
+
+      # what each program printed, kept even when a step failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metal-logs
+          path: out/*.txt
