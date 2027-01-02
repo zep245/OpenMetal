@@ -29,11 +29,11 @@ __attribute__((objc_runtime_name("OMCAMetalLayer")))
 // thread. The bytes are valid only during the call. A screen driver or window server can take
 // frames here.
 @property (copy, nullable) void (^frameHandler)(const void *bytes, NSUInteger width, NSUInteger height);
-@property (strong, nullable) id<MTLDevice> device;
-@property MTLPixelFormat pixelFormat;
+@property (nonatomic, strong, nullable) id<MTLDevice> device;
+@property (nonatomic) MTLPixelFormat pixelFormat;
 @property BOOL framebufferOnly;
-@property CGSize drawableSize;
-@property NSUInteger maximumDrawableCount;
+@property (nonatomic) CGSize drawableSize;
+@property (nonatomic) NSUInteger maximumDrawableCount;
 - (nullable id<CAMetalDrawable>)nextDrawable;
 @end
 

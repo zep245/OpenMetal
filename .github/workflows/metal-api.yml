@@ -51,7 +51,7 @@ jobs:
           if otool -L out/nowindow/Metal.framework/Versions/A/Metal | grep -E 'QuartzCore|CoreGraphics|AppKit'; then
             echo "::error::the framework still needs the window system"; exit 1
           fi
-          clang -fobjc-arc -Wall -DOPENMETAL_NO_QUARTZCORE -F out/nowindow objc/examples/frame_handler.m \
+          clang -arch x86_64 -fobjc-arc -Wall -DOPENMETAL_NO_QUARTZCORE -F out/nowindow objc/examples/frame_handler.m \
             -framework Foundation -framework Metal -Wl,-rpath,@executable_path -o out/nowindow/frame_handler
           out/nowindow/frame_handler > out/frame_handler.openmetal.txt
           cat out/frame_handler.openmetal.txt
