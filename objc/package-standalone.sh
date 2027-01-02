@@ -13,6 +13,9 @@ clang -fobjc-arc -Wall -arch x86_64 -F "$dir" objc/examples/frame_handler.m \
 
 mkdir -p "$dir/tests/data/samples" "$dir/expected"
 cp tests/data/samples/*.metallib "$dir/tests/data/samples/"
+# render_state loads one shader that is compiled during the run, not kept in the project
+mkdir -p "$dir/out"
+cp out/30_fragment_bytes.metallib "$dir/out/"
 names=""
 for program in "$dir"/*_openmetal; do
   name=$(basename "$program" _openmetal)
@@ -33,7 +36,8 @@ for name in$names; do
   if out=\$(./\${name}_openmetal 2>\$name.log) && [ -s expected/\$name.txt ] && [ "\$out" = "\$(cat expected/\$name.txt)" ]; then
     echo "ok   \$name"
   else
-    echo "FAIL \$name (see \$name.log)"
+    echo "FAIL \$name"
+    cat \$name.log
     failed="\$failed \$name"
   fi
 done
