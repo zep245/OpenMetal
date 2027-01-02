@@ -6,7 +6,9 @@
 // an older value, and it sees results only after `commit` returns.
 #import <Metal/Metal.h>
 #import <Metal/OpenMetalLayer.h>
+#ifndef OPENMETAL_NO_QUARTZCORE
 #import <QuartzCore/CATransaction.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -2137,6 +2139,9 @@ static void OMShow(void *context, const uint8_t *bytes, size_t length, uint32_t 
     @autoreleasepool {
         CAMetalLayer *layer = ((__bridge OMScreen *)context)->_layer;
         if (!layer) return;
+        void (^handler)(const void *, NSUInteger, NSUInteger) = layer.frameHandler;
+        if (handler) handler(bytes, width, height);
+#ifndef OPENMETAL_NO_QUARTZCORE
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)length);
         CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
@@ -2153,6 +2158,7 @@ static void OMShow(void *context, const uint8_t *bytes, size_t length, uint32_t 
         CGDataProviderRelease(provider);
         CFRelease(data);
         CGColorSpaceRelease(space);
+#endif
     }
 }
 static void OMForgetScreen(void *context) { CFRelease(context); }
@@ -2160,6 +2166,9 @@ static void OMForgetScreen(void *context) { CFRelease(context); }
 @implementation CAMetalLayer {
     void *_core; // made at the first drawable, and again after a change
 }
+#ifdef OPENMETAL_NO_QUARTZCORE
++ (instancetype)layer { return [self new]; }
+#endif
 - (instancetype)init {
     if ((self = [super init])) {
         _pixelFormat = MTLPixelFormatBGRA8Unorm;

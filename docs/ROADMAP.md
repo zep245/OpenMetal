@@ -44,8 +44,10 @@ stays, and more of it is added after.
 
 ## To verify
 
-- Frames in a window (`objc/examples/window_app.m`) have not been compiled or run, and no window
-  has been looked at.
+- The test package for DarwinX (`objc/package-darwinx.sh`) has not been built, or run there.
+- The build without QuartzCore (`NO_WINDOW=1`) and `frameHandler` have not been compiled or run.
+- Frames in a window (`objc/examples/window_app.m`) pass the check without a window; no window has
+  been looked at.
 - On the build runner Apple's side compared nothing for the three Metal 4 programs.
 - The x86-64 build has not run on a real Intel Mac.
 - Counter heaps and timestamps in the Objective-C layer are not exercised by any example.

@@ -44,6 +44,37 @@ jobs:
           out/window --check > out/window.openmetal.txt 2>&1 || { cat out/window.openmetal.txt; exit 1; }
           cat out/window.openmetal.txt
 
+      - name: Build and run without QuartzCore
+        if: ${{ !cancelled() }}
+        run: |
+          NO_WINDOW=1 sh objc/build.sh out/nowindow
+          if otool -L out/nowindow/Metal.framework/Versions/A/Metal | grep -E 'QuartzCore|CoreGraphics|AppKit'; then
+            echo "::error::the framework still needs the window system"; exit 1
+          fi
+          clang -fobjc-arc -Wall -DOPENMETAL_NO_QUARTZCORE -F out/nowindow objc/examples/frame_handler.m \
+            -framework Foundation -framework Metal -Wl,-rpath,@executable_path -o out/nowindow/frame_handler
+          out/nowindow/frame_handler > out/frame_handler.openmetal.txt
+          cat out/frame_handler.openmetal.txt
+          grep -q "8 x 8, middle 255 0 0" out/frame_handler.openmetal.txt
+          out/nowindow/drawables_openmetal | diff out/drawables.openmetal.txt -
+
+      - name: Package the tests for a system without Metal
+        id: darwinx
+        if: ${{ !cancelled() }}
+        run: |
+          sh objc/package-darwinx.sh
+          cat out/darwinx/libraries.txt
+          sh out/darwinx/run.sh
+          cp out/darwinx/libraries.txt out/darwinx-libraries.txt
+          rm -f out/darwinx/*.log
+          tar -czf openmetal-darwinx.tar.gz -C out darwinx
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.darwinx.outcome == 'success' }}
+        with:
+          name: openmetal-darwinx
+          path: openmetal-darwinx.tar.gz
+
       - name: Build and run with Apple's Metal
         if: ${{ !cancelled() }}
         run: |

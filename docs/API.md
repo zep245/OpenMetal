@@ -164,3 +164,6 @@ window of its own. It replaces QuartzCore's header, so do not import both.
 The Objective-C layer is a `CALayer` that shows each presented BGRA8 frame, so it can be put in a
 window. To try it on a Mac, run `sh objc/build.sh` and then `out/window` from the project folder.
 Frames are copied to the window through Core Graphics, and there is no wait for the screen refresh.
+
+On a system without QuartzCore, build with `NO_WINDOW=1`. Set `layer.frameHandler` to receive each
+presented frame and copy it to the screen yourself (`objc/examples/frame_handler.m`).
