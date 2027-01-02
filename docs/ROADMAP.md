@@ -44,7 +44,8 @@ stays, and more of it is added after.
 
 ## To verify
 
-- The test package for DarwinX (`objc/package-darwinx.sh`) has not been built, or run there.
+- The standalone test package (`objc/package-standalone.sh`) has not been built, or run on a
+  system without Apple's Metal.
 - The build without QuartzCore (`NO_WINDOW=1`) and `frameHandler` have not been compiled or run.
 - Frames in a window (`objc/examples/window_app.m`) pass the check without a window; no window has
   been looked at.

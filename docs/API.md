@@ -167,3 +167,15 @@ Frames are copied to the window through Core Graphics, and there is no wait for 
 
 On a system without QuartzCore, build with `NO_WINDOW=1`. Set `layer.frameHandler` to receive each
 presented frame and copy it to the screen yourself (`objc/examples/frame_handler.m`).
+
+## Connecting another system
+
+OpenMetal is independent of any operating system. A system without Apple's Metal connects to it
+through these:
+
+| Connection | Use |
+| --- | --- |
+| `APPLE_CLASS_NAMES=1 sh objc/build.sh` | the framework's classes carry Apple's names |
+| `NO_WINDOW=1 sh objc/build.sh` | nothing is needed from QuartzCore or CoreGraphics |
+| `layer.frameHandler` | the system's screen code receives each presented frame |
+| `sh objc/package-standalone.sh` | the framework, test programs and expected output in one folder |

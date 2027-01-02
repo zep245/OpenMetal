@@ -59,21 +59,21 @@ jobs:
           out/nowindow/drawables_openmetal | diff out/drawables.openmetal.txt -
 
       - name: Package the tests for a system without Metal
-        id: darwinx
+        id: standalone
         if: ${{ !cancelled() }}
         run: |
-          sh objc/package-darwinx.sh
-          cat out/darwinx/libraries.txt
-          sh out/darwinx/run.sh
-          cp out/darwinx/libraries.txt out/darwinx-libraries.txt
-          rm -f out/darwinx/*.log
-          tar -czf openmetal-darwinx.tar.gz -C out darwinx
+          sh objc/package-standalone.sh
+          cat out/standalone/libraries.txt
+          sh out/standalone/run.sh
+          cp out/standalone/libraries.txt out/standalone-libraries.txt
+          rm -f out/standalone/*.log
+          tar -czf openmetal-standalone.tar.gz -C out standalone
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.darwinx.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.standalone.outcome == 'success' }}
         with:
-          name: openmetal-darwinx
-          path: openmetal-darwinx.tar.gz
+          name: openmetal-standalone
+          path: openmetal-standalone.tar.gz
 
       - name: Build and run with Apple's Metal
         if: ${{ !cancelled() }}
